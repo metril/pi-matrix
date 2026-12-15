@@ -41,6 +41,29 @@ jobs:
       - uses: taiki-e/install-action@nextest
       - run: cargo nextest run --no-tests=pass --partition count:${{ matrix.shard }}/2
 
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run gen
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - run: git diff --exit-code -- src/schema.d.ts ../app/assets/web
+      - run: |
+          size=$(cat ../app/assets/web/app.js ../app/assets/web/app.css | gzip -c | wc -c)
+          echo "gzip bytes: $size"
+          test "$size" -le 61440
+
   deny:
     runs-on: ubuntu-latest
     steps:
@@ -61,7 +84,7 @@ jobs:
 
   tests:
     if: always()
-    needs: [fmt, clippy, test, deny, cross]
+    needs: [fmt, clippy, test, web, deny, cross]
     runs-on: ubuntu-latest
     defaults:
       run:

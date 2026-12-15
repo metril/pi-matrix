@@ -10,7 +10,7 @@ use crate::system::{
 use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -250,37 +250,6 @@ async fn ssh(c: Shared, keys: Option<String>) -> Result<StatusCode, ApiError> {
         Ok(Err(e)) => Err(ApiError::Server(e)),
         Err(e) => Err(ApiError::Server(e.to_string())),
     }
-}
-
-const PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>pi-matrix setup</title>
-<style>body{font:16px sans-serif;max-width:26em;margin:1em auto;padding:0 1em}
-label{display:block;margin:.6em 0}input{width:100%;box-sizing:border-box;padding:.4em;font-size:1em}
-button{padding:.5em 1em;font-size:1em}</style></head><body><h1>pi-matrix setup</h1>
-<form id="f">
-<label>Wi-Fi name (SSID)<input name="ssid" maxlength="32" autocapitalize="none"></label>
-<label>Wi-Fi password<input name="psk" type="password" maxlength="63"></label>
-<label>Country (2 letters, e.g. DE)<input name="country" maxlength="2"></label>
-<label>Hostname<input name="hostname" maxlength="63" autocapitalize="none"></label>
-<label>Time zone (e.g. Europe/Berlin)<input name="timezone" autocapitalize="none"></label>
-<label>Code shown on the panels<input name="code" inputmode="numeric" maxlength="6"></label>
-<button id="b">Save</button></form><p id="m"></p>
-<script>
-document.getElementById('f').onsubmit=async e=>{e.preventDefault();
-const v=n=>e.target.elements[n].value.trim(),b={},m=document.getElementById('m'),btn=document.getElementById('b');btn.disabled=true;
-if(v('code'))b.code=v('code');
-if(v('ssid')||v('psk'))b.wifi={ssid:e.target.elements.ssid.value,psk:e.target.elements.psk.value};
-for(const k of['country','hostname','timezone'])if(v(k))b[k]=v(k);
-try{const r=await fetch('/api/v1/setup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});
-m.textContent=r.status==202?'Saved. The device is switching networks; reconnect to it on your home network.':
-r.status==403?'Wrong code.':r.status==429?'Too many wrong codes; try again later.':
-r.status==401?'Setup mode is not active.':'Rejected: '+((await r.json().catch(()=>({}))).message||r.status);
-if(r.status!=202)btn.disabled=false;
-}catch(_){m.textContent='Sent; the connection dropped while switching networks.'}};
-</script></body></html>"#;
-
-pub async fn page() -> Html<&'static str> {
-    Html(PAGE)
 }
 
 /// Captive portal detection: in setup mode, unknown non-API paths go to the setup page.
