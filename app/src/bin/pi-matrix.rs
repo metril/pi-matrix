@@ -64,6 +64,11 @@ fn main() {
         panels_off();
         return;
     }
+    // SAFETY: the handler only stores to an atomic.
+    unsafe {
+        libc::signal(libc::SIGTERM, on_signal as usize);
+        libc::signal(libc::SIGINT, on_signal as usize);
+    }
     let env = |k: &str, d: &str| PathBuf::from(std::env::var(k).unwrap_or_else(|_| d.into()));
     let (run, data) = (
         env("PI_MATRIX_RUN", "/run/pi-matrix"),
@@ -85,12 +90,6 @@ fn main() {
         }
     };
     let mut engine = Engine::spawn(state.clone(), panel, strip);
-
-    // SAFETY: the handler only stores to an atomic.
-    unsafe {
-        libc::signal(libc::SIGTERM, on_signal as usize);
-        libc::signal(libc::SIGINT, on_signal as usize);
-    }
     let cfg = ApiConfig {
         data_dir: data,
         unit_id,
