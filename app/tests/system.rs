@@ -403,3 +403,240 @@ fn live_wifi_new_is_treated_as_old_profile() {
         ]
     );
 }
+
+// ---- HTTP: setup endpoint, setup screen, ssh keys ----
+
+mod common;
+use common::{start, Srv};
+use pi_matrix::engine::EngineInputs as _;
+use pi_matrix::models::Content;
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+
+const AP: &str = r#"{"ssid":"pm-setup-ab12","psk":"hotspotpw9"}"#;
+
+fn screen(s: &Srv) -> Option<String> {
+    match s.state.frame_inputs().0.content {
+        Content::Text { text, .. } => Some(text),
+        _ => None,
+    }
+}
+
+async fn until(what: &str, f: impl Fn() -> bool) {
+    let t = Instant::now();
+    while !f() {
+        assert!(t.elapsed() < Duration::from_secs(2), "timeout: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn setup_mode(s: &Srv) -> String {
+    fs::write(s.os.run.join("setup-ap.json"), AP).unwrap();
+    until("setup screen", || screen(s).is_some()).await;
+    let t = screen(s).unwrap();
+    t.rsplit_once("code ").unwrap().1.to_string()
+}
+
+async fn post(s: &Srv, body: Value) -> reqwest::StatusCode {
+    s.http
+        .post(s.url("/setup"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+fn called(s: &Srv, parts: &[&str]) -> bool {
+    calls(&s.ops)
+        .iter()
+        .any(|c| parts.iter().all(|p| c.iter().any(|x| x == p)))
+}
+
+#[tokio::test]
+async fn setup_screen_shows_ssid_psk_code() {
+    let s = start().await;
+    let code = setup_mode(&s).await;
+    let t = screen(&s).unwrap();
+    assert!(
+        t.contains("pm-setup-ab12") && t.contains("hotspotpw9"),
+        "{t}"
+    );
+    assert_eq!(t.lines().count(), 3);
+    assert!(code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()));
+}
+
+#[tokio::test]
+async fn setup_screen_clears() {
+    let s = start().await;
+    setup_mode(&s).await;
+    fs::remove_file(s.os.run.join("setup-ap.json")).unwrap();
+    until("cleared", || screen(&s).is_none()).await;
+}
+
+#[tokio::test]
+async fn setup_screen_yields_to_pairing() {
+    let s = start().await;
+    setup_mode(&s).await;
+    let paired = s.code().await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(s.shown_code(), paired);
+    fs::remove_file(s.os.run.join("setup-ap.json")).unwrap();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(s.shown_code(), paired, "pairing code survives setup end");
+}
+
+#[tokio::test]
+async fn setup_with_code_applies() {
+    let s = start().await;
+    let code = setup_mode(&s).await;
+    let st = post(
+        &s,
+        json!({"code": code, "wifi": {"ssid": "home", "psk": "password1"}}),
+    )
+    .await;
+    assert_eq!(st, 202);
+    until("nmcli up", || called(&s, &["connection", "up", "wifi-new"])).await;
+}
+
+#[tokio::test]
+async fn setup_wrong_code_403_nothing_run() {
+    let s = start().await;
+    let code = setup_mode(&s).await;
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    let b = json!({"code": wrong, "wifi": {"ssid": "home", "psk": "password1"}});
+    assert_eq!(post(&s, b).await, 403);
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(calls(&s.ops).is_empty());
+}
+
+#[tokio::test]
+async fn setup_five_wrong_codes_make_new_code_and_hour_budget_429() {
+    let s = start().await;
+    let code = setup_mode(&s).await;
+    for _ in 0..5 {
+        assert_eq!(post(&s, json!({"code": "abcdef"})).await, 403);
+    }
+    until("new code", || {
+        screen(&s).is_some_and(|t| !t.ends_with(&format!("code {code}")))
+    })
+    .await;
+    for _ in 0..15 {
+        assert_eq!(post(&s, json!({"code": "abcdef"})).await, 403);
+    }
+    assert_eq!(post(&s, json!({"code": "abcdef"})).await, 429);
+}
+
+#[tokio::test]
+async fn setup_without_mode_needs_token() {
+    let s = start().await;
+    assert_eq!(post(&s, json!({"code": "123456"})).await, 401);
+    let t = s.token().await;
+    let r = s
+        .http
+        .post(s.url("/setup"))
+        .bearer_auth(&t)
+        .json(&json!({"hostname": "pm-1"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    until("hostname", || called(&s, &["hostnamectl"])).await;
+}
+
+#[tokio::test]
+async fn setup_invalid_hostname_422_nothing_written() {
+    let s = start().await;
+    let code = setup_mode(&s).await;
+    let r = s
+        .http
+        .post(s.url("/setup"))
+        .json(&json!({"code": code, "hostname": "../x"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 422);
+    assert_eq!(r.json::<Value>().await.unwrap()["field"], "hostname");
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(calls(&s.ops).is_empty());
+    assert!(!s.os.state.join("hostname").exists());
+}
+
+#[tokio::test]
+async fn ssh_key_needs_token() {
+    let s = start().await;
+    for m in ["PUT", "DELETE"] {
+        let r = s
+            .http
+            .request(m.parse().unwrap(), s.url("/system/ssh-key"))
+            .json(&json!({"keys": KEY}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 401, "{m}");
+    }
+}
+
+#[tokio::test]
+async fn ssh_key_put_and_delete() {
+    let s = start().await;
+    let t = s.token().await;
+    let url = s.url("/system/ssh-key");
+    let r = s
+        .http
+        .put(&url)
+        .bearer_auth(&t)
+        .json(&json!({"keys": "nonsense"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 422);
+    let r = s
+        .http
+        .put(&url)
+        .bearer_auth(&t)
+        .json(&json!({"keys": KEY}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let f = s.os.state.join("ssh/authorized_keys");
+    assert!(fs::read_to_string(&f).unwrap().contains("AAAAC3Nza"));
+    let r = s.http.delete(&url).bearer_auth(&t).send().await.unwrap();
+    assert_eq!(r.status(), 204);
+    assert!(!f.exists());
+    assert!(called(&s, &["systemctl", "restart"]));
+}
+
+#[tokio::test]
+async fn captive_redirect_only_in_setup_mode() {
+    let s = start().await;
+    let c = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let get = |p: &str| c.get(format!("http://{}{p}", s.addr)).send();
+    assert_eq!(get("/generate_204").await.unwrap().status(), 404);
+    setup_mode(&s).await;
+    let r = get("/generate_204").await.unwrap();
+    assert_eq!(r.status(), 302);
+    assert_eq!(r.headers()["location"], "/setup");
+    assert_eq!(get("/api/v1/nope").await.unwrap().status(), 404);
+    fs::remove_file(s.os.run.join("setup-ap.json")).unwrap();
+    until("leave", || screen(&s).is_none()).await;
+    assert_eq!(get("/generate_204").await.unwrap().status(), 404);
+}
+
+#[tokio::test]
+async fn setup_page_served() {
+    let s = start().await;
+    let r = s
+        .http
+        .get(format!("http://{}/setup", s.addr))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let t = r.text().await.unwrap();
+    assert!(t.contains("/api/v1/setup") && t.contains("name=\"code\""));
+}
