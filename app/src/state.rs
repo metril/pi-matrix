@@ -218,6 +218,11 @@ impl AppState {
         });
     }
 
+    /// Drop the override at once (e.g. when the pairing code that set it ends).
+    pub fn clear_panel_override(&self) {
+        *lock(&self.over) = None;
+    }
+
     fn refresh_fans(&self) {
         let mut l = lock(&self.live);
         let now = self.fans.status();
