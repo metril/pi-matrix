@@ -77,7 +77,7 @@ fn installs(s: &Srv) -> usize {
         .lock()
         .unwrap()
         .iter()
-        .filter(|c| c[0] == "pi-matrix-update")
+        .filter(|c| c.get(2).is_some_and(|a| a == "pi-matrix-update"))
         .count()
 }
 
@@ -172,7 +172,7 @@ async fn failed_install_sets_error_and_idles() {
         .outputs
         .lock()
         .unwrap()
-        .push(("pi-matrix-update".into(), Err("boom".into())));
+        .push(("timeout".into(), Err("timed out".into())));
     let t = s.token().await;
     let r = s
         .http
@@ -184,13 +184,88 @@ async fn failed_install_sets_error_and_idles() {
     assert_eq!(r.status(), 202);
     for _ in 0..100 {
         let v = get(&s, &t).await;
-        if v["error"].as_str() == Some("boom") {
+        if v["error"].as_str() == Some("timed out") {
             assert_eq!(v["state"], "idle");
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("no error");
+}
+
+#[tokio::test]
+async fn failed_install_can_be_retried() {
+    let s = srv(true, HDR, false, 12).await;
+    s.ops
+        .outputs
+        .lock()
+        .unwrap()
+        .push(("timeout".into(), Err("timed out".into())));
+    let t = s.token().await;
+    let post = || s.http.post(s.url("/system/update")).bearer_auth(&t).send();
+    assert_eq!(post().await.unwrap().status(), 202);
+    for _ in 0..100 {
+        if get(&s, &t).await["error"].is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(post().await.unwrap().status(), 202);
+}
+
+#[tokio::test]
+async fn unconfirmed_slot_refuses_install() {
+    let s = start_full(
+        |f| f,
+        |ops, os| {
+            std::fs::write(&os.os_release, "VERSION_ID=0.2.0\n").unwrap();
+            std::fs::create_dir_all(&os.state).unwrap();
+            std::fs::write(os.state.join("update-pending"), "B\n").unwrap();
+            ops.outputs
+                .lock()
+                .unwrap()
+                .push(("curl".into(), Ok(HDR.into())));
+        },
+        at(3),
+    )
+    .await;
+    let t = s.token().await;
+    let r = s
+        .http
+        .post(s.url("/system/update"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 409);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(installs(&s), 0);
+}
+
+#[tokio::test]
+async fn post_reuses_recent_check() {
+    let s = srv(true, HDR, false, 12).await;
+    let t = s.token().await;
+    until_latest(&s, &t).await;
+    let curls = |s: &Srv| {
+        s.ops
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c[0] == "curl")
+            .count()
+    };
+    let before = curls(&s);
+    let r = s
+        .http
+        .post(s.url("/system/update"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    assert_eq!(curls(&s), before);
 }
 
 #[tokio::test]

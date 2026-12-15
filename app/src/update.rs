@@ -14,6 +14,8 @@ use utoipa::ToSchema;
 const LATEST_URL: &str = "https://github.com/metril/pi-matrix/releases/latest";
 const CHECK_EVERY: Duration = Duration::from_secs(3600);
 const NIGHT_HOUR: u8 = 3;
+const REUSE_CHECK: Duration = Duration::from_secs(300);
+const INSTALL_DEADLINE: &str = "1800";
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -144,6 +146,8 @@ struct Inner {
     state: Arc<AppState>,
     ops: Arc<dyn SystemOps>,
     supported: bool,
+    /// Exists while the booted slot is not yet confirmed good.
+    pending: std::path::PathBuf,
     installing: AtomicBool,
     book: Mutex<Book>,
     now: Arc<dyn Fn() -> LocalTime + Send + Sync>,
@@ -191,6 +195,7 @@ impl Updater {
             state,
             ops,
             supported,
+            pending: paths.state.join("update-pending"),
             installing: AtomicBool::new(false),
             book: Mutex::default(),
             now: opts.now,
@@ -238,7 +243,7 @@ impl Inner {
                 (Some(l), Some(i)) => is_newer(l, i) && s.failed.as_deref() != Some(l),
                 _ => false,
             };
-            if wanted && !self.installing.swap(true, SeqCst) {
+            if wanted && !self.pending.exists() && !self.installing.swap(true, SeqCst) {
                 self.start_install();
             }
         }
@@ -275,7 +280,10 @@ impl Inner {
             u.state = UpdateState::Installing;
             u.error = None;
         });
-        if let Err(e) = self.ops.run(&["pi-matrix-update"]) {
+        if let Err(e) = self
+            .ops
+            .run(&["timeout", INSTALL_DEADLINE, "pi-matrix-update"])
+        {
             self.installing.store(false, SeqCst);
             self.state.modify_update(|u| {
                 u.state = UpdateState::Idle;
@@ -292,10 +300,16 @@ impl UpdaterHandle {
         if !i.supported {
             return Err(UpdateError::Unsupported);
         }
-        if i.installing.swap(true, SeqCst) {
+        // The other slot is the only known-good fallback until this one is confirmed.
+        if i.pending.exists() || i.installing.swap(true, SeqCst) {
             return Err(UpdateError::Busy);
         }
-        i.refresh();
+        let fresh = lock(&i.book)
+            .last_check
+            .is_some_and(|t| t.elapsed() < REUSE_CHECK);
+        if !fresh {
+            i.refresh();
+        }
         let s = i.state.update_status();
         let newer = matches!((&s.latest, &s.installed), (Some(l), Some(c)) if is_newer(l, c));
         if !newer {
