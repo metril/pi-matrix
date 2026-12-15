@@ -44,6 +44,20 @@ pub fn gpio_chip() -> Option<String> {
     })
 }
 
+/// Drive the shifter OE (GPIO 26) high and hold it while the request lives.
+/// The panel library's FM6126A init writes all parallel-chain colour pins and
+/// leaves GPIO 26 (regular mapping p2_r2) low, which disables the shifter.
+pub fn shifter_oe_high() -> Result<gpiocdev::Request, String> {
+    let chip = gpio_chip().ok_or("no bcm2711 gpio chip")?;
+    gpiocdev::Request::builder()
+        .on_chip(&chip)
+        .with_consumer("shifter-oe")
+        .with_line(26)
+        .as_output(gpiocdev::line::Value::Active)
+        .request()
+        .map_err(|e| format!("shifter OE gpio 26: {e}"))
+}
+
 pub fn ttys() -> [Option<String>; 2] {
     FANS.map(|(a, _)| find_tty(std::path::Path::new("/sys/class/tty"), a))
 }

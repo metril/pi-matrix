@@ -203,6 +203,7 @@ fn panels(led: &[String], stop: &Stop) -> Result<bool, String> {
         Some(sec(15)),
         stop.clone(),
     )?;
+    let _oe = fan::shifter_oe_high()?;
     let fps = p.fps.clone();
     while !p.finished() {
         wait(stop, Duration::from_millis(200));
@@ -327,6 +328,7 @@ fn all(led: &[String], minutes: f64, stop: &Stop) -> Result<bool, String> {
     let fans = fan::Fans::start()?;
     let mut strip = hw::Strip::new(64)?; // strip first: the panel library may drop root otherwise
     let p = hw::start_panels(logic::panel_flags(led)?, vec![], None, stop.clone())?;
+    let _oe = fan::shifter_oe_high()?;
     let baseline = stats::throttled().ok_or("cannot read throttle flags")?;
     if baseline & 0xF0000 != 0 {
         println!(
