@@ -1,0 +1,58 @@
+#!/usr/bin/env bats
+bats_require_minimum_version 1.5.0
+
+setup() {
+  T=$BATS_TEST_DIRNAME
+  export PIM_ROOT=$BATS_TEST_TMPDIR/root STUB_LOG=$BATS_TEST_TMPDIR/log
+  export PATH=$T/stubs:$PATH
+  : >"$STUB_LOG"
+  mkdir -p "$PIM_ROOT/proc/device-tree" "$PIM_ROOT/var/lib/pi-matrix-os"
+  printf '10000000ABCDEF12\0' >"$PIM_ROOT/proc/device-tree/serial-number"
+  LIB=$T/../board/rootfs-overlay/usr/libexec/pi-matrix
+}
+
+init() { run "$LIB/os-init"; }
+
+@test "hostname_default_from_serial" {
+  init
+  [ "$status" -eq 0 ]
+  grep -qx 'hostname pi-matrix-ef12' "$STUB_LOG"
+  [ -d "$PIM_ROOT/var/lib/pi-matrix-os/ssh" ]
+}
+
+@test "hostname_from_file" {
+  echo wall >"$PIM_ROOT/var/lib/pi-matrix-os/hostname"
+  init
+  grep -qx 'hostname wall' "$STUB_LOG"
+}
+
+@test "country_applied" {
+  init
+  run ! grep -q '^iw' "$STUB_LOG"
+  echo DE >"$PIM_ROOT/var/lib/pi-matrix-os/country"
+  init
+  grep -qx 'iw reg set DE' "$STUB_LOG"
+}
+
+up() { bash -c '. "$1"; has_uplink' _ "$LIB/lib.sh"; }
+
+@test "has_uplink_true_and_false" {
+  run up
+  [ "$status" -ne 0 ]
+  echo 'default via 192.0.2.1 dev eth0 proto dhcp' >"$BATS_TEST_TMPDIR/v4"
+  STUB_IP4=$BATS_TEST_TMPDIR/v4 run up
+  [ "$status" -eq 0 ]
+  echo 'default via fe80::1 dev eth0 proto ra' >"$BATS_TEST_TMPDIR/v6"
+  STUB_IP6=$BATS_TEST_TMPDIR/v6 run up
+  [ "$status" -eq 0 ]
+}
+
+@test "has_uplink_ignores_setup_ap" {
+  echo 'default via 10.42.0.1 dev wlan0 metric 600' >"$BATS_TEST_TMPDIR/v4"
+  echo 'wlan0:setup-ap' >"$BATS_TEST_TMPDIR/nm"
+  STUB_IP4=$BATS_TEST_TMPDIR/v4 STUB_NMCLI=$BATS_TEST_TMPDIR/nm run up
+  [ "$status" -ne 0 ]
+  printf 'default via 192.0.2.1 dev eth0\n' >>"$BATS_TEST_TMPDIR/v4"
+  STUB_IP4=$BATS_TEST_TMPDIR/v4 STUB_NMCLI=$BATS_TEST_TMPDIR/nm run up
+  [ "$status" -eq 0 ]
+}

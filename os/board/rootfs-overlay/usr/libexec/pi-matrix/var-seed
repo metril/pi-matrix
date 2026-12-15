@@ -1,0 +1,12 @@
+#!/bin/sh
+# After data.mount, before var.mount: seed /data/var from the rootfs /var once.
+set -eu
+# shellcheck source=lib.sh source-path=SCRIPTDIR
+. "$(dirname "$0")/lib.sh"
+
+src=$PIM_ROOT/var
+dst=$PIM_ROOT/data/var
+[ -d "$dst" ] && exit 0
+rm -rf "$dst.tmp"
+cp -a "$src" "$dst.tmp"
+mv "$dst.tmp" "$dst"

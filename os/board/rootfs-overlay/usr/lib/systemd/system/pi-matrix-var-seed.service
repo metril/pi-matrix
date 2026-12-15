@@ -1,0 +1,16 @@
+[Unit]
+Description=Pi Matrix seed /var on data
+DefaultDependencies=no
+RequiresMountsFor=/data
+After=data.mount
+Before=var.mount
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/pi-matrix/var-seed
+
+[Install]
+WantedBy=local-fs.target
