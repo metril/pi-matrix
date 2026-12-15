@@ -12,11 +12,12 @@ setup() {
   ln -s ../../mmcblk0p5 "$PIM_ROOT/dev/disk/by-partlabel/data"
   ln -s ../../mmcblk0p5 "$PIM_ROOT/dev/disk/by-partlabel/boot"
   ln -s ../../block/mmcblk0/mmcblk0p5 "$PIM_ROOT/sys/class/block/mmcblk0p5"
-  mkdir -p "$PIM_ROOT/proc" "$PIM_ROOT/dev/disk/by-partuuid" "$PIM_ROOT/sys/block/mmcblk0/mmcblk0p2"
-  echo 'console=tty1 root=PARTUUID=ABCD-02 quiet' >"$PIM_ROOT/proc/cmdline"
+  mkdir -p "$PIM_ROOT/sys/block/mmcblk0/mmcblk0p2" "$PIM_ROOT/sys/dev/block"
   touch "$PIM_ROOT/dev/mmcblk0p2"
-  ln -s ../../mmcblk0p2 "$PIM_ROOT/dev/disk/by-partuuid/abcd-02"
+  ln -s ../../mmcblk0p2 "$PIM_ROOT/dev/disk/by-partlabel/root"
   ln -s ../../block/mmcblk0/mmcblk0p2 "$PIM_ROOT/sys/class/block/mmcblk0p2"
+  ln -s ../../block/mmcblk0/mmcblk0p2 "$PIM_ROOT/sys/dev/block/179:2"
+  export STUB_MOUNTPOINT_D=179:2
   echo 5 >"$PIM_ROOT/sys/block/mmcblk0/mmcblk0p5/partition"
   disk 9000 1000 8000   # disk, start, size sectors: data fills the disk
 }
@@ -132,4 +133,38 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
   disk 20000 1000 8000
   prep
   grep -q '^sfdisk --no-reread -N 7 ' "$STUB_LOG"
+}
+
+@test "clone_card_on_another_disk_is_never_reset" {
+  # root runs from another disk (a clone shares PARTUUIDs); data/boot links resolve to mmcblk0
+  mkdir -p "$PIM_ROOT/sys/block/sdb/sdb1"
+  ln -s ../../block/sdb/sdb1 "$PIM_ROOT/sys/dev/block/8:17"
+  export STUB_MOUNTPOINT_D=8:17
+  touch "$PIM_ROOT/run/pi-matrix-os/boot/factory-reset"
+  prep
+  [ "$status" -eq 0 ]
+  [ "$(logged mkfs.ext4)" -eq 0 ]
+  [ "$(logged sfdisk)" -eq 0 ]
+  [ -e "$PIM_ROOT/run/pi-matrix-os/boot/factory-reset" ]
+}
+
+@test "undeletable_flag_formats_once" {
+  [ "$(id -u)" -ne 0 ] || skip "root ignores directory permissions"
+  b=$PIM_ROOT/run/pi-matrix-os/boot
+  touch "$b/factory-reset"; chmod 555 "$b"
+  prep
+  [ "$status" -eq 0 ]
+  [ "$(logged mkfs.ext4)" -eq 1 ]
+  [ -s "$PIM_ROOT/run/pi-matrix-os/data-tmp/.factory-reset-done" ]
+  prep
+  [ "$(logged mkfs.ext4)" -eq 1 ]
+  chmod 755 "$b"; rm "$b/factory-reset"
+  prep
+  [ ! -e "$PIM_ROOT/run/pi-matrix-os/data-tmp/.factory-reset-done" ]
+}
+
+@test "unrepairable_fs_is_reformatted" {
+  STUB_E2FSCK_RC=4 prep
+  [ "$status" -eq 0 ]
+  grep -q '^mkfs.ext4 -F -L data ' "$STUB_LOG"
 }
