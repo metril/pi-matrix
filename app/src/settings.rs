@@ -1,6 +1,7 @@
 //! Persistent settings store.
 
 use crate::models::{FieldError, Settings, Validate};
+use serde::Serialize;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -72,7 +73,7 @@ impl SettingsStore {
         f(&mut next);
         next.validate().map_err(SettingsError::Invalid)?;
         next.normalize();
-        write_atomic(&self.dir, &next).map_err(|e| {
+        write_json_atomic(&self.dir, FILE, &next).map_err(|e| {
             eprintln!("settings: write failed: {e}");
             SettingsError::Io(e.to_string())
         })?;
@@ -81,14 +82,15 @@ impl SettingsStore {
     }
 }
 
-fn write_atomic(dir: &Path, s: &Settings) -> io::Result<()> {
-    let tmp = dir.join("settings.json.tmp");
-    let json = serde_json::to_vec_pretty(s).map_err(io::Error::other)?;
+/// Write `value` as pretty JSON to `dir/file` via temp file, fsync and rename.
+pub(crate) fn write_json_atomic<T: Serialize>(dir: &Path, file: &str, value: &T) -> io::Result<()> {
+    let tmp = dir.join(format!("{file}.tmp"));
+    let json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     let mut f = File::create(&tmp)?;
     f.write_all(&json)?;
     f.sync_all()?;
     drop(f);
-    fs::rename(&tmp, dir.join(FILE))?;
+    fs::rename(&tmp, dir.join(file))?;
     File::open(dir)?.sync_all()
 }
 
