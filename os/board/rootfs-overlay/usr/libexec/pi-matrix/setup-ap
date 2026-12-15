@@ -15,7 +15,7 @@ IFACE=wlan0
 
 now() { echo "${PIM_NOW:-$(date +%s)}"; }
 ap_active() { nmcli -t -f NAME connection show --active 2>/dev/null | grep -qx setup-ap; }
-has_saved_wifi() { nmcli -t -f NAME connection show 2>/dev/null | grep -qx wifi; }
+has_saved_wifi() { nmcli -t -f NAME connection show 2>/dev/null | grep -Eqx 'wifi(-new2?)?'; }
 has_station() { [ -n "$(iw dev "$IFACE" station dump 2>/dev/null)" ]; }
 rd() { cat "$st/$1" 2>/dev/null || echo "$2"; }
 
@@ -27,8 +27,8 @@ start_ap() { # $1 = now
   _psk=$(tr -dc 'a-hjkmnp-z2-9' </dev/urandom | head -c 10)
   _ssid=$(default_hostname)
   nmcli connection delete setup-ap >/dev/null 2>&1
-  nmcli connection add type wifi ifname "$IFACE" con-name setup-ap autoconnect no ssid "$_ssid" \
-    802-11-wireless.mode ap 802-11-wireless.band bg ipv4.method shared \
+  nmcli connection add save no type wifi ifname "$IFACE" con-name setup-ap autoconnect no ssid "$_ssid" \
+    802-11-wireless.mode ap 802-11-wireless.band bg ipv4.method shared ipv4.addresses 10.42.0.1/24 \
     wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$_psk" >/dev/null || return 1
   nmcli --wait 30 connection up setup-ap >/dev/null || return 1
   write_json "$_ssid" "$_psk"
@@ -59,10 +59,14 @@ tick() {
     # Single radio: give a saved Wi-Fi a chance to reconnect, then the AP returns after the grace period.
     if [ $((t - since)) -ge "$RETRY_AFTER" ] && has_saved_wifi && ! has_station; then
       nmcli --wait 30 connection down setup-ap >/dev/null 2>&1
+      nmcli --wait 30 connection up wifi >/dev/null 2>&1
       rm -f "$json"; echo 0/0 >"$st/key"; echo "$t" >"$st/since"
     fi
-  elif [ $((t - since)) -ge "$OFFLINE_GRACE" ]; then
-    start_ap "$t" || echo "setup-ap: start failed" >&2
+  elif [ $((t - since)) -ge "$OFFLINE_GRACE" ] && [ -e "$PIM_ROOT/sys/class/net/$IFACE" ]; then
+    if ! start_ap "$t"; then
+      echo "setup-ap: start failed" >&2
+      echo "$t" >"$st/since"   # back off 60 s
+    fi
   fi
 }
 
