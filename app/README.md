@@ -8,14 +8,14 @@ Two binaries: `pi-matrix-fans` (fan PWM/tach, serves `$PI_MATRIX_RUN/fans.sock`)
 
     docker build --target out -o dist .
 
-Produces aarch64 `pi-matrix` and `pi-matrix-fans` in `dist/` (clippy with `--features hw` runs in the build).
+Produces a complete install bundle in `dist/`: aarch64 `pi-matrix` and `pi-matrix-fans`, `install.sh` and `systemd/` (clippy with `--features hw` runs in the build).
 Host check without hardware: `cargo nextest run`.
 
 ## Install
 
-Copy the two binaries, `install.sh` and the `systemd/` directory to the Pi, then `sudo ./install.sh`.
-It installs to `/usr/local/bin`, installs the units, creates `/var/lib/pi-matrix`, and enables and
-starts both services (fans first). Re-running is safe.
+Copy the `dist/` contents to the Pi, then `sudo ./install.sh`.
+It installs to `/usr/local/bin`, installs the units, creates `/var/lib/pi-matrix` (mode 0700), and enables and
+(re)starts both services (fans first). Re-running is safe.
 
 ## Environment
 

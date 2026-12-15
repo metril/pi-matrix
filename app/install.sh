@@ -14,10 +14,10 @@ for u in pi-matrix-fans pi-matrix; do
     [ -f "$src" ] || src="$here/$u.service"
     install -m 0644 "$src" "/etc/systemd/system/$u.service"
 done
-install -d -m 0755 /var/lib/pi-matrix
+install -d -m 0700 /var/lib/pi-matrix
+chmod 0700 /var/lib/pi-matrix
 
 systemctl daemon-reload
-systemctl enable --now pi-matrix-fans.service
-systemctl enable --now pi-matrix.service
-# Pick up a replaced binary on re-install.
+systemctl enable pi-matrix-fans.service pi-matrix.service
+# Fans first; also picks up replaced binaries on re-install.
 systemctl restart pi-matrix-fans.service pi-matrix.service
