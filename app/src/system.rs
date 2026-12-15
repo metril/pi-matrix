@@ -4,9 +4,10 @@ use crate::models::FieldError;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::fs::{symlink, DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{symlink, DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use utoipa::ToSchema;
 
@@ -69,7 +70,8 @@ impl SystemOps for FakeOps {
     }
 }
 
-#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq)]
+/// Not `Serialize`: the psk must never be echoed back.
+#[derive(Deserialize, ToSchema, Clone, PartialEq)]
 pub struct WifiCreds {
     pub ssid: String,
     pub psk: String,
@@ -84,13 +86,25 @@ impl std::fmt::Debug for WifiCreds {
     }
 }
 
-#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, Default, PartialEq)]
+#[derive(Deserialize, ToSchema, Clone, Default, PartialEq)]
 pub struct SetupRequest {
     pub code: Option<String>,
     pub wifi: Option<WifiCreds>,
     pub country: Option<String>,
     pub hostname: Option<String>,
     pub timezone: Option<String>,
+}
+
+impl std::fmt::Debug for SetupRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetupRequest")
+            .field("code", &self.code.as_ref().map(|_| "<hidden>"))
+            .field("wifi", &self.wifi)
+            .field("country", &self.country)
+            .field("hostname", &self.hostname)
+            .field("timezone", &self.timezone)
+            .finish()
+    }
 }
 
 fn valid_hostname(h: &str) -> bool {
@@ -151,25 +165,44 @@ impl SetupRequest {
 
 /// Create `file` in `dir` atomically (temp, fsync, rename) with permission bits `mode`.
 fn write_atomic(dir: &Path, file: &str, data: &[u8], mode: u32) -> io::Result<()> {
-    let tmp = dir.join(format!("{file}.tmp"));
-    let _ = fs::remove_file(&tmp);
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(&tmp)?;
-    f.write_all(data)?;
-    f.sync_all()?;
-    drop(f);
-    fs::rename(&tmp, dir.join(file))?;
-    File::open(dir)?.sync_all()
+    let tmp = tmp_path(dir, file);
+    let r = (|| {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, dir.join(file))?;
+        File::open(dir)?.sync_all()
+    })();
+    if r.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    r
+}
+
+/// Unique per process and call, so concurrent writers never share a temp file.
+fn tmp_path(dir: &Path, file: &str) -> PathBuf {
+    static N: AtomicU64 = AtomicU64::new(0);
+    dir.join(format!(
+        ".{file}.{}.{}.tmp",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ))
 }
 
 fn io_err(what: &str, e: io::Error) -> String {
     format!("{what}: {e}")
 }
 
+const NEW: &str = "wifi-new";
+
 pub fn apply_setup(r: &SetupRequest, p: &OsPaths, ops: &dyn SystemOps) -> Result<(), String> {
+    r.validate(p)
+        .map_err(|e| format!("{}: {}", e.field, e.message))?;
     if r.country.is_some() || r.hostname.is_some() || r.timezone.is_some() {
         fs::create_dir_all(&p.state).map_err(|e| io_err("state dir", e))?;
     }
@@ -184,21 +217,26 @@ pub fn apply_setup(r: &SetupRequest, p: &OsPaths, ops: &dyn SystemOps) -> Result
         ops.run(&["hostnamectl", "set-hostname", "--transient", h])?;
     }
     if let Some(t) = &r.timezone {
-        let tmp = p.state.join("localtime.tmp");
-        let _ = fs::remove_file(&tmp);
+        let tmp = tmp_path(&p.state, "localtime");
         symlink(p.zoneinfo.join(t), &tmp).map_err(|e| io_err("timezone", e))?;
-        fs::rename(&tmp, p.state.join("localtime")).map_err(|e| io_err("timezone", e))?;
+        fs::rename(&tmp, p.state.join("localtime")).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            io_err("timezone", e)
+        })?;
     }
     if let Some(w) = &r.wifi {
-        let _ = ops.run(&["nmcli", "connection", "delete", "wifi"]);
+        // Build the new profile beside the old one; only replace it once it works.
+        let _ = ops.run(&["nmcli", "connection", "delete", NEW]);
         ops.run(&[
             "nmcli",
+            "--wait",
+            "30",
             "connection",
             "add",
             "type",
             "wifi",
             "con-name",
-            "wifi",
+            NEW,
             "ifname",
             "wlan0",
             "ssid",
@@ -210,8 +248,20 @@ pub fn apply_setup(r: &SetupRequest, p: &OsPaths, ops: &dyn SystemOps) -> Result
             "connection.autoconnect-priority",
             "10",
         ])?;
-        let _ = ops.run(&["nmcli", "connection", "down", "setup-ap"]);
-        ops.run(&["nmcli", "connection", "up", "wifi"])?;
+        let _ = ops.run(&["nmcli", "--wait", "30", "connection", "down", "setup-ap"]);
+        if let Err(e) = ops.run(&["nmcli", "--wait", "30", "connection", "up", NEW]) {
+            let _ = ops.run(&["nmcli", "connection", "delete", NEW]);
+            return Err(e);
+        }
+        let _ = ops.run(&["nmcli", "connection", "delete", "wifi"]);
+        ops.run(&[
+            "nmcli",
+            "connection",
+            "modify",
+            NEW,
+            "connection.id",
+            "wifi",
+        ])?;
     }
     Ok(())
 }
@@ -268,10 +318,13 @@ pub fn set_ssh_keys(keys: Option<&str>, p: &OsPaths, ops: &dyn SystemOps) -> Res
     let dir = p.state.join("ssh");
     match keys {
         Some(k) => {
+            let k = validate_ssh_keys(k).map_err(|e| format!("{}: {}", e.field, e.message))?;
             fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
                 .create(&dir)
+                .map_err(|e| io_err("ssh dir", e))?;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
                 .map_err(|e| io_err("ssh dir", e))?;
             write_atomic(&dir, "authorized_keys", k.as_bytes(), 0o600)
                 .map_err(|e| io_err("authorized_keys", e))?;
