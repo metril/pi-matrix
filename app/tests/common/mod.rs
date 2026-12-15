@@ -10,6 +10,8 @@ use pi_matrix::settings::SettingsStore;
 use pi_matrix::state::AppState;
 use pi_matrix::stats::StatsReader;
 use pi_matrix::system::{FakeOps, OsPaths, SystemOps};
+use pi_matrix::update::Updater;
+pub use pi_matrix::update::UpdaterOpts;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,6 +32,15 @@ pub async fn start() -> Srv {
 
 /// `wrap` may decorate the recording ops (e.g. to slow them down).
 pub async fn start_with(wrap: impl FnOnce(Arc<FakeOps>) -> Arc<dyn SystemOps>) -> Srv {
+    start_full(wrap, |_, _| {}, UpdaterOpts::default()).await
+}
+
+/// `prep` runs on the fakes and OS paths before the updater starts (e.g. write os-release).
+pub async fn start_full(
+    wrap: impl FnOnce(Arc<FakeOps>) -> Arc<dyn SystemOps>,
+    prep: impl FnOnce(&Arc<FakeOps>, &OsPaths),
+    uopts: UpdaterOpts,
+) -> Srv {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let root = dir.path().join("root");
@@ -46,17 +57,22 @@ pub async fn start_with(wrap: impl FnOnce(Arc<FakeOps>) -> Arc<dyn SystemOps>) -
         state: dir.path().join("os-state"),
         run: dir.path().join("os-run"),
         zoneinfo: dir.path().join("zoneinfo"),
+        os_release: dir.path().join("os-release"),
     };
     std::fs::create_dir_all(os.zoneinfo.join("Europe")).unwrap();
     std::fs::write(os.zoneinfo.join("Europe/Berlin"), "x").unwrap();
     std::fs::create_dir_all(&os.run).unwrap();
     let ops = Arc::new(FakeOps::default());
+    prep(&ops, &os);
+    let wrapped = wrap(ops.clone());
+    let updater = Updater::spawn_with(state.clone(), wrapped.clone(), os.clone(), uopts);
     let cfg = ApiConfig {
         data_dir: data,
         unit_id: "unit-test".into(),
         reboot: Arc::new(|| {}),
         os: os.clone(),
-        ops: wrap(ops.clone()),
+        ops: wrapped,
+        updater,
     };
     let (app, watcher) = router_and_watcher(state.clone(), cfg);
     watcher.spawn();

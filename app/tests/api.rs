@@ -529,13 +529,6 @@ fn corrupt_tokens_file_moved_aside() {
     use pi_matrix::system::{FakeOps, OsPaths};
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("tokens.json"), "{nope").unwrap();
-    let cfg = ApiConfig {
-        data_dir: dir.path().to_path_buf(),
-        unit_id: "u".into(),
-        reboot: Arc::new(|| {}),
-        os: OsPaths::from_env(),
-        ops: Arc::new(FakeOps::default()),
-    };
     let st = AppState::new(
         SettingsStore::open(dir.path()),
         FanClient::connect(&dir.path().join("none.sock"), Duration::from_millis(20)),
@@ -543,6 +536,15 @@ fn corrupt_tokens_file_moved_aside() {
         pi_matrix::library::LibraryStore::open(dir.path()),
         pi_matrix::media::MediaStore::open(dir.path()),
     );
+    let ops = Arc::new(FakeOps::default());
+    let cfg = ApiConfig {
+        data_dir: dir.path().to_path_buf(),
+        unit_id: "u".into(),
+        reboot: Arc::new(|| {}),
+        os: OsPaths::from_env(),
+        ops: ops.clone(),
+        updater: pi_matrix::update::Updater::spawn(st.clone(), ops, OsPaths::from_env()),
+    };
     let _ = router(st, cfg);
     assert!(dir.path().join("tokens.json.bad").exists());
     assert!(!dir.path().join("tokens.json").exists());

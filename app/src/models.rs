@@ -316,6 +316,18 @@ impl Validate for PowerSettings {
     }
 }
 
+/// Nightly (03:xx) automatic OS update.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+pub struct UpdateSettings {
+    pub auto: bool,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self { auto: true }
+    }
+}
+
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
 #[serde(rename_all = "snake_case", default)]
 pub struct Settings {
@@ -323,6 +335,7 @@ pub struct Settings {
     pub strip: StripSettings,
     pub fans: [FanSettings; 2],
     pub power: PowerSettings,
+    pub update: UpdateSettings,
 }
 
 impl Settings {
