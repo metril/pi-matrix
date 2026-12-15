@@ -6,6 +6,7 @@ pub mod fanlink;
 pub mod fanlogic;
 pub mod hw;
 pub mod library;
+pub mod media;
 pub mod models;
 pub mod power;
 pub mod render;
