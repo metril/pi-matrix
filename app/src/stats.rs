@@ -8,7 +8,9 @@ use utoipa::ToSchema;
 /// Snapshot of Pi health figures.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Stats {
-    pub temp_c: f32,
+    /// None when the thermal zone is unreadable.
+    #[schema(required = true)]
+    pub temp_c: Option<f32>,
     pub clock_mhz: f32,
     /// Firmware-set core voltage, not a measurement.
     pub core_volts: Option<f32>,
@@ -130,9 +132,7 @@ impl StatsReader {
     pub fn read(&self) -> Stats {
         let throttled = self.throttled();
         Stats {
-            temp_c: self
-                .num("sys/class/thermal/thermal_zone0/temp")
-                .map_or(0.0, |v| v as f32 / 1000.0),
+            temp_c: self.temp_c(),
             clock_mhz: self
                 .num("sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")
                 .map_or(0.0, |v| v as f32 / 1000.0),
@@ -182,7 +182,7 @@ mod tests {
             "MemTotal: 1000 kB\nMemAvailable: 250 kB\n",
         );
         let s = StatsReader::new(r.into(), r.into()).read();
-        assert!((s.temp_c - 52.3).abs() < 0.01);
+        assert!((s.temp_c.unwrap() - 52.3).abs() < 0.01);
         assert_eq!(s.clock_mhz, 1500.0);
         assert!((s.load_1m - 0.42).abs() < 1e-6);
         assert_eq!(s.uptime_s, 123);
@@ -209,7 +209,7 @@ mod tests {
     fn missing_files_give_defaults_not_panics() {
         let d = tempfile::tempdir().unwrap();
         let s = StatsReader::new(d.path().into(), d.path().join("nope")).read();
-        assert_eq!(s.temp_c, 0.0);
+        assert_eq!(s.temp_c, None);
         assert_eq!(s.clock_mhz, 0.0);
         assert_eq!(s.load_1m, 0.0);
         assert_eq!(s.mem_used_pct, 0.0);

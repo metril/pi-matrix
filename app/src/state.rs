@@ -9,13 +9,14 @@ use crate::fanlink::{FanClient, FanStatus};
 use crate::library::{LibError, Library, LibraryStore, Page, Playlist, Ref};
 use crate::media::{MediaError, MediaInfo, MediaStore, Prepared};
 use crate::models::{
-    Content, FanSettings, FieldError, PanelSettings, PowerSettings, StripSettings,
+    Content, FanSettings, FieldError, PanelSettings, PowerSettings, StripSettings, UpdateSettings,
 };
 use crate::pages::MediaSource;
 use crate::power::{PowerEstimate, PowerStatus};
 use crate::render::Frame;
 use crate::settings::{SettingsError, SettingsStore};
 use crate::stats::{Stats, StatsReader};
+use crate::update::UpdateStatus;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
@@ -38,11 +39,13 @@ pub struct FullState {
     pub power_settings: PowerSettings,
     pub display: DisplayStatus,
     pub library_revision: u64,
+    pub update: UpdateStatus,
 }
 
 /// Adjacently tagged (`{"type": ..., "data": ...}`) because `Fans` carries an Option.
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum Event {
     Full(FullState),
     Panel(PanelSettings),
@@ -53,6 +56,7 @@ pub enum Event {
     PowerSettings(PowerSettings),
     Display(DisplayStatus),
     Library { revision: u64 },
+    Update(UpdateStatus),
 }
 
 /// Why `AppState::delete_media` failed.
@@ -95,6 +99,7 @@ struct Live {
     power: PowerStatus,
     display: DisplayStatus,
     lib_rev: u64,
+    update: UpdateStatus,
 }
 
 pub struct AppState {
@@ -128,8 +133,11 @@ fn stats_changed(old: &Stats, new: &Stats) -> bool {
     let far = |a: f32, b: f32, tol: f32| (a - b).abs() >= tol;
     let mut o = old.clone();
     o.uptime_s = new.uptime_s;
+    match (o.temp_c, new.temp_c) {
+        (Some(a), Some(b)) if !far(a, b, 0.5) => o.temp_c = new.temp_c,
+        _ => {}
+    }
     for (a, b, tol) in [
-        (&mut o.temp_c, new.temp_c, 0.5),
         (&mut o.mem_used_pct, new.mem_used_pct, 0.5),
         (&mut o.disk_used_pct, new.disk_used_pct, 0.5),
         (&mut o.load_1m, new.load_1m, 0.05),
@@ -167,6 +175,7 @@ impl AppState {
             power: zero_power(),
             display: DisplayStatus::idle(),
             lib_rev: library.revision(),
+            update: UpdateStatus::default(),
         };
         Arc::new(AppState {
             settings,
@@ -199,7 +208,38 @@ impl AppState {
             power_settings: s.power,
             display: l.display.clone(),
             library_revision: l.lib_rev,
+            update: UpdateStatus {
+                auto: s.update.auto,
+                ..l.update.clone()
+            },
         }
+    }
+
+    /// Current update status (`auto` always from settings).
+    pub fn update_status(&self) -> UpdateStatus {
+        self.snapshot().update
+    }
+
+    /// Change the update status and publish `Event::Update` if it changed.
+    pub fn modify_update(&self, f: impl FnOnce(&mut UpdateStatus)) {
+        let mut l = lock(&self.live);
+        let before = self.snap(&l).update;
+        f(&mut l.update);
+        let after = self.snap(&l).update;
+        if after != before {
+            self.publish(Event::Update(after));
+        }
+    }
+
+    pub fn set_update_settings(&self, u: UpdateSettings) -> Result<UpdateStatus, SettingsError> {
+        let _o = lock(&self.order);
+        let before = self.update_status();
+        self.settings.update(|s| s.update = u)?;
+        let after = self.update_status();
+        if after != before {
+            self.publish(Event::Update(after.clone()));
+        }
+        Ok(after)
     }
 
     /// Yields `Full` first, then changes.
@@ -609,11 +649,24 @@ impl EngineInputs for AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::display::Source;
     use crate::library::{Page, PageKind};
     use crate::models::Rgb;
     use std::fs;
     use std::path::Path;
+
+    #[test]
+    fn stats_changed_handles_nullable_temp() {
+        let mut a =
+            crate::stats::StatsReader::new("/nonexistent".into(), "/nonexistent".into()).read();
+        a.temp_c = Some(50.0);
+        let mut b = a.clone();
+        b.temp_c = None;
+        assert!(stats_changed(&a, &b));
+        b.temp_c = Some(50.3);
+        assert!(!stats_changed(&a, &b));
+    }
 
     fn put(root: &Path, rel: &str, s: &str) {
         let p = root.join(rel);

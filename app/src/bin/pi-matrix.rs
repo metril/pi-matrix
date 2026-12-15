@@ -99,6 +99,9 @@ fn main() {
         }
     };
     let mut engine = Engine::spawn(state.clone(), panel, strip);
+    let ops: Arc<dyn pi_matrix::system::SystemOps> = Arc::new(CommandOps);
+    let os = OsPaths::from_env();
+    let updater = pi_matrix::update::Updater::spawn(state.clone(), ops.clone(), os.clone());
     let cfg = ApiConfig {
         data_dir: data,
         unit_id,
@@ -107,8 +110,9 @@ fn main() {
                 .arg("reboot")
                 .status();
         }),
-        os: OsPaths::from_env(),
-        ops: Arc::new(CommandOps),
+        os,
+        ops,
+        updater,
     };
     let (app, watcher) = router_and_watcher(state.clone(), cfg);
     let captive_port = std::env::var("PI_MATRIX_CAPTIVE_PORT")

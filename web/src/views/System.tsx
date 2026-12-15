@@ -16,7 +16,7 @@ function Stats() {
     <section>
       <h2>Stats</h2>
       <ul>
-        <li>Temperature {st.temp_c.toFixed(1)} C</li>
+        <li>Temperature {st.temp_c == null ? '--' : st.temp_c.toFixed(1)} C</li>
         <li>Load {st.load_1m.toFixed(2)}</li>
         <li>Memory {st.mem_used_pct.toFixed(0)}%</li>
         <li>Disk {st.disk_used_pct.toFixed(0)}%</li>

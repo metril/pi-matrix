@@ -8,6 +8,7 @@ fn paths() -> (tempfile::TempDir, OsPaths) {
         state: d.path().join("state"),
         run: d.path().join("run"),
         zoneinfo: d.path().join("zoneinfo"),
+        os_release: d.path().join("os-release"),
     };
     fs::create_dir_all(p.zoneinfo.join("Europe")).unwrap();
     fs::write(p.zoneinfo.join("Europe/Berlin"), "x").unwrap();
@@ -735,4 +736,21 @@ async fn setup_edge_cases() {
         screen(&s).is_some_and(|t| !t.ends_with(&format!("code {code}")))
     })
     .await;
+}
+
+#[test]
+fn run_deadline_kills_overlong_command() {
+    use std::time::{Duration, Instant};
+    let t = Instant::now();
+    let e = CommandOps
+        .run_deadline(&["sleep", "30"], Duration::from_millis(200))
+        .unwrap_err();
+    assert!(e.contains("timed out"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(5));
+    assert!(CommandOps
+        .run_deadline(&["true"], Duration::from_secs(5))
+        .is_ok());
+    assert!(CommandOps
+        .run_deadline(&["false"], Duration::from_secs(5))
+        .is_err());
 }
