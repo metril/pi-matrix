@@ -32,6 +32,7 @@ init() { run "$LIB/os-init"; }
   echo DE >"$PIM_ROOT/var/lib/pi-matrix-os/country"
   init
   grep -qx 'iw reg set DE' "$STUB_LOG"
+  [ "$(cat "$PIM_ROOT/run/modprobe.d/pi-matrix-regdom.conf")" = 'options cfg80211 ieee80211_regdom=DE' ]
 }
 
 up() { bash -c '. "$1"; has_uplink' _ "$LIB/lib.sh"; }
