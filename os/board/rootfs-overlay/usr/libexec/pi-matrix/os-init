@@ -17,6 +17,10 @@ hostname "$name"
 if [ -r "$state/country" ]; then
   cc=$(tr -d '[:space:]' <"$state/country")
   case $cc in
-    [A-Z][A-Z]) iw reg set "$cc" || echo "os-init: iw reg set $cc failed" >&2 ;;
+    [A-Z][A-Z])
+      # cfg80211 is a module usually not loaded yet: pass the domain at load time as well.
+      mkdir -p "$PIM_ROOT/run/modprobe.d"
+      echo "options cfg80211 ieee80211_regdom=$cc" >"$PIM_ROOT/run/modprobe.d/pi-matrix-regdom.conf"
+      iw reg set "$cc" || echo "os-init: iw reg set $cc failed" >&2 ;;
   esac
 fi

@@ -12,6 +12,12 @@ setup() {
   ln -s ../../mmcblk0p5 "$PIM_ROOT/dev/disk/by-partlabel/data"
   ln -s ../../mmcblk0p5 "$PIM_ROOT/dev/disk/by-partlabel/boot"
   ln -s ../../block/mmcblk0/mmcblk0p5 "$PIM_ROOT/sys/class/block/mmcblk0p5"
+  mkdir -p "$PIM_ROOT/proc" "$PIM_ROOT/dev/disk/by-partuuid" "$PIM_ROOT/sys/block/mmcblk0/mmcblk0p2"
+  echo 'console=tty1 root=PARTUUID=ABCD-02 quiet' >"$PIM_ROOT/proc/cmdline"
+  touch "$PIM_ROOT/dev/mmcblk0p2"
+  ln -s ../../mmcblk0p2 "$PIM_ROOT/dev/disk/by-partuuid/abcd-02"
+  ln -s ../../block/mmcblk0/mmcblk0p2 "$PIM_ROOT/sys/class/block/mmcblk0p2"
+  echo 5 >"$PIM_ROOT/sys/block/mmcblk0/mmcblk0p5/partition"
   disk 9000 1000 8000   # disk, start, size sectors: data fills the disk
 }
 
@@ -32,7 +38,7 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
 @test "failed_mkfs_keeps_flag" {
   touch "$PIM_ROOT/run/pi-matrix-os/boot/factory-reset"
   STUB_FAIL=mkfs.ext4 prep
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 0 ]
   [ -e "$PIM_ROOT/run/pi-matrix-os/boot/factory-reset" ]
 }
 
@@ -51,7 +57,8 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
   prep
   [ "$(logged sfdisk)" -eq 0 ]
   disk 20000 1000 8000
-  prep
+  printf 'Block count: 100\nBlock size: 4096\n' >"$BATS_TEST_TMPDIR/d"
+  STUB_DUMPE2FS=$BATS_TEST_TMPDIR/d prep
   [ "$status" -eq 0 ]
   grep -q '^sfdisk --relocate gpt-bak-std ' "$STUB_LOG"
   grep -q '^sfdisk --no-reread -N 5 ' "$STUB_LOG"
@@ -69,4 +76,60 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
   rmdir "$PIM_ROOT/data/var/lib/x"
   seed
   [ ! -d "$PIM_ROOT/data/var/lib/x" ]
+}
+
+@test "fs_grown_after_power_cut_between_sfdisk_and_resize" {
+  # partition already fills the disk, filesystem is still small
+  printf 'Block count: 100\nBlock size: 4096\n' >"$BATS_TEST_TMPDIR/d"
+  STUB_DUMPE2FS=$BATS_TEST_TMPDIR/d prep
+  [ "$status" -eq 0 ]
+  [ "$(logged sfdisk)" -eq 0 ]
+  grep -q '^resize2fs ' "$STUB_LOG"
+  # filesystem already fills the partition: nothing to do
+  : >"$STUB_LOG"
+  printf 'Block count: 1000\nBlock size: 4096\n' >"$BATS_TEST_TMPDIR/d"
+  STUB_DUMPE2FS=$BATS_TEST_TMPDIR/d prep
+  [ "$(logged resize2fs)" -eq 0 ]
+}
+
+@test "e2fsck_rc4_retries_with_fy_and_never_fails" {
+  STUB_E2FSCK_RC=4 prep
+  [ "$status" -eq 0 ]
+  grep -q '^e2fsck -p ' "$STUB_LOG"
+  grep -q '^e2fsck -fy ' "$STUB_LOG"
+}
+
+@test "boot_mount_failure_skips_reset_without_failing" {
+  touch "$PIM_ROOT/run/pi-matrix-os/boot/factory-reset"
+  STUB_FAIL=mount prep
+  [ "$status" -eq 0 ]
+  [ "$(logged mkfs.ext4)" -eq 0 ]
+  [ -e "$PIM_ROOT/run/pi-matrix-os/boot/factory-reset" ]
+}
+
+@test "boot_unmounted_after_flag_check" {
+  prep
+  grep -q '^umount ' "$STUB_LOG"
+}
+
+@test "foreign_disk_is_never_reset_or_grown" {
+  mkdir -p "$PIM_ROOT/sys/block/sda/sda1"
+  echo 20000 >"$PIM_ROOT/sys/block/sda/size"; echo 1 >"$PIM_ROOT/sys/block/sda/sda1/partition"
+  echo 100 >"$PIM_ROOT/sys/block/sda/sda1/start"; echo 100 >"$PIM_ROOT/sys/block/sda/sda1/size"
+  touch "$PIM_ROOT/dev/sda1"
+  ln -s ../../block/sda/sda1 "$PIM_ROOT/sys/class/block/sda1"
+  ln -sfn ../../sda1 "$PIM_ROOT/dev/disk/by-partlabel/data"
+  touch "$PIM_ROOT/run/pi-matrix-os/boot/factory-reset"
+  prep
+  [ "$status" -eq 0 ]
+  [ "$(logged mkfs.ext4)" -eq 0 ]
+  [ "$(logged sfdisk)" -eq 0 ]
+  [ -e "$PIM_ROOT/run/pi-matrix-os/boot/factory-reset" ]
+}
+
+@test "partition_number_from_sysfs" {
+  echo 7 >"$PIM_ROOT/sys/block/mmcblk0/mmcblk0p5/partition"
+  disk 20000 1000 8000
+  prep
+  grep -q '^sfdisk --no-reread -N 7 ' "$STUB_LOG"
 }

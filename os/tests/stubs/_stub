@@ -4,8 +4,9 @@ n=${0##*/}
 echo "$n $*" >>"${STUB_LOG:-/dev/null}"
 case " ${STUB_FAIL:-} " in *" $n "*) exit 1 ;; esac
 case $n in
-  ip) case $2 in -4|route) ;; esac
-      case $1 in -4) cat "${STUB_IP4:-/dev/null}" ;; -6) cat "${STUB_IP6:-/dev/null}" ;; esac ;;
+  ip) case $1 in -4) cat "${STUB_IP4:-/dev/null}" ;; -6) cat "${STUB_IP6:-/dev/null}" ;; esac ;;
+  dumpe2fs) cat "${STUB_DUMPE2FS:-/dev/null}" ;;
+  e2fsck) exit "${STUB_E2FSCK_RC:-0}" ;;
   nmcli) cat "${STUB_NMCLI:-/dev/null}" ;;
 esac
 exit 0

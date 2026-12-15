@@ -1,36 +1,78 @@
 #!/bin/sh
 # Before data.mount: honour a factory-reset flag on boot, grow data to the end of the disk, fsck.
-set -eu
+# Never fails the unit: a failure here would drop the headless device into emergency.target.
+set -u
 # shellcheck source=lib.sh source-path=SCRIPTDIR
 . "$(dirname "$0")/lib.sh"
 
 boot=$PIM_ROOT/run/pi-matrix-os/boot
+bootdev=$PIM_ROOT/dev/disk/by-partlabel/boot
 data=$PIM_ROOT/dev/disk/by-partlabel/data
 
-mkdir -p "$boot"
-mount -o rw "$PIM_ROOT/dev/disk/by-partlabel/boot" "$boot"
+log() { echo "data-prep: $*" >&2; }
 
-if [ -e "$boot/factory-reset" ]; then
-  mkfs.ext4 -F -L data "$data"
-  rm -f "$boot/factory-reset"
-  sync
+# sysfs dir of the partition behind a device path.
+sysdir() { readlink -f "$PIM_ROOT/sys/class/block/$(basename "$(readlink -f "$1")")"; }
+# Parent disk name of the partition behind a device path.
+diskof() { basename "$(dirname "$(sysdir "$1")")"; }
+
+# Safe only if data and boot sit on the same disk as the root partition (cmdline root=PARTUUID=).
+safe=0
+uuid=$(tr ' ' '\n' <"$PIM_ROOT/proc/cmdline" 2>/dev/null | sed -n 's/^root=PARTUUID=//p' | tr 'A-F' 'a-f')
+if [ -n "$uuid" ]; then
+  rdisk=$(diskof "$PIM_ROOT/dev/disk/by-partuuid/$uuid" 2>/dev/null)
+  if [ -n "$rdisk" ] && [ "$(diskof "$data" 2>/dev/null)" = "$rdisk" ] && [ "$(diskof "$bootdev" 2>/dev/null)" = "$rdisk" ]; then
+    safe=1
+  fi
 fi
+[ "$safe" = 1 ] || log "data/boot not on the root disk, skipping factory reset and grow"
 
-part=$(basename "$(readlink -f "$data")")
-sys=$(readlink -f "$PIM_ROOT/sys/class/block/$part")
-disk=$(basename "$(dirname "$sys")")
-start=$(cat "$sys/start")
-size=$(cat "$sys/size")
-disk_size=$(cat "$(dirname "$sys")/size")
-# Sectors are 512 bytes; 2048 sectors = 1 MiB.
-if [ $((disk_size - start - size)) -gt 2048 ]; then
-  sfdisk --relocate gpt-bak-std "$PIM_ROOT/dev/$disk"
-  echo ', +' | sfdisk --no-reread -N 5 "$PIM_ROOT/dev/$disk"
-  partx -u "$PIM_ROOT/dev/$disk"
-  rc=0; e2fsck -fy "$data" || rc=$?
-  [ "$rc" -le 1 ] || exit "$rc"
-  resize2fs "$data"
+if [ "$safe" = 1 ]; then
+  mkdir -p "$boot"
+  if mount -o rw "$bootdev" "$boot"; then
+    if [ -e "$boot/factory-reset" ]; then
+      if mkfs.ext4 -F -L data "$data"; then
+        rm -f "$boot/factory-reset"
+        sync
+      else
+        log "mkfs failed, keeping factory-reset flag"
+      fi
+    fi
+    umount "$boot" || log "umount boot failed"
+  else
+    log "cannot mount boot, skipping factory reset"
+  fi
+
+  sys=$(sysdir "$data")
+  disk=$(basename "$(dirname "$sys")")
+  num=$(cat "$sys/partition")
+  start=$(cat "$sys/start")
+  size=$(cat "$sys/size")
+  disk_size=$(cat "$(dirname "$sys")/size")
+  # Sectors are 512 bytes; 2048 sectors = 1 MiB. Grow the partition if short of the disk end.
+  if [ $((disk_size - start - size)) -gt 2048 ]; then
+    if sfdisk --relocate gpt-bak-std "$PIM_ROOT/dev/$disk" &&
+       echo ', +' | sfdisk --no-reread -N "$num" "$PIM_ROOT/dev/$disk"; then
+      partx -u "$PIM_ROOT/dev/$disk" || log "partx failed"
+      size=$(cat "$sys/size")
+    else
+      log "partition grow failed"
+    fi
+  fi
+  # Grow the filesystem if it is smaller than the partition (also recovers a power cut after sfdisk).
+  info=$(dumpe2fs -h "$data" 2>/dev/null)
+  blocks=$(echo "$info" | sed -n 's/^Block count: *//p')
+  bsize=$(echo "$info" | sed -n 's/^Block size: *//p')
+  if [ -n "$blocks" ] && [ -n "$bsize" ] && [ $((size * 512 - blocks * bsize)) -gt 1048576 ]; then
+    rc=0; e2fsck -fy "$data" || rc=$?
+    if [ "$rc" -le 1 ]; then resize2fs "$data" || log "resize2fs failed"; else log "e2fsck rc=$rc, not resizing"; fi
+  fi
 fi
 
 rc=0; e2fsck -p "$data" || rc=$?
-[ "$rc" -le 1 ] || exit "$rc"
+if [ "$rc" -ge 4 ]; then
+  log "e2fsck -p rc=$rc, retrying with -fy"
+  rc=0; e2fsck -fy "$data" || rc=$?
+  [ "$rc" -le 1 ] || log "e2fsck -fy rc=$rc"
+fi
+exit 0

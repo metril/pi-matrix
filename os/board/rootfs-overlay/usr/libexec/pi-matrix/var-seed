@@ -9,4 +9,6 @@ dst=$PIM_ROOT/data/var
 [ -d "$dst" ] && exit 0
 rm -rf "$dst.tmp"
 cp -a "$src" "$dst.tmp"
+sync
 mv "$dst.tmp" "$dst"
+sync
