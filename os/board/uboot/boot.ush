@@ -1,0 +1,75 @@
+# shellcheck shell=bash disable=SC2154,SC2034,SC2086
+# A/B boot script (U-Boot hush; also runs under bash for tests/uboot-sim.bash).
+# Layout (GPT): 1 boot, 2 rootfs-a, 3 rootfs-b, 4 bootstate, 5 data.
+# Only BOOT_ORDER / BOOT_A_LEFT / BOOT_B_LEFT live in the bootstate env blob.
+
+setenv addr ${ramdisk_addr_r}
+setenv bs_start
+setenv have_env 0
+
+if part start mmc 0 bootstate bs_start; then
+  mmc dev 0
+  if mmc read ${addr} ${bs_start} 0x20; then
+    if env import -c ${addr} 0x4000 BOOT_ORDER BOOT_A_LEFT BOOT_B_LEFT; then
+      setenv have_env 1
+    fi
+  fi
+fi
+if test "${have_env}" != "1"; then
+  echo "bootstate unreadable, using defaults"
+  setenv BOOT_ORDER "A B"
+  setenv BOOT_A_LEFT 3
+  setenv BOOT_B_LEFT 3
+fi
+if test -z "${BOOT_ORDER}"; then setenv BOOT_ORDER "A B"; fi
+if test -z "${BOOT_A_LEFT}"; then setenv BOOT_A_LEFT 3; fi
+if test -z "${BOOT_B_LEFT}"; then setenv BOOT_B_LEFT 3; fi
+
+setenv slot
+setenv slot_part
+for s in ${BOOT_ORDER}; do
+  if test -z "${slot}"; then
+    if test "${s}" = "A"; then
+      if test ${BOOT_A_LEFT} -gt 0; then
+        setexpr BOOT_A_LEFT ${BOOT_A_LEFT} - 1
+        if load mmc 0:2 ${kernel_addr_r} /boot/Image; then
+          setenv slot A
+          setenv slot_part 2
+        fi
+      fi
+    fi
+    if test "${s}" = "B"; then
+      if test ${BOOT_B_LEFT} -gt 0; then
+        setexpr BOOT_B_LEFT ${BOOT_B_LEFT} - 1
+        if load mmc 0:3 ${kernel_addr_r} /boot/Image; then
+          setenv slot B
+          setenv slot_part 3
+        fi
+      fi
+    fi
+  fi
+done
+
+if test -z "${slot}"; then
+  echo "no bootable slot, resetting tries"
+  setenv BOOT_A_LEFT 3
+  setenv BOOT_B_LEFT 3
+  if test -n "${bs_start}"; then
+    env export -c -s 0x4000 ${addr} BOOT_ORDER BOOT_A_LEFT BOOT_B_LEFT
+    mmc write ${addr} ${bs_start} 0x20
+  fi
+  reset
+fi
+
+if test -n "${bs_start}"; then
+  env export -c -s 0x4000 ${addr} BOOT_ORDER BOOT_A_LEFT BOOT_B_LEFT
+  mmc write ${addr} ${bs_start} 0x20
+fi
+
+part uuid mmc 0:${slot_part} slot_uuid
+fdt addr ${fdt_addr}
+fdt get value fw_args /chosen bootargs
+setenv bootargs "${fw_args} root=PARTUUID=${slot_uuid} rootfstype=erofs ro rootwait rauc.slot=${slot} systemd.machine_id=0000000000000000${serial#}"
+booti ${kernel_addr_r} - ${fdt_addr}
+echo "booti failed"
+reset

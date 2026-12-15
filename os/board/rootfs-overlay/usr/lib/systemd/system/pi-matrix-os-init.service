@@ -1,0 +1,16 @@
+[Unit]
+Description=Pi Matrix first boot init (hostname, regulatory domain, state dirs)
+DefaultDependencies=no
+RequiresMountsFor=/var/lib
+After=var.mount
+Before=sysinit.target NetworkManager.service systemd-resolved.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/pi-matrix/os-init
+
+[Install]
+WantedBy=sysinit.target

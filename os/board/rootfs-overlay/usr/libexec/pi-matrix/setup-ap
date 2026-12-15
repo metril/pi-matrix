@@ -1,0 +1,76 @@
+#!/bin/sh
+# Setup hotspot supervisor. Brings the `setup-ap` Wi-Fi AP up when there has been no uplink for 60 s,
+# takes it down when an uplink appears. Writes {"ssid","psk"} to /run/pi-matrix-os/setup-ap.json for the panels.
+# PIM_ONCE=1 runs a single tick (tests); PIM_NOW overrides the clock.
+set -u
+# shellcheck source=lib.sh source-path=SCRIPTDIR
+. "$(dirname "$0")/lib.sh"
+
+run=$PIM_ROOT/run/pi-matrix-os
+json=$run/setup-ap.json
+st=$run/setup-ap.state
+OFFLINE_GRACE=60
+RETRY_AFTER=600
+IFACE=wlan0
+
+ap_active() { nmcli -t -f NAME connection show --active 2>/dev/null | grep -qx setup-ap; }
+has_saved_wifi() { nmcli -t -f NAME connection show 2>/dev/null | grep -Eqx 'wifi(-new2?)?'; }
+has_station() { [ -n "$(iw dev "$IFACE" station dump 2>/dev/null)" ]; }
+rd() { cat "$st/$1" 2>/dev/null || echo "$2"; }
+
+write_json() { # ssid psk, atomic, root-only
+  (umask 077; printf '{"ssid":"%s","psk":"%s"}\n' "$1" "$2" >"$json.tmp" && mv -f "$json.tmp" "$json")
+}
+
+start_ap() { # $1 = now
+  _psk=$(tr -dc 'a-hjkmnp-z2-9' </dev/urandom | head -c 10)
+  _ssid=$(default_hostname)
+  nmcli connection delete setup-ap >/dev/null 2>&1
+  nmcli connection add save no type wifi ifname "$IFACE" con-name setup-ap autoconnect no ssid "$_ssid" \
+    802-11-wireless.mode ap 802-11-wireless.band bg ipv4.method shared ipv4.addresses 10.42.0.1/24 \
+    wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$_psk" >/dev/null || return 1
+  nmcli --wait 30 connection up setup-ap >/dev/null || return 1
+  write_json "$_ssid" "$_psk"
+  echo 0/1 >"$st/key"; echo "$1" >"$st/since"
+}
+
+tick() {
+  mkdir -p "$run" "$st"
+  t=$(now)
+  ap=0; ap_active && ap=1
+  up=0; has_uplink && up=1
+  key=$up/$ap
+  if [ "$(rd key none)" != "$key" ]; then
+    echo "$key" >"$st/key"; echo "$t" >"$st/since"
+  fi
+  since=$(rd since "$t")
+  if [ "$up" = 1 ]; then
+    [ "$ap" = 1 ] && nmcli --wait 30 connection down setup-ap >/dev/null 2>&1
+    rm -f "$json"
+    return 0
+  fi
+  if [ "$ap" = 1 ]; then
+    # The app may bring the AP up itself after a failed Wi-Fi change: restore the json from the profile.
+    if [ ! -s "$json" ]; then
+      _psk=$(nmcli -s -g 802-11-wireless-security.psk connection show setup-ap 2>/dev/null)
+      [ -n "$_psk" ] && write_json "$(default_hostname)" "$_psk"
+    fi
+    # Single radio: give a saved Wi-Fi a chance to reconnect, then the AP returns after the grace period.
+    if [ $((t - since)) -ge "$RETRY_AFTER" ] && has_saved_wifi && ! has_station; then
+      nmcli --wait 30 connection down setup-ap >/dev/null 2>&1
+      nmcli --wait 30 connection up wifi >/dev/null 2>&1
+      rm -f "$json"; echo 0/0 >"$st/key"; echo "$t" >"$st/since"
+    fi
+  elif [ $((t - since)) -ge "$OFFLINE_GRACE" ] && [ -e "$PIM_ROOT/sys/class/net/$IFACE" ]; then
+    if ! start_ap "$t"; then
+      echo "setup-ap: start failed" >&2
+      echo "$t" >"$st/since"   # back off 60 s
+    fi
+  fi
+}
+
+if [ -z "${PIM_ONCE:-}" ]; then
+  rm -rf "$st"   # service start resets the offline timer
+  while :; do tick; sleep 5; done
+fi
+tick

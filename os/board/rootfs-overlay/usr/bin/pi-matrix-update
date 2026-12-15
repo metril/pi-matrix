@@ -1,0 +1,6 @@
+#!/bin/sh
+# Install a signed update bundle (streamed, verity) into the inactive slot and reboot into it.
+set -eu
+url=${1:-https://github.com/metril/pi-matrix/releases/latest/download/pi-matrix-rpi4.raucb}
+rauc install "$url"
+systemctl reboot

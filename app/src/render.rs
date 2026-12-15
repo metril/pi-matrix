@@ -101,20 +101,25 @@ fn pixel(scene: Scene, x: usize, y: usize, t: u32) -> [u8; 3] {
     }
 }
 
+/// Draws `text` as lines split on '\n', centred vertically; a line wider than the panel scrolls.
 fn draw_text(text: &str, color: Rgb, t_ms: u64, out: &mut Frame) {
     let style = MonoTextStyle::new(&FONT_9X15, Rgb888::new(color.r, color.g, color.b));
-    let w = text.chars().count() as i32 * CHAR_W;
-    let y = (PANEL_H as i32 - CHAR_H) / 2;
-    let mut put = |x: i32| {
-        let _ = Text::with_baseline(text, Point::new(x, y), style, Baseline::Top).draw(out);
-    };
-    if w <= PANEL_W as i32 {
-        put((PANEL_W as i32 - w) / 2);
-    } else {
-        let period = w + SCROLL_GAP;
-        let off = ((t_ms / SCROLL_MS_PER_PX) % period as u64) as i32;
-        put(-off);
-        put(period - off);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let y0 = (PANEL_H as i32 - CHAR_H * lines.len() as i32) / 2;
+    for (i, line) in lines.iter().enumerate() {
+        let y = y0 + CHAR_H * i as i32;
+        let w = line.chars().count() as i32 * CHAR_W;
+        let mut put = |x: i32| {
+            let _ = Text::with_baseline(line, Point::new(x, y), style, Baseline::Top).draw(out);
+        };
+        if w <= PANEL_W as i32 {
+            put((PANEL_W as i32 - w) / 2);
+        } else {
+            let period = w + SCROLL_GAP;
+            let off = ((t_ms / SCROLL_MS_PER_PX) % period as u64) as i32;
+            put(-off);
+            put(period - off);
+        }
     }
 }
 
@@ -185,6 +190,23 @@ mod tests {
         Content::Text {
             text: s.into(),
             color: W,
+        }
+    }
+
+    #[test]
+    fn multiline_text_is_stacked_and_centred() {
+        let mut f = Frame::blank();
+        render_content(&text("a\nb\nc"), 0, &mut f);
+        // 3 lines of 15 px centred in 64 px: rows 9..54, nothing outside
+        let rows = |r: std::ops::Range<usize>| {
+            f.px[r.start * PANEL_W..r.end * PANEL_W]
+                .iter()
+                .any(|p| *p != [0; 3])
+        };
+        assert!(!rows(0..9));
+        assert!(!rows(54..PANEL_H));
+        for l in 0..3 {
+            assert!(rows(9 + l * 15..24 + l * 15), "line {l}");
         }
     }
 

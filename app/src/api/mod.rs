@@ -3,10 +3,14 @@
 mod auth;
 mod events;
 mod routes;
+mod setup;
+
+pub use setup::SetupWatcher;
 
 use crate::models::FieldError;
 use crate::settings::SettingsError;
 use crate::state::AppState;
+use crate::system::{OsPaths, SystemOps};
 use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -25,6 +29,8 @@ pub struct ApiConfig {
     pub unit_id: String,
     /// Called (after 1 s) by `POST /system/reboot`.
     pub reboot: Arc<dyn Fn() + Send + Sync>,
+    pub os: OsPaths,
+    pub ops: Arc<dyn SystemOps>,
 }
 
 pub(crate) struct Ctx {
@@ -32,6 +38,9 @@ pub(crate) struct Ctx {
     pub cfg: ApiConfig,
     pub tokens: auth::Tokens,
     pub pairing: auth::Pairing,
+    pub setup: setup::Setup,
+    /// Held while a setup request is applied.
+    pub apply: std::sync::Mutex<()>,
     pub ws_open: std::sync::atomic::AtomicUsize,
 }
 
@@ -107,12 +116,14 @@ impl Modify for Security {
     paths(
         routes::health, auth::pair_start, auth::pair, routes::state, routes::capabilities,
         routes::put_panel, routes::put_strip, routes::put_fan, routes::put_power,
-        events::events, routes::reboot
+        events::events, routes::reboot,
+        setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key
     ),
     components(schemas(
         crate::state::Event, crate::state::FullState, FieldError, ErrorBody,
         routes::Health, routes::Capabilities, routes::PanelSize,
-        auth::PairRequest, auth::PairResponse
+        auth::PairRequest, auth::PairResponse,
+        crate::system::SetupRequest, crate::system::WifiCreds, setup::SshKeys
     )),
     modifiers(&Security),
     servers((url = "/api/v1"))
@@ -126,13 +137,22 @@ pub fn openapi_json() -> String {
     serde_json::to_string_pretty(&doc).expect("openapi serializes")
 }
 
+/// The router without the setup watcher (it needs a tokio runtime); see `router_and_watcher`.
 pub fn router(state: Arc<AppState>, cfg: ApiConfig) -> Router {
+    router_and_watcher(state, cfg).0
+}
+
+/// The router plus the setup watcher. Call `SetupWatcher::spawn` from inside the runtime;
+/// without it the setup screen never appears and the setup code is never made.
+pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, SetupWatcher) {
     let tokens = auth::Tokens::load(&cfg.data_dir);
     let ctx: Shared = Arc::new(Ctx {
         state,
         cfg,
         tokens,
         pairing: auth::Pairing::default(),
+        setup: Default::default(),
+        apply: Default::default(),
         ws_open: Default::default(),
     });
     let protected = Router::new()
@@ -144,12 +164,20 @@ pub fn router(state: Arc<AppState>, cfg: ApiConfig) -> Router {
         .route("/power", put(routes::put_power))
         .route("/events", get(events::events))
         .route("/system/reboot", post(routes::reboot))
+        .route(
+            "/system/ssh-key",
+            put(setup::put_ssh_key).delete(setup::delete_ssh_key),
+        )
         .route_layer(middleware::from_fn_with_state(ctx.clone(), auth::require));
     let open = Router::new()
         .route("/health", get(routes::health))
         .route("/pair/start", post(auth::pair_start))
-        .route("/pair", post(auth::pair));
-    Router::new()
+        .route("/pair", post(auth::pair))
+        .route("/setup", post(setup::post_setup));
+    let app = Router::new()
         .nest("/api/v1", open.merge(protected))
-        .with_state(ctx)
+        .route("/setup", get(setup::page))
+        .fallback(setup::fallback)
+        .with_state(ctx.clone());
+    (app, SetupWatcher(ctx))
 }

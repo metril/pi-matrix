@@ -1,0 +1,12 @@
+arm_64bit=1
+kernel=u-boot.bin
+enable_uart=0
+dtparam=audio=off
+force_eeprom_read=0
+disable_splash=1
+dtoverlay=uart5
+dtoverlay=uart2
+# Shifter OE, fan 1 and fan 2 PWM lines high from the earliest moment.
+gpio=12=op,dh
+gpio=0=op,dh
+gpio=26=op,dh

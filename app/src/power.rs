@@ -29,7 +29,7 @@ pub fn estimate(
     let mut panel_a = [0.0f32; 2];
     for (i, a) in panel_a.iter_mut().enumerate() {
         let mut sum = 0u64;
-        for row in frame.px.chunks_exact(PANEL_W) {
+        for row in frame.px.as_chunks::<PANEL_W>().0 {
             for px in &row[i * 64..(i + 1) * 64] {
                 sum += px.iter().map(|&v| u64::from(v)).sum::<u64>();
             }

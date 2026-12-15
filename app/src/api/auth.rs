@@ -23,7 +23,7 @@ const START_WINDOW: Duration = Duration::from_secs(60);
 const WRONG_BUDGET: usize = 20;
 const WRONG_WINDOW: Duration = Duration::from_secs(3600);
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -43,7 +43,7 @@ fn sha_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
 
-fn random_bytes<const N: usize>() -> [u8; N] {
+pub(super) fn random_bytes<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
     getrandom::fill(&mut b).expect("system randomness");
     b
@@ -68,7 +68,7 @@ impl Tokens {
         }
     }
 
-    fn valid(&self, token: &str) -> bool {
+    pub(super) fn valid(&self, token: &str) -> bool {
         let h = sha_hex(token);
         let mut ok = 0u8;
         for t in lock(&self.list).iter() {
@@ -106,6 +106,16 @@ struct PairState {
 
 #[derive(Default)]
 pub(crate) struct Pairing(Mutex<PairState>);
+
+impl Pairing {
+    /// Runs `f` with the pairing lock held, telling it whether a pairing code is live.
+    /// Holding the lock keeps `pair_start` from interleaving with `f`.
+    pub(crate) fn with_live<R>(&self, f: impl FnOnce(bool) -> R) -> R {
+        let p = lock(&self.0);
+        let live = matches!(&p.code, Some((_, until)) if Instant::now() < *until);
+        f(live)
+    }
+}
 
 /// Bearer check for protected routes. `/events` also accepts `?token=`.
 pub(crate) async fn require(State(c): State<Shared>, req: Request, next: Next) -> Response {
