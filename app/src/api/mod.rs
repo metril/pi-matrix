@@ -9,6 +9,7 @@ mod notify;
 mod preview;
 mod routes;
 mod setup;
+mod update;
 mod web;
 
 pub use setup::SetupWatcher;
@@ -40,6 +41,7 @@ pub struct ApiConfig {
     pub reboot: Arc<dyn Fn() + Send + Sync>,
     pub os: OsPaths,
     pub ops: Arc<dyn SystemOps>,
+    pub updater: crate::update::UpdaterHandle,
 }
 
 pub(crate) struct Ctx {
@@ -73,6 +75,7 @@ pub(crate) enum ApiError {
     Field(FieldError),
     Server(String),
     Status(StatusCode),
+    StatusMsg(StatusCode, String),
     InUse(Vec<String>),
     Full,
     TooLarge,
@@ -135,6 +138,7 @@ impl IntoResponse for ApiError {
                 }),
             )
                 .into_response(),
+            ApiError::StatusMsg(s, error) => (s, Json(ErrorBody { error })).into_response(),
             ApiError::Status(s) => (
                 s,
                 Json(ErrorBody {
@@ -178,7 +182,7 @@ impl Modify for Security {
     paths(
         routes::health, auth::pair_start, auth::pair, routes::state, routes::capabilities,
         routes::put_panel, routes::put_strip, routes::get_fan, routes::put_fan, routes::put_power,
-        events::events, routes::reboot,
+        events::events, routes::reboot, update::get_update, update::post_update, update::put_update,
         setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key,
         library::list_pages, library::put_page, library::patch_page_data, library::delete_page,
         library::list_playlists, library::put_playlist, library::delete_playlist,
@@ -196,6 +200,7 @@ impl Modify for Security {
         crate::library::Playlist, crate::library::PlaylistItem, crate::media::MediaInfo,
         crate::display::Notification, crate::display::NotificationInfo, notify::Queued,
         crate::backup::Backup, crate::backup::BackupMedia, crate::models::Settings,
+        crate::models::UpdateSettings, crate::update::UpdateStatus, crate::update::UpdateState,
         crate::system::SetupRequest, crate::system::WifiCreds, setup::SshKeys
     )),
     modifiers(&Security),
@@ -272,6 +277,12 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
             post(backup::restore).layer(DefaultBodyLimit::max(backup::MAX_RESTORE)),
         )
         .route("/system/reboot", post(routes::reboot))
+        .route(
+            "/system/update",
+            get(update::get_update)
+                .post(update::post_update)
+                .put(update::put_update),
+        )
         .route(
             "/system/ssh-key",
             put(setup::put_ssh_key).delete(setup::delete_ssh_key),

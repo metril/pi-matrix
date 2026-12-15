@@ -1,0 +1,5 @@
+[Service]
+Name=%H
+Type=_pi-matrix._tcp
+Port=8080
+TxtText=api=1

@@ -17,3 +17,4 @@ pub mod settings;
 pub mod state;
 pub mod stats;
 pub mod system;
+pub mod update;

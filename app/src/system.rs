@@ -16,6 +16,7 @@ pub struct OsPaths {
     pub state: PathBuf,
     pub run: PathBuf,
     pub zoneinfo: PathBuf,
+    pub os_release: PathBuf,
 }
 
 impl OsPaths {
@@ -25,12 +26,18 @@ impl OsPaths {
             state: var("PI_MATRIX_OS_STATE", "/var/lib/pi-matrix-os"),
             run: var("PI_MATRIX_OS_RUN", "/run/pi-matrix-os"),
             zoneinfo: PathBuf::from("/usr/share/zoneinfo"),
+            os_release: var("PI_MATRIX_OS_RELEASE", "/etc/os-release"),
         }
     }
 }
 
 pub trait SystemOps: Send + Sync {
     fn run(&self, argv: &[&str]) -> Result<(), String>;
+
+    /// Like `run`, but fails (and kills the command) if it outlives `deadline`.
+    fn run_deadline(&self, argv: &[&str], _deadline: std::time::Duration) -> Result<(), String> {
+        self.run(argv)
+    }
 
     /// Run and return stdout. Defaults to `run` with empty output.
     fn output(&self, argv: &[&str]) -> Result<String, String> {
@@ -44,6 +51,31 @@ pub struct CommandOps;
 impl SystemOps for CommandOps {
     fn run(&self, argv: &[&str]) -> Result<(), String> {
         self.output(argv).map(|_| ())
+    }
+
+    fn run_deadline(&self, argv: &[&str], deadline: std::time::Duration) -> Result<(), String> {
+        use std::process::Stdio;
+        let (cmd, args) = argv.split_first().ok_or("empty command")?;
+        let mut child = Command::new(cmd)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit()) // installer errors reach the journal
+            .spawn()
+            .map_err(|e| format!("{cmd}: {e}"))?;
+        let end = std::time::Instant::now() + deadline;
+        loop {
+            match child.try_wait().map_err(|e| format!("{cmd}: {e}"))? {
+                Some(s) if s.success() => return Ok(()),
+                Some(s) => return Err(format!("{cmd}: {s}")),
+                None if std::time::Instant::now() >= end => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{cmd}: timed out"));
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(50)),
+            }
+        }
     }
 
     fn output(&self, argv: &[&str]) -> Result<String, String> {
@@ -69,6 +101,17 @@ pub struct FakeOps {
     pub calls: Mutex<Vec<Vec<String>>>,
     /// Connection names reported as activated by `nmcli ... connection show NAME`.
     pub active: Mutex<Vec<String>>,
+    /// Scripted results by `argv[0]` for `output` and `run`; the first match is returned every time.
+    pub outputs: Mutex<Vec<(String, Result<String, String>)>>,
+}
+
+impl FakeOps {
+    fn scripted(&self, argv: &[&str]) -> Option<Result<String, String>> {
+        let o = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
+        o.iter()
+            .find(|(c, _)| Some(c.as_str()) == argv.first().copied())
+            .map(|(_, r)| r.clone())
+    }
 }
 
 impl SystemOps for FakeOps {
@@ -77,11 +120,14 @@ impl SystemOps for FakeOps {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(argv.iter().map(|s| s.to_string()).collect());
-        Ok(())
+        self.scripted(argv).map_or(Ok(()), |r| r.map(|_| ()))
     }
 
     fn output(&self, argv: &[&str]) -> Result<String, String> {
         self.run(argv)?;
+        if let Some(r) = self.scripted(argv) {
+            return r;
+        }
         let on = argv.last().is_some_and(|n| {
             self.active
                 .lock()
