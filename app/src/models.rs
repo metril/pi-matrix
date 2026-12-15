@@ -49,6 +49,11 @@ impl Validate for Rgb {
 
 pub const MAX_TEXT_CHARS: usize = 200;
 
+/// Serialized `type` tags of `Content`, in declaration order (checked by a unit test).
+pub const CONTENT_TYPES: [&str; 4] = ["blank", "solid", "text", "test_pattern"];
+/// Serialized names of `StripEffect`, in declaration order (checked by a unit test).
+pub const STRIP_EFFECTS: [&str; 3] = ["solid", "rainbow", "breathe"];
+
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Content {
@@ -382,5 +387,54 @@ mod tests {
             color: Rgb { r: 1, g: 2, b: 3 },
         };
         assert!(ok.validate().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn capability_names_match_enums() {
+        // Exhaustive matches: adding a variant breaks compilation here.
+        fn c_idx(c: &Content) -> usize {
+            match c {
+                Content::Blank => 0,
+                Content::Solid { .. } => 1,
+                Content::Text { .. } => 2,
+                Content::TestPattern => 3,
+            }
+        }
+        fn e_idx(e: StripEffect) -> usize {
+            match e {
+                StripEffect::Solid => 0,
+                StripEffect::Rainbow => 1,
+                StripEffect::Breathe => 2,
+            }
+        }
+        let rgb = Rgb { r: 0, g: 0, b: 0 };
+        let cs = [
+            Content::Blank,
+            Content::Solid { color: rgb },
+            Content::Text {
+                text: String::new(),
+                color: rgb,
+            },
+            Content::TestPattern,
+        ];
+        assert_eq!(cs.len(), CONTENT_TYPES.len());
+        for c in &cs {
+            let v = serde_json::to_value(c).unwrap();
+            assert_eq!(v["type"], CONTENT_TYPES[c_idx(c)]);
+        }
+        let es = [
+            StripEffect::Solid,
+            StripEffect::Rainbow,
+            StripEffect::Breathe,
+        ];
+        assert_eq!(es.len(), STRIP_EFFECTS.len());
+        for e in es {
+            assert_eq!(serde_json::to_value(e).unwrap(), STRIP_EFFECTS[e_idx(e)]);
+        }
     }
 }

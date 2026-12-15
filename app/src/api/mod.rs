@@ -32,6 +32,7 @@ pub(crate) struct Ctx {
     pub cfg: ApiConfig,
     pub tokens: auth::Tokens,
     pub pairing: auth::Pairing,
+    pub ws_open: std::sync::atomic::AtomicUsize,
 }
 
 pub(crate) type Shared = Arc<Ctx>;
@@ -132,6 +133,7 @@ pub fn router(state: Arc<AppState>, cfg: ApiConfig) -> Router {
         cfg,
         tokens,
         pairing: auth::Pairing::default(),
+        ws_open: Default::default(),
     });
     let protected = Router::new()
         .route("/state", get(routes::state))
