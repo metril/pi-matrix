@@ -60,10 +60,10 @@ pub async fn upload_media(
         (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
 pub async fn get_media(State(c): State<Shared>, Path(id): Path<String>) -> Response {
     // The file read is blocking disk I/O.
-    let file = tokio::task::spawn_blocking(move || c.state.media.file(&id))
-        .await
-        .ok()
-        .flatten();
+    let file = match tokio::task::spawn_blocking(move || c.state.media.file(&id)).await {
+        Ok(f) => f,
+        Err(e) => return ApiError::Server(e.to_string()).into_response(),
+    };
     match file {
         Some((bytes, mime)) => (
             [

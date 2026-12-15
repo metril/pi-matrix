@@ -808,3 +808,17 @@ async fn restore_invalid_changes_nothing() {
     v["library"]["pages"] = json!([{"id": "i", "name": "I", "duration_s": 5, "type": "image", "media": "0".repeat(32)}]);
     check(&b, &tb, &before, "library.media", v).await;
 }
+
+#[tokio::test]
+async fn put_page_unknown_icon_422() {
+    let s = start().await;
+    let t = s.token().await;
+    let mut p = page("a");
+    p["icon"] = json!("0".repeat(32));
+    let r = put(&s, &t, "/pages/a", &p).await;
+    assert_eq!(r.status(), 422);
+    assert_eq!(r.json::<Value>().await.unwrap()["field"], "icon");
+    let m = upload(&s, &t, png()).await.json::<Value>().await.unwrap();
+    p["icon"] = m["id"].clone();
+    assert_eq!(put(&s, &t, "/pages/a", &p).await.status(), 201);
+}

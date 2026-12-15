@@ -82,26 +82,21 @@ impl From<SettingsError> for BackupError {
     }
 }
 
-/// Blocking: reads media files from disk.
+/// Blocking: one consistent snapshot, reading media files from disk.
 pub fn export(s: &AppState) -> Backup {
-    let media = s
-        .media
-        .list()
+    let (settings, library, files) = s.backup_snapshot();
+    let media = files
         .into_iter()
-        .filter(|i| !i.temporary)
-        .filter_map(|info| {
-            let (bytes, _) = s.media.file(&info.id)?;
-            Some(BackupMedia {
-                data_b64: STANDARD.encode(bytes),
-                info,
-            })
+        .map(|(info, bytes)| BackupMedia {
+            data_b64: STANDARD.encode(bytes),
+            info,
         })
         .collect();
     Backup {
         format: FORMAT,
         app_version: env!("CARGO_PKG_VERSION").into(),
-        settings: s.settings.get(),
-        library: (*s.library.get()).clone(),
+        settings,
+        library,
         media,
     }
 }

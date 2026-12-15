@@ -350,6 +350,48 @@ impl Prepared {
     }
 }
 
+/// New media files written but not yet live; see `MediaStore::stage`.
+pub struct Staged<'a> {
+    store: &'a MediaStore,
+    _w: MutexGuard<'a, ()>,
+    fresh: Vec<String>,
+    old: Vec<MediaInfo>,
+    items: Vec<MediaInfo>,
+}
+
+impl Staged<'_> {
+    /// Remove the files this stage wrote.
+    pub fn abort(self) {
+        for n in &self.fresh {
+            let _ = fs::remove_file(self.store.shared.dir.join(n));
+        }
+    }
+
+    /// Switch the index, then delete the old files. On error nothing changed and new files are removed.
+    pub fn commit(self) -> Result<(), MediaError> {
+        if let Err(e) = self.store.write_index(&self.items) {
+            self.abort();
+            return Err(io_err(e));
+        }
+        let sh = &self.store.shared;
+        lock(&sh.inner).items = self.items.clone();
+        let keep: HashSet<String> = self
+            .items
+            .iter()
+            .map(|i| format!("{}.{}", i.id, i.ext()))
+            .collect();
+        let mut c = lock(&sh.cache);
+        for i in self.old.iter().chain(&self.items) {
+            c.remove(&i.id);
+            let n = format!("{}.{}", i.id, i.ext());
+            if !keep.contains(&n) {
+                let _ = fs::remove_file(sh.dir.join(n));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct MediaStore {
     shared: Arc<Shared>,
     quota: Quota,
@@ -665,43 +707,45 @@ impl MediaStore {
         Ok(Prepared(out))
     }
 
-    /// Replace all persistent media; on error nothing changes and no new file is left.
-    pub fn replace(&self, p: Prepared) -> Result<(), MediaError> {
-        let _w = lock(&self.write);
+    /// Write the new files (nothing old is touched or deleted) and hold the write lock until
+    /// `Staged::commit` or `Staged::abort`.
+    pub fn stage(&self, p: Prepared) -> Result<Staged<'_>, MediaError> {
+        let w = lock(&self.write);
         let old = lock(&self.shared.inner).items.clone();
         let file = |i: &MediaInfo| format!("{}.{}", i.id, i.ext());
-        let new_files: HashSet<String> = p.0.iter().map(|(i, _)| file(i)).collect();
         let old_files: HashSet<String> = old.iter().map(file).collect();
-        let cleanup = |names: &[String]| {
-            for n in names {
-                if !old_files.contains(n) {
-                    let _ = fs::remove_file(self.shared.dir.join(n));
-                }
-            }
+        let mut st = Staged {
+            store: self,
+            _w: w,
+            fresh: Vec::new(),
+            old,
+            items: p.0.iter().map(|(i, _)| i.clone()).collect(),
         };
-        let mut done = Vec::new();
         for (i, b) in &p.0 {
             let name = file(i);
+            let is_new = !old_files.contains(&name);
             if let Err(e) = self.write_file(&name, b) {
-                cleanup(&done);
+                st.abort();
                 return Err(e);
             }
-            done.push(name);
+            if is_new {
+                st.fresh.push(name);
+            }
         }
-        let items: Vec<MediaInfo> = p.0.iter().map(|(i, _)| i.clone()).collect();
-        if let Err(e) = self.write_index(&items) {
-            cleanup(&done);
-            return Err(io_err(e));
-        }
-        lock(&self.shared.inner).items = items;
-        for n in old_files.difference(&new_files) {
-            let _ = fs::remove_file(self.shared.dir.join(n));
-        }
-        let mut c = lock(&self.shared.cache);
-        for i in old.iter().chain(p.0.iter().map(|(i, _)| i)) {
-            c.remove(&i.id);
-        }
-        Ok(())
+        Ok(st)
+    }
+
+    /// Persistent items with their file bytes, read under the write lock so no delete races.
+    pub fn snapshot(&self) -> Vec<(MediaInfo, Vec<u8>)> {
+        let _w = lock(&self.write);
+        let items = lock(&self.shared.inner).items.clone();
+        items
+            .into_iter()
+            .filter_map(|i| {
+                let (b, _) = self.shared.read(&i.id)?;
+                Some((i, b))
+            })
+            .collect()
     }
 
     /// Decode now (bypassing the background queue and the cache), for one-off previews.
