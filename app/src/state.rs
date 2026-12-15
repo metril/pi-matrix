@@ -351,7 +351,9 @@ impl AppState {
                     s.poll(&mut epoch);
                     if flushed.elapsed() >= LIBRARY_FLUSH {
                         flushed = Instant::now();
-                        let _ = s.library.flush();
+                        if let Err(e) = s.library.flush() {
+                            eprintln!("library: flush failed: {e}");
+                        }
                     }
                 }
                 let end = Instant::now() + period;
@@ -368,7 +370,9 @@ impl AppState {
 
     pub fn shutdown(&self) {
         self.stop.store(true, Relaxed);
-        let _ = self.library.flush();
+        if let Err(e) = self.library.flush() {
+            eprintln!("library: flush failed: {e}");
+        }
     }
 }
 
@@ -387,6 +391,7 @@ impl EngineInputs for AppState {
                 None => None,
             }
         };
+        // While an override is up, notifications are not resolved: a showing one keeps its wall-clock timer.
         let (shown, t0, status) = if let Some((c, since)) = over {
             panel.on = true;
             let st = DisplayStatus {
