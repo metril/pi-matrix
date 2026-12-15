@@ -1,0 +1,13 @@
+[Unit]
+Description=Pi Matrix setup hotspot
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/pi-matrix/setup-ap
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

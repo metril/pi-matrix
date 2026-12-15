@@ -1,0 +1,108 @@
+#!/usr/bin/env bats
+bats_require_minimum_version 1.5.0
+
+setup() {
+  T=$BATS_TEST_DIRNAME
+  export PIM_ROOT=$BATS_TEST_TMPDIR/root STUB_LOG=$BATS_TEST_TMPDIR/log PIM_ONCE=1
+  S=$BATS_TEST_TMPDIR/s; B=$BATS_TEST_TMPDIR/bin
+  mkdir -p "$S" "$B" "$PIM_ROOT/proc/device-tree"
+  export S
+  export PATH=$B:$T/stubs:$PATH
+  : >"$STUB_LOG"
+  printf '10000000ABCDEF12\0' >"$PIM_ROOT/proc/device-tree/serial-number"
+  # Stateful nmcli/iw: $S/ap (AP active), $S/wifi (saved profile), $S/psk, $S/station.
+  cat >"$B/nmcli" <<'STUB'
+#!/bin/sh
+echo "nmcli $*" >>"$STUB_LOG"
+case "$*" in
+  *DEVICE,NAME*) [ -e "$S/ap" ] && echo wlan0:setup-ap ;;
+  *"-f NAME connection show --active"*) [ -e "$S/ap" ] && echo setup-ap ;;
+  *"-f NAME connection show"*) [ -e "$S/wifi" ] && echo wifi; echo setup-ap ;;
+  *"-s -g"*) cat "$S/psk" 2>/dev/null ;;
+  *"connection up setup-ap"*) : >"$S/ap" ;;
+  *"connection down setup-ap"*) rm -f "$S/ap" ;;
+esac
+exit 0
+STUB
+  cat >"$B/iw" <<'STUB'
+#!/bin/sh
+echo "iw $*" >>"$STUB_LOG"
+cat "$S/station" 2>/dev/null
+exit 0
+STUB
+  chmod +x "$B/nmcli" "$B/iw"
+  J=$PIM_ROOT/run/pi-matrix-os/setup-ap.json
+  SCRIPT=$T/../board/rootfs-overlay/usr/libexec/pi-matrix/setup-ap
+}
+
+tick() { PIM_NOW=$1 run "$SCRIPT"; [ "$status" -eq 0 ]; }
+uplink() { echo 'default via 192.0.2.1 dev eth0' >"$BATS_TEST_TMPDIR/ip4"; export STUB_IP4=$BATS_TEST_TMPDIR/ip4; }
+
+@test "no_ap_before_60s" {
+  tick 1000; tick 1030; tick 1059
+  run ! grep -q 'connection up setup-ap' "$STUB_LOG"
+  [ ! -e "$J" ]
+}
+
+@test "ap_up_after_60s_and_json_written" {
+  tick 1000; tick 1060
+  grep -q 'connection add type wifi.*con-name setup-ap.*ssid pi-matrix-ef12.*ipv4.method shared' "$STUB_LOG"
+  grep -q 'connection up setup-ap' "$STUB_LOG"
+  [ "$(jq -r .ssid "$J")" = pi-matrix-ef12 ]
+  jq -re .psk "$J" | grep -Eqx '[a-hjkmnp-z2-9]{10}'
+  [ "$(stat -c %a "$J")" = 600 ]
+  [ ! -e "$J.tmp" ]
+}
+
+@test "uplink_takes_ap_down" {
+  tick 1000; tick 1060
+  [ -s "$J" ]
+  uplink
+  tick 1065
+  grep -q 'connection down setup-ap' "$STUB_LOG"
+  [ ! -e "$J" ]
+}
+
+@test "json_removed_when_uplink_returns_after_app_took_ap_down" {
+  tick 1000; tick 1060
+  rm -f "$S/ap"; uplink
+  tick 1065
+  [ ! -e "$J" ]
+}
+
+@test "ap_retry_window_with_saved_wifi" {
+  : >"$S/wifi"
+  tick 1000; tick 1060
+  tick 1659
+  [ -e "$S/ap" ]
+  tick 1660   # AP up for 10 min, no station
+  [ ! -e "$S/ap" ]
+  [ ! -e "$J" ]
+  tick 1700   # inside the 60 s window
+  [ ! -e "$S/ap" ]
+  tick 1720   # window over
+  [ -e "$S/ap" ]
+  [ -s "$J" ]
+}
+
+@test "no_retry_while_station_connected" {
+  : >"$S/wifi"
+  tick 1000; tick 1060
+  echo 'Station aa:bb:cc:dd:ee:ff (on wlan0)' >"$S/station"
+  tick 2000; tick 3000
+  [ -e "$S/ap" ]
+  [ -s "$J" ]
+}
+
+@test "no_retry_without_saved_wifi" {
+  tick 1000; tick 1060; tick 3000
+  [ -e "$S/ap" ]
+}
+
+@test "ap_up_externally_json_restored" {
+  : >"$S/ap"; echo hunter2xyz >"$S/psk"
+  tick 1000
+  [ "$(jq -r .psk "$J")" = hunter2xyz ]
+  [ "$(jq -r .ssid "$J")" = pi-matrix-ef12 ]
+  grep -q 'nmcli -s -g 802-11-wireless-security.psk connection show setup-ap' "$STUB_LOG"
+}
