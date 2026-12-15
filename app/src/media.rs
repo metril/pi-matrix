@@ -1,0 +1,792 @@
+//! Uploaded images: validated, downscaled, stored on disk, decoded by a background worker.
+
+use crate::models::FieldError;
+use crate::settings::write_json_atomic;
+use image::codecs::gif::{GifDecoder, GifEncoder, Repeat};
+use image::imageops::{self, FilterType};
+use image::{AnimationDecoder, Delay, Frame, ImageDecoder, ImageFormat, Limits, RgbaImage};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{HashSet, VecDeque};
+use std::fs;
+use std::io::{self, Cursor, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use thiserror::Error;
+use utoipa::ToSchema;
+
+const INDEX: &str = "index.json";
+pub const MAX_UPLOAD: usize = 4 << 20;
+pub const MAX_SOURCE_DIM: u32 = 4096;
+pub const MAX_FRAMES: usize = 128;
+pub const MAX_ALLOC: u64 = 64 << 20;
+pub const PANEL_W: u32 = 128;
+pub const PANEL_H: u32 = 64;
+pub const MAX_TEMPORARY: usize = 8;
+pub const CACHE_BYTES: usize = 64 << 20;
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+pub struct MediaInfo {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    pub bytes: u64,
+    pub animated: bool,
+    pub temporary: bool,
+}
+
+impl MediaInfo {
+    fn ext(&self) -> &'static str {
+        if self.animated {
+            "gif"
+        } else {
+            "png"
+        }
+    }
+}
+
+/// Limits for persistent media.
+#[derive(Clone, Copy, Debug)]
+pub struct Quota {
+    pub items: usize,
+    pub bytes: u64,
+}
+
+impl Default for Quota {
+    fn default() -> Self {
+        Self {
+            items: 200,
+            bytes: 64 << 20,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Error)]
+pub enum MediaError {
+    #[error("{0}")]
+    Invalid(FieldError),
+    #[error("upload too large")]
+    TooLarge,
+    #[error("media storage full")]
+    Full,
+    #[error("not found")]
+    NotFound,
+    #[error("cannot persist media: {0}")]
+    Io(String),
+}
+
+fn bad(msg: &str) -> MediaError {
+    MediaError::Invalid(FieldError::new("body", msg))
+}
+
+fn io_err(e: io::Error) -> MediaError {
+    MediaError::Io(e.to_string())
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Decoded frames with their display time in ms.
+pub struct Decoded {
+    pub frames: Vec<(RgbaImage, u32)>,
+    pub total_ms: u32,
+}
+
+impl Decoded {
+    fn new(frames: Vec<(RgbaImage, u32)>) -> Self {
+        let total_ms = frames.iter().map(|f| f.1).sum();
+        Self { frames, total_ms }
+    }
+
+    pub fn frame_at(&self, t_ms: u64) -> &RgbaImage {
+        if self.frames.len() == 1 || self.total_ms == 0 {
+            return &self.frames[0].0;
+        }
+        let mut t = (t_ms % u64::from(self.total_ms)) as u32;
+        for (img, d) in &self.frames {
+            if t < *d {
+                return img;
+            }
+            t -= d;
+        }
+        &self.frames[0].0
+    }
+
+    fn size(&self) -> usize {
+        self.frames
+            .iter()
+            .map(|(i, _)| i.as_raw().len())
+            .sum::<usize>()
+            .max(1)
+    }
+}
+
+fn limits() -> Limits {
+    let mut l = Limits::default();
+    l.max_image_width = Some(MAX_SOURCE_DIM);
+    l.max_image_height = Some(MAX_SOURCE_DIM);
+    l.max_alloc = Some(MAX_ALLOC);
+    l
+}
+
+fn fit(w: u32, h: u32) -> (u32, u32) {
+    if w <= PANEL_W && h <= PANEL_H {
+        (w, h)
+    } else if u64::from(w) * u64::from(PANEL_H) >= u64::from(h) * u64::from(PANEL_W) {
+        let nh = (u64::from(h) * u64::from(PANEL_W) * 2 + u64::from(w)) / (2 * u64::from(w));
+        (PANEL_W, (nh as u32).max(1))
+    } else {
+        let nw = (u64::from(w) * u64::from(PANEL_H) * 2 + u64::from(h)) / (2 * u64::from(h));
+        ((nw as u32).max(1), PANEL_H)
+    }
+}
+
+fn shrink(img: RgbaImage) -> RgbaImage {
+    let (w, h) = fit(img.width(), img.height());
+    if (w, h) == (img.width(), img.height()) {
+        img
+    } else {
+        imageops::resize(&img, w, h, FilterType::Triangle)
+    }
+}
+
+/// Decode and downscale, enforcing every limit. Frames of an animation share one size.
+fn decode(bytes: &[u8]) -> Result<Vec<(RgbaImage, u32)>, MediaError> {
+    let reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| bad("not a supported image"))?;
+    match reader.format() {
+        Some(ImageFormat::Gif) => {
+            let mut dec = GifDecoder::new(Cursor::new(bytes)).map_err(|_| bad("invalid GIF"))?;
+            dec.set_limits(limits())
+                .map_err(|_| bad("image too large"))?;
+            let mut out = Vec::new();
+            for f in dec.into_frames() {
+                if out.len() >= MAX_FRAMES {
+                    return Err(bad("at most 128 frames"));
+                }
+                let f = f.map_err(|_| bad("invalid or truncated GIF"))?;
+                let (n, d) = f.delay().numer_denom_ms();
+                let ms = n.checked_div(d).unwrap_or(0);
+                out.push((shrink(f.into_buffer()), if ms < 20 { 100 } else { ms }));
+            }
+            if out.is_empty() {
+                return Err(bad("GIF has no frames"));
+            }
+            Ok(out)
+        }
+        Some(ImageFormat::Png | ImageFormat::Jpeg) => {
+            let mut reader = reader;
+            reader.limits(limits());
+            let img = reader
+                .decode()
+                .map_err(|_| bad("invalid, truncated or too large image"))?;
+            Ok(vec![(shrink(img.to_rgba8()), 0)])
+        }
+        _ => Err(bad("only PNG, JPEG and GIF are supported")),
+    }
+}
+
+fn encode(frames: &[(RgbaImage, u32)]) -> Result<Vec<u8>, MediaError> {
+    let mut out = Vec::new();
+    if frames.len() == 1 {
+        frames[0]
+            .0
+            .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+            .map_err(|e| MediaError::Io(e.to_string()))?;
+    } else {
+        let mut enc = GifEncoder::new_with_speed(&mut out, 20);
+        enc.set_repeat(Repeat::Infinite)
+            .map_err(|e| MediaError::Io(e.to_string()))?;
+        let it = frames.iter().map(|(img, ms)| {
+            Frame::from_parts(img.clone(), 0, 0, Delay::from_numer_denom_ms(*ms, 1))
+        });
+        enc.encode_frames(it)
+            .map_err(|e| MediaError::Io(e.to_string()))?;
+    }
+    Ok(out)
+}
+
+struct Inner {
+    items: Vec<MediaInfo>,
+    temps: VecDeque<(MediaInfo, Arc<Vec<u8>>)>,
+}
+
+#[derive(Default)]
+struct Cache {
+    entries: VecDeque<(String, Arc<Decoded>)>,
+    bytes: usize,
+    pending: HashSet<String>,
+    failed: HashSet<String>,
+}
+
+impl Cache {
+    fn remove(&mut self, id: &str) {
+        if let Some(i) = self.entries.iter().position(|e| e.0 == id) {
+            if let Some((_, d)) = self.entries.remove(i) {
+                self.bytes -= d.size();
+            }
+        }
+        self.failed.remove(id);
+    }
+}
+
+struct Shared {
+    dir: PathBuf,
+    inner: Mutex<Inner>,
+    cache: Mutex<Cache>,
+}
+
+impl Shared {
+    fn exists(&self, id: &str) -> bool {
+        let g = lock(&self.inner);
+        g.items.iter().any(|i| i.id == id) || g.temps.iter().any(|t| t.0.id == id)
+    }
+
+    fn read(&self, id: &str) -> Option<(Vec<u8>, &'static str)> {
+        let (animated, tmp) = {
+            let g = lock(&self.inner);
+            if let Some((i, b)) = g.temps.iter().find(|(i, _)| i.id == id) {
+                (i.animated, Some(b.clone()))
+            } else {
+                (g.items.iter().find(|i| i.id == id)?.animated, None)
+            }
+        };
+        let mime = if animated { "image/gif" } else { "image/png" };
+        let bytes = match tmp {
+            Some(b) => b.to_vec(),
+            None => fs::read(
+                self.dir
+                    .join(format!("{id}.{}", if animated { "gif" } else { "png" })),
+            )
+            .ok()?,
+        };
+        Some((bytes, mime))
+    }
+
+    fn decode_job(&self, id: &str) {
+        let decoded = self
+            .read(id)
+            .and_then(|(b, _)| decode(&b).ok())
+            .map(Decoded::new);
+        let mut c = lock(&self.cache);
+        c.pending.remove(id);
+        match decoded {
+            Some(d) => {
+                // Dropped meanwhile?
+                if !self.exists(id) {
+                    return;
+                }
+                c.bytes += d.size();
+                c.entries.push_back((id.to_string(), Arc::new(d)));
+                while c.bytes > CACHE_BYTES && c.entries.len() > 1 {
+                    if let Some((_, old)) = c.entries.pop_front() {
+                        c.bytes -= old.size();
+                    }
+                }
+            }
+            None => {
+                c.failed.insert(id.to_string());
+            }
+        }
+    }
+}
+
+pub struct MediaStore {
+    shared: Arc<Shared>,
+    quota: Quota,
+    /// Serialises disk writes; `inner` is held only to read or swap.
+    write: Mutex<()>,
+    tx: Sender<String>,
+}
+
+impl MediaStore {
+    pub fn open(dir: &Path) -> Self {
+        Self::open_with(dir, Quota::default())
+    }
+
+    pub fn open_with(dir: &Path, quota: Quota) -> Self {
+        let dir = dir.join("media");
+        let _ = fs::create_dir_all(&dir);
+        let mut items: Vec<MediaInfo> = fs::read(dir.join(INDEX))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        items.retain(|i| dir.join(format!("{}.{}", i.id, i.ext())).is_file());
+        let keep: HashSet<String> = items
+            .iter()
+            .map(|i| format!("{}.{}", i.id, i.ext()))
+            .collect();
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n != INDEX && !keep.contains(&n) {
+                    let _ = fs::remove_file(e.path());
+                }
+            }
+        }
+        let shared = Arc::new(Shared {
+            dir,
+            inner: Mutex::new(Inner {
+                items,
+                temps: VecDeque::new(),
+            }),
+            cache: Mutex::new(Cache::default()),
+        });
+        let (tx, rx) = channel::<String>();
+        let w = shared.clone();
+        std::thread::spawn(move || {
+            while let Ok(id) = rx.recv() {
+                w.decode_job(&id);
+            }
+        });
+        Self {
+            shared,
+            quota,
+            write: Mutex::new(()),
+            tx,
+        }
+    }
+
+    pub fn add(&self, bytes: &[u8], name: &str, temporary: bool) -> Result<MediaInfo, MediaError> {
+        if bytes.len() > MAX_UPLOAD {
+            return Err(MediaError::TooLarge);
+        }
+        let id = hex::encode(Sha256::digest(bytes))[..32].to_string();
+        if let Some(i) = self.find(&id, temporary) {
+            return Ok(i);
+        }
+        let frames = decode(bytes)?;
+        let stored = encode(&frames)?;
+        let info = MediaInfo {
+            id: id.clone(),
+            name: name.chars().filter(|c| !c.is_control()).take(64).collect(),
+            width: frames[0].0.width(),
+            height: frames[0].0.height(),
+            frames: frames.len() as u32,
+            bytes: stored.len() as u64,
+            animated: frames.len() > 1,
+            temporary,
+        };
+        if temporary {
+            let mut g = lock(&self.shared.inner);
+            g.temps.push_back((info.clone(), Arc::new(stored)));
+            let mut evicted = Vec::new();
+            while g.temps.len() > MAX_TEMPORARY {
+                if let Some((i, _)) = g.temps.pop_front() {
+                    evicted.push(i.id);
+                }
+            }
+            drop(g);
+            let mut c = lock(&self.shared.cache);
+            for e in evicted {
+                c.remove(&e);
+            }
+            return Ok(info);
+        }
+
+        let _w = lock(&self.write);
+        let items = {
+            let g = lock(&self.shared.inner);
+            if let Some(i) = g.items.iter().find(|i| i.id == id) {
+                return Ok(i.clone());
+            }
+            let used: u64 = g.items.iter().map(|i| i.bytes).sum();
+            if g.items.len() >= self.quota.items || used + info.bytes > self.quota.bytes {
+                return Err(MediaError::Full);
+            }
+            let mut v = g.items.clone();
+            v.push(info.clone());
+            v
+        };
+        let file = format!("{id}.{}", info.ext());
+        self.write_file(&file, &stored)?;
+        if let Err(e) = write_json_atomic(&self.shared.dir, INDEX, &items) {
+            let _ = fs::remove_file(self.shared.dir.join(&file));
+            return Err(io_err(e));
+        }
+        let mut g = lock(&self.shared.inner);
+        g.items = items;
+        g.temps.retain(|(i, _)| i.id != id);
+        Ok(info)
+    }
+
+    fn find(&self, id: &str, temporary: bool) -> Option<MediaInfo> {
+        let g = lock(&self.shared.inner);
+        g.items
+            .iter()
+            .find(|i| i.id == id)
+            .or_else(|| {
+                g.temps
+                    .iter()
+                    .map(|t| &t.0)
+                    .find(|i| temporary && i.id == id)
+            })
+            .cloned()
+    }
+
+    fn write_file(&self, name: &str, data: &[u8]) -> Result<(), MediaError> {
+        let tmp = self.shared.dir.join(format!("{name}.tmp"));
+        let r = (|| {
+            let _ = fs::remove_file(&tmp);
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            f.write_all(data)?;
+            f.sync_all()?;
+            drop(f);
+            fs::rename(&tmp, self.shared.dir.join(name))
+        })();
+        r.map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            io_err(e)
+        })
+    }
+
+    pub fn list(&self) -> Vec<MediaInfo> {
+        let g = lock(&self.shared.inner);
+        g.items
+            .iter()
+            .cloned()
+            .chain(g.temps.iter().map(|t| t.0.clone()))
+            .collect()
+    }
+
+    pub fn file(&self, id: &str) -> Option<(Vec<u8>, &'static str)> {
+        self.shared.read(id)
+    }
+
+    pub fn exists(&self, id: &str) -> bool {
+        self.shared.exists(id)
+    }
+
+    pub fn usage(&self) -> (u32, u64) {
+        let g = lock(&self.shared.inner);
+        (g.items.len() as u32, g.items.iter().map(|i| i.bytes).sum())
+    }
+
+    pub fn delete(&self, id: &str) -> Result<(), MediaError> {
+        let _w = lock(&self.write);
+        let (items, info) = {
+            let g = lock(&self.shared.inner);
+            match g.items.iter().find(|i| i.id == id) {
+                Some(i) => (
+                    g.items
+                        .iter()
+                        .filter(|i| i.id != id)
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                    Some(i.clone()),
+                ),
+                None if g.temps.iter().any(|t| t.0.id == id) => (g.items.clone(), None),
+                None => return Err(MediaError::NotFound),
+            }
+        };
+        if let Some(i) = info {
+            write_json_atomic(&self.shared.dir, INDEX, &items).map_err(io_err)?;
+            lock(&self.shared.inner).items = items;
+            let _ = fs::remove_file(self.shared.dir.join(format!("{}.{}", i.id, i.ext())));
+        } else {
+            lock(&self.shared.inner).temps.retain(|t| t.0.id != id);
+        }
+        lock(&self.shared.cache).remove(id);
+        Ok(())
+    }
+
+    /// Cached decode, or `None` while a background decode is queued.
+    pub fn get(&self, id: &str) -> Option<Arc<Decoded>> {
+        let mut c = lock(&self.shared.cache);
+        if let Some(i) = c.entries.iter().position(|e| e.0 == id) {
+            let e = c.entries.remove(i)?;
+            let d = e.1.clone();
+            c.entries.push_back(e);
+            return Some(d);
+        }
+        if c.failed.contains(id) || c.pending.contains(id) || !self.exists(id) {
+            return None;
+        }
+        c.pending.insert(id.to_string());
+        if self.tx.send(id.to_string()).is_err() {
+            c.pending.remove(id);
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgba, RgbaImage};
+    use std::time::{Duration, Instant};
+
+    fn png(w: u32, h: u32, seed: u8) -> Vec<u8> {
+        let img = RgbaImage::from_fn(w, h, |x, y| Rgba([x as u8, y as u8, seed, 255]));
+        let mut out = Vec::new();
+        img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    fn gif(delays: &[u32]) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut out);
+            let fr = delays.iter().enumerate().map(|(i, d)| {
+                let img =
+                    RgbaImage::from_pixel(8, 8, Rgba([(i as u8).wrapping_mul(40), 0, 0, 255]));
+                Frame::from_parts(img, 0, 0, Delay::from_numer_denom_ms(*d, 1))
+            });
+            enc.encode_frames(fr).unwrap();
+        }
+        out
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c = !0u32;
+        for b in data {
+            c ^= u32::from(*b);
+            for _ in 0..8 {
+                c = if c & 1 == 1 {
+                    (c >> 1) ^ 0xEDB8_8320
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+
+    fn media_files(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(dir.join("media"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != INDEX)
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn store() -> (tempfile::TempDir, MediaStore) {
+        let d = tempfile::tempdir().unwrap();
+        let s = MediaStore::open(d.path());
+        (d, s)
+    }
+
+    #[test]
+    fn png_scaled_to_fit() {
+        let (_d, s) = store();
+        let i = s.add(&png(300, 100, 1), "wide", false).unwrap();
+        assert_eq!(
+            (i.width, i.height, i.frames, i.animated),
+            (128, 43, 1, false)
+        );
+        let (b, mime) = s.file(&i.id).unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(b.len() as u64, i.bytes);
+    }
+
+    #[test]
+    fn small_icon_not_upscaled() {
+        let (_d, s) = store();
+        let i = s.add(&png(16, 16, 1), "icon", false).unwrap();
+        assert_eq!((i.width, i.height), (16, 16));
+    }
+
+    #[test]
+    fn gif_frames_and_delays() {
+        let (_d, s) = store();
+        let i = s.add(&gif(&[0, 50, 200]), "anim", false).unwrap();
+        assert!(i.animated && i.frames == 3);
+        let mut got = None;
+        let end = Instant::now() + Duration::from_secs(2);
+        while got.is_none() && Instant::now() < end {
+            got = s.get(&i.id);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let d = got.unwrap();
+        let delays: Vec<u32> = d.frames.iter().map(|f| f.1).collect();
+        assert_eq!(delays, vec![100, 50, 200]);
+        assert_eq!(d.total_ms, 350);
+        assert_eq!(
+            d.frame_at(120).get_pixel(0, 0),
+            d.frames[1].0.get_pixel(0, 0)
+        );
+        assert_eq!(
+            d.frame_at(350 + 10).get_pixel(0, 0),
+            d.frames[0].0.get_pixel(0, 0)
+        );
+    }
+
+    #[test]
+    fn same_bytes_same_id() {
+        let (d, s) = store();
+        let a = s.add(&png(20, 20, 1), "a", false).unwrap();
+        let b = s.add(&png(20, 20, 1), "b", false).unwrap();
+        assert_eq!(a.id, b.id);
+        assert_eq!(s.list().len(), 1);
+        assert_eq!(media_files(d.path()).len(), 1);
+    }
+
+    #[test]
+    fn bomb_header_rejected() {
+        let (d, s) = store();
+        let mut p = png(1, 1, 0);
+        p[16..20].copy_from_slice(&100_000u32.to_be_bytes());
+        p[20..24].copy_from_slice(&100_000u32.to_be_bytes());
+        let crc = crc32(&p[12..29]);
+        p[29..33].copy_from_slice(&crc.to_be_bytes());
+        let r = s.add(&p, "bomb", false);
+        assert!(
+            matches!(r, Err(MediaError::Invalid(ref e)) if e.field == "body"),
+            "{r:?}"
+        );
+        assert!(media_files(d.path()).is_empty());
+        assert!(s.list().is_empty());
+    }
+
+    #[test]
+    fn too_many_frames_rejected() {
+        let (d, s) = store();
+        let r = s.add(&gif(&vec![50; 129]), "long", false);
+        assert!(matches!(r, Err(MediaError::Invalid(_))), "{r:?}");
+        assert!(media_files(d.path()).is_empty());
+        assert!(s.add(&gif(&vec![50; 128]), "ok", false).is_ok());
+    }
+
+    #[test]
+    fn garbage_truncated_and_oversize_rejected() {
+        let (d, s) = store();
+        assert!(matches!(
+            s.add(b"hello world, not an image", "t", false),
+            Err(MediaError::Invalid(_))
+        ));
+        let p = png(64, 64, 3);
+        assert!(matches!(
+            s.add(&p[..p.len() / 2], "t", false),
+            Err(MediaError::Invalid(_))
+        ));
+        let g = gif(&[50, 50, 50]);
+        assert!(matches!(
+            s.add(&g[..g.len() - 20], "t", false),
+            Err(MediaError::Invalid(_))
+        ));
+        assert_eq!(
+            s.add(&vec![0u8; MAX_UPLOAD + 1], "t", false),
+            Err(MediaError::TooLarge)
+        );
+        assert!(media_files(d.path()).is_empty());
+    }
+
+    #[test]
+    fn quota_full_507() {
+        let d = tempfile::tempdir().unwrap();
+        let s = MediaStore::open_with(
+            d.path(),
+            Quota {
+                items: 1,
+                bytes: 1 << 20,
+            },
+        );
+        s.add(&png(10, 10, 1), "a", false).unwrap();
+        let before = media_files(d.path());
+        let index = fs::read(d.path().join("media").join(INDEX)).unwrap();
+        assert_eq!(s.add(&png(10, 10, 2), "b", false), Err(MediaError::Full));
+        assert_eq!(media_files(d.path()), before);
+        assert_eq!(fs::read(d.path().join("media").join(INDEX)).unwrap(), index);
+        assert_eq!(s.usage().0, 1);
+        let s2 = MediaStore::open_with(
+            d.path(),
+            Quota {
+                items: 9,
+                bytes: 10,
+            },
+        );
+        assert_eq!(s2.add(&png(10, 10, 3), "c", false), Err(MediaError::Full));
+    }
+
+    #[test]
+    fn write_failure_leaves_no_file_or_index_change() {
+        let (d, s) = store();
+        s.add(&png(10, 10, 1), "a", false).unwrap();
+        let before = s.list();
+        fs::remove_dir_all(d.path().join("media")).unwrap();
+        assert!(matches!(
+            s.add(&png(10, 10, 2), "b", false),
+            Err(MediaError::Io(_))
+        ));
+        assert_eq!(s.list(), before);
+    }
+
+    #[test]
+    fn temporary_not_on_disk_and_lru_8() {
+        let (d, s) = store();
+        let ids: Vec<String> = (0..9)
+            .map(|i| s.add(&png(10, 10, i), "t", true).unwrap().id)
+            .collect();
+        assert!(media_files(d.path()).is_empty());
+        assert!(!s.exists(&ids[0]));
+        assert!(ids[1..].iter().all(|i| s.exists(i)));
+        assert_eq!(s.list().len(), 8);
+        assert_eq!(s.usage(), (0, 0));
+        assert!(s.file(&ids[8]).is_some());
+    }
+
+    #[test]
+    fn get_miss_then_hit() {
+        let (_d, s) = store();
+        let i = s.add(&png(10, 10, 1), "a", false).unwrap();
+        assert!(s.get(&i.id).is_none());
+        let end = Instant::now() + Duration::from_secs(1);
+        let mut hit = None;
+        while hit.is_none() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+            hit = s.get(&i.id);
+        }
+        assert_eq!(hit.unwrap().frames.len(), 1);
+        assert!(s.get("nope").is_none());
+    }
+
+    #[test]
+    fn reopen_lists_same() {
+        let d = tempfile::tempdir().unwrap();
+        let s = MediaStore::open(d.path());
+        s.add(&png(10, 10, 1), "a", false).unwrap();
+        s.add(&gif(&[50, 50]), "b", false).unwrap();
+        s.add(&png(10, 10, 9), "t", true).unwrap();
+        let persisted: Vec<_> = s.list().into_iter().filter(|i| !i.temporary).collect();
+        drop(s);
+        let s = MediaStore::open(d.path());
+        assert_eq!(s.list(), persisted);
+        assert_eq!(s.usage().0, 2);
+    }
+
+    #[test]
+    fn leftover_tmp_cleaned() {
+        let d = tempfile::tempdir().unwrap();
+        let s = MediaStore::open(d.path());
+        let i = s.add(&png(10, 10, 1), "a", false).unwrap();
+        drop(s);
+        let m = d.path().join("media");
+        fs::write(m.join("abc.png.tmp"), b"x").unwrap();
+        fs::write(m.join("index.json.tmp"), b"x").unwrap();
+        fs::write(m.join("orphan.png"), b"x").unwrap();
+        let s = MediaStore::open(d.path());
+        assert_eq!(media_files(d.path()), vec![format!("{}.png", i.id)]);
+        assert_eq!(s.list().len(), 1);
+    }
+
+    #[test]
+    fn delete_removes_file_and_cache() {
+        let (d, s) = store();
+        let i = s.add(&png(10, 10, 1), "a", false).unwrap();
+        s.delete(&i.id).unwrap();
+        assert!(media_files(d.path()).is_empty());
+        assert!(!s.exists(&i.id));
+        assert_eq!(s.delete(&i.id), Err(MediaError::NotFound));
+    }
+}
