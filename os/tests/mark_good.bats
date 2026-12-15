@@ -11,6 +11,7 @@ setup() {
   M=$PIM_ROOT/var/lib/pi-matrix-os/update-pending
   mkdir -p "$PIM_ROOT/proc" "${M%/*}"
   echo "console=tty1 root=PARTUUID=x ro rauc.slot=A quiet" >"$PIM_ROOT/proc/cmdline"
+  echo 1000 >"$BATS_TEST_TMPDIR/clock"
   echo "default via 192.0.2.1 dev eth0" >"$BATS_TEST_TMPDIR/route"
 }
 
@@ -58,6 +59,24 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
   run_mg
   [ ! -e "$M" ]
   grep -q '^rauc status mark-good' "$STUB_LOG"
+}
+
+@test "mark_good_failure_keeps_marker" {
+  echo A >"$M"
+  STUB_IP4=$BATS_TEST_TMPDIR/route STUB_FAIL=rauc run_mg
+  [ "$status" -ne 0 ]
+  [ -e "$M" ]
+  [ "$(logged 'systemctl reboot')" -eq 0 ]
+}
+
+@test "release_build_needs_committed_release_cert" {
+  [ ! -e "$T/../board/rauc/release-cert.pem" ] || skip "release cert committed"
+  mkdir -p "$BATS_TEST_TMPDIR/app/systemd" "$BATS_TEST_TMPDIR/k"
+  for f in pi-matrix pi-matrix-fans MAX_GLIBC systemd/pi-matrix.service systemd/pi-matrix-fans.service; do touch "$BATS_TEST_TMPDIR/app/$f"; done
+  echo x >"$BATS_TEST_TMPDIR/k/key.pem"; echo y >"$BATS_TEST_TMPDIR/k/cert.pem"
+  run "$T/../build.sh" --app "$BATS_TEST_TMPDIR/app" --keys "$BATS_TEST_TMPDIR/k" --release
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"release-cert.pem"* ]]
 }
 
 @test "post_install_writes_marker" {

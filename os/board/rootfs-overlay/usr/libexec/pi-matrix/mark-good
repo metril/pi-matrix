@@ -26,10 +26,9 @@ healthy() {
     { [ "$pending" = 0 ] || has_uplink; }
 }
 
-n=0
+start=$(date +%s)
 until healthy; do
-  n=$((n + 1))
-  if [ "$n" -ge 60 ]; then
+  if [ $(($(date +%s) - start)) -ge 300 ]; then
     if [ "$pending" = 1 ]; then
       echo "mark-good: slot $slot failed its first boot, marking bad and rebooting" >&2
       rauc status mark-bad booted
@@ -42,6 +41,10 @@ until healthy; do
   sleep 5
 done
 
-rauc status mark-good
+if ! rauc status mark-good; then
+  echo "mark-good: rauc status mark-good failed, slot $slot not marked" >&2
+  exit 1
+fi
 rm -f "$marker"
+sync
 echo "mark-good: slot $slot marked good"
