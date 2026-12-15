@@ -8,3 +8,10 @@ enable systemd-timesyncd.service
 enable pi-matrix-setup-ap.service
 enable rauc.service
 enable rauc-mark-good.service
+disable dropbear.service
+disable dropbear.socket
+disable systemd-networkd.service
+disable systemd-networkd.socket
+disable systemd-networkd-wait-online.service
+disable getty@.service
+disable serial-getty@.service
