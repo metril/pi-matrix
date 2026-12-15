@@ -6,7 +6,7 @@ use pi_matrix::models::Content;
 use pi_matrix::settings::SettingsStore;
 use pi_matrix::state::AppState;
 use pi_matrix::stats::StatsReader;
-use pi_matrix::system::{FakeOps, OsPaths};
+use pi_matrix::system::{FakeOps, OsPaths, SystemOps};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +22,11 @@ pub struct Srv {
 }
 
 pub async fn start() -> Srv {
+    start_with(|f| f).await
+}
+
+/// `wrap` may decorate the recording ops (e.g. to slow them down).
+pub async fn start_with(wrap: impl FnOnce(Arc<FakeOps>) -> Arc<dyn SystemOps>) -> Srv {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let root = dir.path().join("root");
@@ -46,7 +51,7 @@ pub async fn start() -> Srv {
         unit_id: "unit-test".into(),
         reboot: Arc::new(|| {}),
         os: os.clone(),
-        ops: ops.clone(),
+        ops: wrap(ops.clone()),
     };
     let (app, watcher) = router_and_watcher(state.clone(), cfg);
     watcher.spawn();

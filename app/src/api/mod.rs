@@ -39,6 +39,8 @@ pub(crate) struct Ctx {
     pub tokens: auth::Tokens,
     pub pairing: auth::Pairing,
     pub setup: setup::Setup,
+    /// Held while a setup request is applied.
+    pub apply: std::sync::Mutex<()>,
     pub ws_open: std::sync::atomic::AtomicUsize,
 }
 
@@ -150,6 +152,7 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         tokens,
         pairing: auth::Pairing::default(),
         setup: Default::default(),
+        apply: Default::default(),
         ws_open: Default::default(),
     });
     let protected = Router::new()

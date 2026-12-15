@@ -125,8 +125,13 @@ fn bearer(h: &HeaderMap) -> Option<&str> {
 
 /// Token, or the live setup code while in setup mode.
 fn authorize(c: &Shared, h: &HeaderMap, code: Option<&str>) -> Result<(), ApiError> {
+    let has_bearer = bearer(h).is_some();
     if bearer(h).is_some_and(|t| c.tokens.valid(t)) {
         return Ok(());
+    }
+    // An invalid token without a code is not a code guess.
+    if has_bearer && code.is_none() {
+        return Err(ApiError::Status(StatusCode::UNAUTHORIZED));
     }
     let mut s = lock(&c.setup.0);
     let Some(live) = s.code.clone() else {
@@ -164,19 +169,51 @@ pub async fn post_setup(
     h: HeaderMap,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
-    // Parse before authorizing only to read the code; nothing is acted on until it is allowed.
-    let r: Result<SetupRequest, _> = serde_json::from_slice(&body);
-    let code = r.as_ref().ok().and_then(|r| r.code.clone());
+    let json = h
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json"))
+        });
+    if !json {
+        return Err(ApiError::Status(StatusCode::UNSUPPORTED_MEDIA_TYPE));
+    }
+    // Read only the code first: a right code with a bad body is a 422, not a wrong guess.
+    let v: Result<serde_json::Value, _> = serde_json::from_slice(&body);
+    let code = v
+        .as_ref()
+        .ok()
+        .and_then(|v| v.get("code"))
+        .and_then(|c| c.as_str())
+        .map(str::to_owned);
     authorize(&c, &h, code.as_deref())?;
-    let r = r.map_err(|_| ApiError::Field(FieldError::new("body", "invalid JSON body")))?;
+    let r: SetupRequest = v
+        .and_then(serde_json::from_value)
+        .map_err(|_| ApiError::Field(FieldError::new("body", "invalid JSON body")))?;
     r.validate(&c.cfg.os).map_err(ApiError::Field)?;
+    {
+        // The code is single use in effect: a fresh one follows every accepted request.
+        let mut st = lock(&c.setup.0);
+        if st.code.is_some() {
+            st.code = Some(new_code());
+            st.wrong = 0;
+        }
+    }
     let c2 = c.clone();
     tokio::spawn(async move {
         tokio::time::sleep(APPLY_DELAY).await;
-        let res =
-            tokio::task::spawn_blocking(move || apply_setup(&r, &c2.cfg.os, &*c2.cfg.ops)).await;
-        if !matches!(res, Ok(Ok(()))) {
-            eprintln!("setup: apply failed");
+        let res = tokio::task::spawn_blocking(move || {
+            // One apply at a time: overlapping nmcli sequences would corrupt each other.
+            let _g = lock(&c2.apply);
+            apply_setup(&r, &c2.cfg.os, &*c2.cfg.ops)
+        })
+        .await;
+        match res {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => eprintln!("setup: apply failed: {e}"),
+            Err(_) => eprintln!("setup: apply task failed"),
         }
     });
     Ok(StatusCode::ACCEPTED)
@@ -227,10 +264,10 @@ button{padding:.5em 1em;font-size:1em}</style></head><body><h1>pi-matrix setup</
 <label>Hostname<input name="hostname" maxlength="63" autocapitalize="none"></label>
 <label>Time zone (e.g. Europe/Berlin)<input name="timezone" autocapitalize="none"></label>
 <label>Code shown on the panels<input name="code" inputmode="numeric" maxlength="6"></label>
-<button>Save</button></form><p id="m"></p>
+<button id="b">Save</button></form><p id="m"></p>
 <script>
 document.getElementById('f').onsubmit=async e=>{e.preventDefault();
-const v=n=>e.target.elements[n].value.trim(),b={},m=document.getElementById('m');
+const v=n=>e.target.elements[n].value.trim(),b={},m=document.getElementById('m'),btn=document.getElementById('b');btn.disabled=true;
 if(v('code'))b.code=v('code');
 if(v('ssid')||v('psk'))b.wifi={ssid:e.target.elements.ssid.value,psk:e.target.elements.psk.value};
 for(const k of['country','hostname','timezone'])if(v(k))b[k]=v(k);
@@ -238,6 +275,7 @@ try{const r=await fetch('/api/v1/setup',{method:'POST',headers:{'content-type':'
 m.textContent=r.status==202?'Saved. The device is switching networks; reconnect to it on your home network.':
 r.status==403?'Wrong code.':r.status==429?'Too many wrong codes; try again later.':
 r.status==401?'Setup mode is not active.':'Rejected: '+((await r.json().catch(()=>({}))).message||r.status);
+if(r.status!=202)btn.disabled=false;
 }catch(_){m.textContent='Sent; the connection dropped while switching networks.'}};
 </script></body></html>"#;
 

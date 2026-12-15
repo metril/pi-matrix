@@ -407,9 +407,10 @@ fn live_wifi_new_is_treated_as_old_profile() {
 // ---- HTTP: setup endpoint, setup screen, ssh keys ----
 
 mod common;
-use common::{start, Srv};
+use common::{start, start_with, Srv};
 use pi_matrix::engine::EngineInputs as _;
 use pi_matrix::models::Content;
+use pi_matrix::system::SystemOps;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -639,4 +640,99 @@ async fn setup_page_served() {
     assert_eq!(r.status(), 200);
     let t = r.text().await.unwrap();
     assert!(t.contains("/api/v1/setup") && t.contains("name=\"code\""));
+}
+
+struct SlowOps(std::sync::Arc<FakeOps>);
+
+impl SystemOps for SlowOps {
+    fn run(&self, argv: &[&str]) -> Result<(), String> {
+        std::thread::sleep(Duration::from_millis(15));
+        self.0.run(argv)
+    }
+}
+
+#[tokio::test]
+async fn concurrent_applies_do_not_interleave() {
+    let s = start_with(|f| std::sync::Arc::new(SlowOps(f))).await;
+    let t = s.token().await;
+    let send = || {
+        s.http
+            .post(s.url("/setup"))
+            .bearer_auth(&t)
+            .json(&json!({"wifi": {"ssid": "home", "psk": "password1"}}))
+            .send()
+    };
+    let (a, b) = tokio::join!(send(), send());
+    assert_eq!(
+        (a.unwrap().status().as_u16(), b.unwrap().status().as_u16()),
+        (202, 202)
+    );
+    let rename = |c: &Vec<String>| c.contains(&"connection.id".to_string());
+    until("both applied", || {
+        calls(&s.ops).iter().filter(|c| rename(c)).count() == 2
+    })
+    .await;
+    let c = calls(&s.ops);
+    let add = |c: &Vec<String>| c.contains(&"add".to_string());
+    let adds: Vec<_> = c
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| add(x))
+        .map(|(i, _)| i)
+        .collect();
+    let mods: Vec<_> = c
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| rename(x))
+        .map(|(i, _)| i)
+        .collect();
+    assert!(
+        adds[1] > mods[0],
+        "second apply started before the first finished"
+    );
+}
+
+#[tokio::test]
+async fn setup_edge_cases() {
+    let s = start().await;
+    let code = setup_mode(&s).await;
+    // wrong content type
+    let r = s
+        .http
+        .post(s.url("/setup"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 415);
+    // right code, bad body: 422 and not a wrong guess
+    for _ in 0..6 {
+        let r = s
+            .http
+            .post(s.url("/setup"))
+            .json(&json!({"code": code, "wifi": 5}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 422);
+    }
+    // invalid bearer, no code: 401, not counted
+    for _ in 0..25 {
+        let r = s
+            .http
+            .post(s.url("/setup"))
+            .bearer_auth("nope")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 401);
+    }
+    assert_eq!(post(&s, json!({"code": "abcdef"})).await, 403);
+    // success rotates the code
+    assert_eq!(post(&s, json!({"code": code, "country": "DE"})).await, 202);
+    until("new code", || {
+        screen(&s).is_some_and(|t| !t.ends_with(&format!("code {code}")))
+    })
+    .await;
 }
