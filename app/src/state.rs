@@ -5,8 +5,8 @@ use crate::display::{
 };
 use crate::engine::{EngineInputs, FrameInputs};
 use crate::fanlink::{FanClient, FanStatus};
-use crate::library::{Library, LibraryStore};
-use crate::media::MediaStore;
+use crate::library::{LibError, Library, LibraryStore, Page, Playlist, Ref};
+use crate::media::{MediaError, MediaInfo, MediaStore};
 use crate::models::{
     Content, FanSettings, FieldError, PanelSettings, PowerSettings, StripSettings,
 };
@@ -52,6 +52,13 @@ pub enum Event {
     PowerSettings(PowerSettings),
     Display(DisplayStatus),
     Library { revision: u64 },
+}
+
+/// Why `AppState::delete_media` failed.
+#[derive(Debug, PartialEq)]
+pub enum MediaDelete {
+    InUse(Vec<String>),
+    Media(MediaError),
 }
 
 /// Receiving end of the bus. Disconnects when the subscriber falls behind.
@@ -213,6 +220,8 @@ impl AppState {
     }
 
     pub fn set_panel(&self, p: PanelSettings) -> Result<PanelSettings, SettingsError> {
+        // `order` also guards the library deletes, so a checked id cannot vanish before it is stored.
+        let _o = lock(&self.order);
         if let Content::Page { id } | Content::Playlist { id } = &p.content {
             let lib: Arc<Library> = self.library.get();
             let found = match &p.content {
@@ -226,10 +235,95 @@ impl AppState {
                 )));
             }
         }
-        let _o = lock(&self.order);
         let s = self.settings.update(|s| s.panel = p)?;
         self.publish(Event::Panel(s.panel.clone()));
         Ok(s.panel)
+    }
+
+    /// Publish `Event::Library` if the library or media changed since the last one.
+    pub fn sync_library_event(&self) {
+        let rev = self.library.revision();
+        let mut l = lock(&self.live);
+        if rev != l.lib_rev {
+            l.lib_rev = rev;
+            self.publish(Event::Library { revision: rev });
+        }
+    }
+
+    pub fn put_page(&self, page: Page) -> Result<(), LibError> {
+        let _o = lock(&self.order);
+        let r = self.library.put_page(page, &|m| self.media.exists(m));
+        drop(_o);
+        self.sync_library_event();
+        r
+    }
+
+    /// Fails with `InUse` while a playlist or the panel shows the page.
+    pub fn delete_page(&self, id: &str) -> Result<(), LibError> {
+        let _o = lock(&self.order);
+        let on_panel =
+            matches!(self.settings.get().panel.content, Content::Page { id: ref x } if x == id);
+        let r = if on_panel && self.library.get().pages.iter().any(|p| p.id == id) {
+            let mut users = self.library.get().referrers(Ref::Page(id));
+            users.push("panel".into());
+            Err(LibError::InUse(users))
+        } else {
+            self.library.delete_page(id)
+        };
+        drop(_o);
+        self.sync_library_event();
+        r
+    }
+
+    pub fn put_playlist(&self, pl: Playlist) -> Result<(), LibError> {
+        let _o = lock(&self.order);
+        let r = self.library.put_playlist(pl);
+        drop(_o);
+        self.sync_library_event();
+        r
+    }
+
+    /// Fails with `InUse(["panel"])` while the panel shows the playlist.
+    pub fn delete_playlist(&self, id: &str) -> Result<(), LibError> {
+        let _o = lock(&self.order);
+        let on_panel =
+            matches!(self.settings.get().panel.content, Content::Playlist { id: ref x } if x == id);
+        let r = if on_panel && self.library.get().playlists.iter().any(|p| p.id == id) {
+            Err(LibError::InUse(vec!["panel".into()]))
+        } else {
+            self.library.delete_playlist(id)
+        };
+        drop(_o);
+        self.sync_library_event();
+        r
+    }
+
+    pub fn add_media(
+        &self,
+        bytes: &[u8],
+        name: &str,
+        temporary: bool,
+    ) -> Result<MediaInfo, MediaError> {
+        let r = self.media.add(bytes, name, temporary);
+        if r.is_ok() {
+            self.library.bump();
+            self.sync_library_event();
+        }
+        r
+    }
+
+    /// Fails with `InUse` while a page shows the media.
+    pub fn delete_media(&self, id: &str) -> Result<(), MediaDelete> {
+        let _o = lock(&self.order);
+        let users = self.library.get().referrers(Ref::Media(id));
+        if !users.is_empty() {
+            return Err(MediaDelete::InUse(users));
+        }
+        self.media.delete(id).map_err(MediaDelete::Media)?;
+        drop(_o);
+        self.library.bump();
+        self.sync_library_event();
+        Ok(())
     }
 
     pub fn set_strip(&self, p: StripSettings) -> Result<StripSettings, SettingsError> {

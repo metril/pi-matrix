@@ -369,6 +369,11 @@ impl LibraryStore {
         lock(&self.inner).lib.clone()
     }
 
+    /// Count a change made outside the library (media added or removed).
+    pub fn bump(&self) {
+        lock(&self.inner).revision += 1;
+    }
+
     pub fn revision(&self) -> u64 {
         lock(&self.inner).revision
     }
