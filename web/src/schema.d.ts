@@ -48,7 +48,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["get_fan"];
         put: operations["put_fan"];
         post?: never;
         delete?: never;
@@ -1056,6 +1056,45 @@ export interface operations {
             };
         };
     };
+    get_fan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Fan number, 1 or 2 */
+                n: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FanSettings"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description n is not 1 or 2 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     put_fan: {
         parameters: {
             query?: never;
@@ -1968,12 +2007,12 @@ export interface operations {
     };
     get_preview: {
         parameters: {
-            query?: never;
-            header?: never;
-            path: {
+            query?: {
                 /** @description Integer 1-8, default 4. */
-                scale: number | null;
+                scale?: number;
             };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;
@@ -2007,12 +2046,12 @@ export interface operations {
     };
     post_preview: {
         parameters: {
-            query?: never;
-            header?: never;
-            path: {
+            query?: {
                 /** @description Integer 1-8, default 4. */
-                scale: number | null;
+                scale?: number;
             };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody: {

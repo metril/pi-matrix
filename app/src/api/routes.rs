@@ -143,6 +143,20 @@ pub async fn put_power(
     blocking(move || c.state.set_power(p)).await
 }
 
+#[utoipa::path(get, path = "/fans/{n}", tag = "settings", security(("bearer" = [])),
+    params(("n" = u32, Path, description = "Fan number, 1 or 2")),
+    responses((status = 200, body = FanSettings), (status = 401, body = ErrorBody),
+        (status = 404, body = ErrorBody, description = "n is not 1 or 2")))]
+pub async fn get_fan(
+    State(c): State<Shared>,
+    Path(n): Path<String>,
+) -> Result<Json<FanSettings>, ApiError> {
+    match n.parse::<usize>() {
+        Ok(n @ 1..=2) => Ok(Json(c.state.settings.get().fans[n - 1].clone())),
+        _ => Err(ApiError::Status(StatusCode::NOT_FOUND)),
+    }
+}
+
 #[utoipa::path(put, path = "/fans/{n}", tag = "settings", security(("bearer" = [])),
     params(("n" = u32, Path, description = "Fan number, 1 or 2; checked before the body")),
     request_body = FanSettings,

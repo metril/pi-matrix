@@ -1,16 +1,16 @@
 import { useState } from 'preact/hooks';
 import { client } from '../api';
-import { useState_ } from '../store';
+import { throttledHistory, useFullState } from '../store';
 import type { components } from '../schema.d.ts';
 import { Setup } from './Setup';
-import { Row } from './ui';
+import { Row, Unmatched } from './ui';
 
 type Backup = components['schemas']['Backup'];
 
 const fmtUp = (s: number) => `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 
 function Stats() {
-  const st = useState_()?.stats;
+  const st = useFullState()?.stats;
   if (!st) return null;
   return (
     <section>
@@ -21,6 +21,7 @@ function Stats() {
         <li>Memory {st.mem_used_pct.toFixed(0)}%</li>
         <li>Disk {st.disk_used_pct.toFixed(0)}%</li>
         <li>Uptime {fmtUp(st.uptime_s)}</li>
+        {throttledHistory(st.throttled).length > 0 && <li>Since boot: {throttledHistory(st.throttled).join(', ')}</li>}
         <li>Throttled now: {st.throttled_now ? 'yes' : 'no'}; under-voltage now: {st.under_voltage_now ? 'yes' : 'no'}</li>
       </ul>
     </section>
@@ -44,10 +45,11 @@ function SshKey() {
   return (
     <section>
       <h2>SSH key</h2>
-      <Row label="authorized_keys (one per line)" name="keys" err={err}>
+      <Row label="authorized_keys (one per line)" name="ssh_keys" err={err}>
         <textarea rows={4} value={keys} onInput={(e) => setKeys((e.target as HTMLTextAreaElement).value)} />
       </Row>
       <button onClick={save}>Save</button> <button onClick={clear}>Remove</button>
+      <Unmatched err={err} names={['ssh_keys']} />
       <p role="status">{msg}</p>
     </section>
   );
@@ -65,7 +67,9 @@ function BackupCard() {
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   };
   const restore = async (e: Event) => {
-    const f = (e.target as HTMLInputElement).files?.[0];
+    const inp = e.target as HTMLInputElement;
+    const f = inp.files?.[0];
+    inp.value = '';
     if (!f) return;
     if (!confirm('Restore replaces all settings, pages and media. Continue?')) return;
     try {
