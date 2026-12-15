@@ -21,5 +21,7 @@ CONFIG_BLK_DEV_LOOP=y
 CONFIG_BLK_DEV_DM=y
 CONFIG_DM_VERITY=y
 CONFIG_SQUASHFS=y
+# No console fallback in the kernel.
+CONFIG_CMDLINE=""
 # No sound.
 # CONFIG_SND_BCM2835 is not set

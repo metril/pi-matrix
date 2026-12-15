@@ -73,3 +73,16 @@ booti_args() { cat "$SIM_DIR/booti.log"; }
   [[ "$args" == *" rauc.slot=B "* ]]
   [[ "$args" == *" systemd.machine_id=000000000000000010000000abcd1234" ]]
 }
+
+@test "env_import_only_takes_ab_variables" {
+  sim_blob 'BOOT_ORDER=A B' BOOT_A_LEFT=3 BOOT_B_LEFT=3 kernel_addr_r=0xdead
+  boot
+  [ "$(booti_args)" = "0x00080000 - 0x2eff8e00" ]
+}
+
+@test "booti_failure_resets" {
+  SIM_BOOTI_FAIL=1 boot
+  [ -s "$SIM_DIR/booti.log" ]
+  [ -s "$SIM_DIR/reset.log" ]
+  [ "$(sim_saved BOOT_A_LEFT)" = 2 ]
+}

@@ -10,6 +10,7 @@ for o in PREEMPT_RT NO_HZ_FULL RCU_NOCB_CPU CPU_ISOLATION BCM2835_WDT BLK_DEV_NB
 done
 # Absent or "is not set" are both fine; anything else is wrong.
 if grep -q '^CONFIG_SND_BCM2835=' "$cfg"; then bad+=("CONFIG_SND_BCM2835 (want not set)"); fi
+if grep -q "^CONFIG_CMDLINE=." "$cfg" && ! grep -qx 'CONFIG_CMDLINE=""' "$cfg"; then bad+=("CONFIG_CMDLINE (want empty)"); fi
 
 if [ "${#bad[@]}" -gt 0 ]; then
   printf 'kernel config: wrong option: %s\n' "${bad[@]}" >&2

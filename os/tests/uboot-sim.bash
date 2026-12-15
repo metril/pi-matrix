@@ -75,10 +75,11 @@ mmc() {
 env() {
   local k v line
   case $1 in
-    import) # env import -c addr size
+    import) # env import -c addr size VAR...  (only the named vars)
       [ "$2" = -c ] && [ -f "$SIM_DIR/mem" ] && [ "$(head -n1 "$SIM_DIR/mem")" = CRCOK ] || return 1
+      local want=" ${*:5} "
       while IFS='=' read -r k v; do
-        [ -n "$k" ] && printf -v "$k" '%s' "$v"
+        [[ "$want" == *" $k "* ]] && printf -v "$k" '%s' "$v"
       done < <(tail -n +2 "$SIM_DIR/mem") ;;
     export) # env export -c -s size addr VAR...
       [ "$2" = -c ] && [ "$3" = -s ] || return 1
@@ -103,6 +104,6 @@ fdt() {
   esac
 }
 
-booti() { echo "$*" >>"$SIM_DIR/booti.log"; exit 0; }
+booti() { echo "$*" >>"$SIM_DIR/booti.log"; [ -n "${SIM_BOOTI_FAIL:-}" ] && return 1; exit 0; }
 reset() { echo reset >>"$SIM_DIR/reset.log"; exit 0; }
 saveenv() { echo "saveenv" >>"$SIM_DIR/error.log"; }
