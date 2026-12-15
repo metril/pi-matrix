@@ -37,7 +37,7 @@ static LAST_TZSET: AtomicI64 = AtomicI64::new(0);
 
 impl LocalTime {
     pub fn now() -> Self {
-        // SAFETY: time(NULL) is always valid; localtime_r writes only into our tm.
+        // SAFETY (tzset may race between threads; harmless in glibc): time(NULL) is always valid; localtime_r writes only into our tm.
         unsafe {
             let t = libc::time(std::ptr::null_mut());
             let last = LAST_TZSET.load(Ordering::Relaxed);
@@ -46,7 +46,9 @@ impl LocalTime {
                 tzset();
             }
             let mut tm: libc::tm = std::mem::zeroed();
-            libc::localtime_r(&t, &mut tm);
+            if libc::localtime_r(&t, &mut tm).is_null() {
+                libc::gmtime_r(&t, &mut tm);
+            }
             Self {
                 year: tm.tm_year + 1900,
                 month: (tm.tm_mon + 1) as u8,
@@ -106,11 +108,12 @@ pub fn draw_media(
     let raw = img.as_raw();
     let at = |x: usize, y: usize| -> [f32; 4] {
         let i = (y * sw + x) * 4;
+        let a = f32::from(raw[i + 3]);
         [
-            f32::from(raw[i]),
-            f32::from(raw[i + 1]),
-            f32::from(raw[i + 2]),
-            f32::from(raw[i + 3]),
+            f32::from(raw[i]) * a / 255.0,
+            f32::from(raw[i + 1]) * a / 255.0,
+            f32::from(raw[i + 2]) * a / 255.0,
+            a,
         ]
     };
     for dy in 0..dh {
@@ -137,9 +140,8 @@ pub fn draw_media(
                 }
                 m
             };
-            let al = p[3] / 255.0;
             out.px[py as usize * PANEL_W + px as usize] =
-                [p[0], p[1], p[2]].map(|v| (v * al).round().clamp(0.0, 255.0) as u8);
+                [p[0], p[1], p[2]].map(|v| v.round().clamp(0.0, 255.0) as u8);
         }
     }
 }
@@ -150,7 +152,7 @@ fn icon_area(icon: Option<&str>, ctx: &RenderCtx, t_ms: u64, out: &mut Frame) ->
         return (0, PANEL_W as i32);
     };
     if let Some(d) = ctx.media.get(id) {
-        draw_media(&d, t_ms, ICON_BOX, false, out);
+        draw_media(&d, t_ms, ICON_BOX, true, out);
     }
     (32, PANEL_W as i32 - 32)
 }
@@ -164,8 +166,13 @@ fn put(out: &mut Frame, s: &str, font: &MonoFont, color: Rgb, area: (i32, i32), 
         Size::new(w.max(0) as u32, PANEL_H as u32),
     ));
     let style = MonoTextStyle::new(font, c888(color));
-    let _ = Text::with_baseline(s, Point::new(x0 + (w - tw) / 2, y), style, Baseline::Top)
-        .draw(&mut out);
+    let _ = Text::with_baseline(
+        s,
+        Point::new(x0 + ((w - tw) / 2).max(0), y),
+        style,
+        Baseline::Top,
+    )
+    .draw(&mut out);
 }
 
 fn hline(out: &mut Frame, x: i32, y: i32, w: u32, c: Rgb888) {
@@ -517,6 +524,30 @@ mod tests {
         assert_eq!(lit(&f, 0..32, 16..48), 32 * 32);
         assert_eq!(lit(&f, 0..128, 0..16), 0);
         assert_eq!(lit(&f, 32..128, 0..64), 0);
+    }
+
+    #[test]
+    fn icon_upscale_is_nearest() {
+        let mut img = solid(8, 8, [255, 0, 0, 255]);
+        for y in 0..8 {
+            for x in 4..8 {
+                img.put_pixel(x, y, Rgba([0, 0, 255, 255]));
+            }
+        }
+        let m = Fake(HashMap::from([("ic".into(), dec(vec![(img, 100)]))]));
+        let k = PageKind::Icon {
+            icon: "ic".into(),
+            text: None,
+            color: W,
+        };
+        let f = draw(&k, &m, t(0, 0), 0);
+        let mut cols = std::collections::HashSet::new();
+        for y in 16..48 {
+            for x in 0..32 {
+                cols.insert(f.px[y * PANEL_W + x]);
+            }
+        }
+        assert_eq!(cols.len(), 2, "{cols:?}");
     }
 
     #[test]
