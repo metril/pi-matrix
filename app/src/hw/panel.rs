@@ -1,0 +1,161 @@
+//! hzeller rpi-rgb-led-matrix driver over its C API.
+use super::{fan_io::gpio_chip, Panel};
+use crate::render::{Frame, PANEL_H, PANEL_W};
+use gpiocdev::line::Value;
+use std::os::raw::{c_char, c_int, c_void};
+use std::time::Duration;
+
+#[repr(C, align(8))]
+struct Opts([u8; 1024]); // zeroed = library defaults; oversized so we need not mirror the struct
+
+extern "C" {
+    fn led_matrix_create_from_options_const_argv(
+        o: *mut Opts,
+        argc: c_int,
+        argv: *mut *mut c_char,
+    ) -> *mut c_void;
+    fn led_matrix_delete(m: *mut c_void);
+    fn led_matrix_set_brightness(m: *mut c_void, b: u8);
+    fn pim_set_luminance_correct(m: *mut c_void, on: bool);
+    fn led_matrix_get_canvas(m: *mut c_void) -> *mut c_void;
+    fn led_matrix_create_offscreen_canvas(m: *mut c_void) -> *mut c_void;
+    fn led_matrix_swap_on_vsync(m: *mut c_void, c: *mut c_void) -> *mut c_void;
+    fn led_canvas_clear(c: *mut c_void);
+    fn set_image(
+        c: *mut c_void,
+        x: c_int,
+        y: c_int,
+        buf: *const u8,
+        len: usize,
+        w: c_int,
+        h: c_int,
+        bgr: c_char,
+    );
+}
+
+/// Shifter output enable; the FM6126A init leaves it low, so hold it high.
+const SHIFTER_OE_GPIO: u32 = 26;
+/// HUB75 OE; high = LEDs off.
+const HUB75_OE_GPIO: u32 = 18;
+
+fn output_high(gpio: u32, consumer: &str) -> Result<gpiocdev::Request, String> {
+    let chip = gpio_chip().ok_or("no bcm2711 gpio chip")?;
+    gpiocdev::Request::builder()
+        .on_chip(&chip)
+        .with_consumer(consumer)
+        .with_line(gpio)
+        .as_output(Value::Active)
+        .request()
+        .map_err(|e| format!("gpio {gpio}: {e}"))
+}
+
+pub struct HzellerPanel {
+    m: *mut c_void,
+    canvas: *mut c_void,
+    buf: Vec<u8>,
+    last_brightness: u8,
+    _oe: gpiocdev::Request,
+}
+
+// SAFETY: the raw pointers are only dereferenced through &mut self, and the engine
+// moves the panel into its single render thread, so no two threads touch them.
+unsafe impl Send for HzellerPanel {}
+
+impl HzellerPanel {
+    pub fn new(flags: Vec<String>) -> Result<Self, String> {
+        let mut args: Vec<std::ffi::CString> = std::iter::once("pi-matrix".to_string())
+            .chain(flags)
+            .filter_map(|s| std::ffi::CString::new(s).ok())
+            .collect();
+        let mut ptrs: Vec<*mut c_char> =
+            args.iter_mut().map(|a| a.as_ptr() as *mut c_char).collect();
+        let mut o = Opts([0; 1024]);
+        // SAFETY: argv outlives the call; the library only reads it.
+        let m = unsafe {
+            led_matrix_create_from_options_const_argv(
+                &mut o,
+                ptrs.len() as c_int,
+                ptrs.as_mut_ptr(),
+            )
+        };
+        if m.is_null() {
+            return Err("panel init failed (root? snd_bcm2835 loaded? bad --led-* flag?)".into());
+        }
+        // SAFETY: m is valid until led_matrix_delete.
+        let canvas = unsafe {
+            pim_set_luminance_correct(m, false);
+            led_matrix_create_offscreen_canvas(m)
+        };
+        let oe = match output_high(SHIFTER_OE_GPIO, "pi-matrix-shifter-oe") {
+            Ok(r) => r,
+            Err(e) => {
+                // SAFETY: m is valid and not used afterwards.
+                unsafe { led_matrix_delete(m) };
+                return Err(e);
+            }
+        };
+        Ok(Self {
+            m,
+            canvas,
+            buf: vec![0; PANEL_W * PANEL_H * 3],
+            last_brightness: 0,
+            _oe: oe,
+        })
+    }
+
+    fn swap(&mut self) {
+        // SAFETY: m and canvas are valid; used from the owning thread only.
+        self.canvas = unsafe { led_matrix_swap_on_vsync(self.m, self.canvas) };
+    }
+}
+
+impl Panel for HzellerPanel {
+    fn show(&mut self, f: &Frame, brightness: u8) {
+        if brightness != self.last_brightness {
+            // SAFETY: m is valid.
+            unsafe { led_matrix_set_brightness(self.m, brightness.clamp(1, 100)) };
+            self.last_brightness = brightness;
+        }
+        for (dst, px) in self.buf.chunks_exact_mut(3).zip(&f.px) {
+            dst.copy_from_slice(px);
+        }
+        // SAFETY: buf holds PANEL_W * PANEL_H RGB pixels; canvas is valid.
+        unsafe {
+            set_image(
+                self.canvas,
+                0,
+                0,
+                self.buf.as_ptr(),
+                self.buf.len(),
+                PANEL_W as c_int,
+                PANEL_H as c_int,
+                0,
+            );
+        }
+        self.swap();
+    }
+
+    fn off(&mut self) {
+        // SAFETY: canvas is valid.
+        unsafe { led_canvas_clear(self.canvas) };
+        self.swap();
+    }
+}
+
+impl Drop for HzellerPanel {
+    fn drop(&mut self) {
+        self.off();
+        self.off();
+        // SAFETY: valid handles, never used again.
+        unsafe {
+            led_canvas_clear(led_matrix_get_canvas(self.m));
+            led_matrix_delete(self.m);
+        }
+    }
+}
+
+pub fn panels_off() -> Result<(), String> {
+    let _req = output_high(HUB75_OE_GPIO, "pi-matrix-panels-off")?;
+    std::thread::sleep(Duration::from_millis(100));
+    Ok(())
+}
