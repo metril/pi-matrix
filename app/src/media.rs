@@ -83,6 +83,9 @@ fn bad(msg: &str) -> MediaError {
 }
 
 fn io_err(e: io::Error) -> MediaError {
+    if e.kind() == io::ErrorKind::StorageFull || e.raw_os_error() == Some(28) {
+        return MediaError::Full;
+    }
     MediaError::Io(e.to_string())
 }
 
@@ -185,7 +188,7 @@ fn decode(bytes: &[u8]) -> Result<Vec<(RgbaImage, u32)>, MediaError> {
             let img = reader
                 .decode()
                 .map_err(|_| bad("invalid, truncated or too large image"))?;
-            Ok(vec![(shrink(img.to_rgba8()), 0)])
+            Ok(vec![(shrink(img.into_rgba8()), 0)])
         }
         _ => Err(bad("only PNG, JPEG and GIF are supported")),
     }
@@ -269,10 +272,14 @@ impl Shared {
     }
 
     fn decode_job(&self, id: &str) {
-        let decoded = self
-            .read(id)
-            .and_then(|(b, _)| decode(&b).ok())
-            .map(Decoded::new);
+        let decoded = match self.read(id) {
+            Some((b, _)) => decode(&b).ok().map(Decoded::new),
+            None => {
+                // Transient read error: allow a later retry.
+                lock(&self.cache).pending.remove(id);
+                return;
+            }
+        };
         let mut c = lock(&self.cache);
         c.pending.remove(id);
         match decoded {
@@ -301,6 +308,10 @@ pub struct MediaStore {
     quota: Quota,
     /// Serialises disk writes; `inner` is held only to read or swap.
     write: Mutex<()>,
+    /// Bounds peak decode memory to one upload at a time.
+    decode: Mutex<()>,
+    #[cfg(test)]
+    fault: Mutex<Option<(u8, io::ErrorKind)>>,
     tx: Sender<String>,
 }
 
@@ -312,11 +323,17 @@ impl MediaStore {
     pub fn open_with(dir: &Path, quota: Quota) -> Self {
         let dir = dir.join("media");
         let _ = fs::create_dir_all(&dir);
-        let mut items: Vec<MediaInfo> = fs::read(dir.join(INDEX))
+        let parsed: Option<Vec<MediaInfo>> = fs::read(dir.join(INDEX))
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        // A present but unreadable index must not cost us the files: sweep only *.tmp.
+        let corrupt = parsed.is_none() && dir.join(INDEX).exists();
+        let mut items = parsed.unwrap_or_default();
+        let n0 = items.len();
         items.retain(|i| dir.join(format!("{}.{}", i.id, i.ext())).is_file());
+        if items.len() != n0 {
+            let _ = write_json_atomic(&dir, INDEX, &items);
+        }
         let keep: HashSet<String> = items
             .iter()
             .map(|i| format!("{}.{}", i.id, i.ext()))
@@ -324,7 +341,12 @@ impl MediaStore {
         if let Ok(rd) = fs::read_dir(&dir) {
             for e in rd.flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
-                if n != INDEX && !keep.contains(&n) {
+                let stale = if corrupt {
+                    n.ends_with(".tmp")
+                } else {
+                    n != INDEX && !keep.contains(&n)
+                };
+                if stale {
                     let _ = fs::remove_file(e.path());
                 }
             }
@@ -348,6 +370,9 @@ impl MediaStore {
             shared,
             quota,
             write: Mutex::new(()),
+            decode: Mutex::new(()),
+            #[cfg(test)]
+            fault: Mutex::new(None),
             tx,
         }
     }
@@ -360,8 +385,12 @@ impl MediaStore {
         if let Some(i) = self.find(&id, temporary) {
             return Ok(i);
         }
-        let frames = decode(bytes)?;
-        let stored = encode(&frames)?;
+        let (frames, stored) = {
+            let _d = lock(&self.decode);
+            let frames = decode(bytes)?;
+            let stored = encode(&frames)?;
+            (frames, stored)
+        };
         let info = MediaInfo {
             id: id.clone(),
             name: name.chars().filter(|c| !c.is_control()).take(64).collect(),
@@ -405,7 +434,7 @@ impl MediaStore {
         };
         let file = format!("{id}.{}", info.ext());
         self.write_file(&file, &stored)?;
-        if let Err(e) = write_json_atomic(&self.shared.dir, INDEX, &items) {
+        if let Err(e) = self.write_index(&items) {
             let _ = fs::remove_file(self.shared.dir.join(&file));
             return Err(io_err(e));
         }
@@ -416,7 +445,13 @@ impl MediaStore {
     }
 
     fn find(&self, id: &str, temporary: bool) -> Option<MediaInfo> {
-        let g = lock(&self.shared.inner);
+        let mut g = lock(&self.shared.inner);
+        if temporary && !g.items.iter().any(|i| i.id == id) {
+            if let Some(p) = g.temps.iter().position(|t| t.0.id == id) {
+                let e = g.temps.remove(p)?;
+                g.temps.push_back(e);
+            }
+        }
         g.items
             .iter()
             .find(|i| i.id == id)
@@ -427,6 +462,24 @@ impl MediaStore {
                     .find(|i| temporary && i.id == id)
             })
             .cloned()
+    }
+
+    fn write_index(&self, items: &[MediaInfo]) -> io::Result<()> {
+        self.inject(1)?;
+        write_json_atomic(&self.shared.dir, INDEX, &items.to_vec())
+    }
+
+    #[cfg(test)]
+    fn inject(&self, stage: u8) -> io::Result<()> {
+        match *lock(&self.fault) {
+            Some((s, k)) if s == stage => Err(io::Error::from(k)),
+            _ => Ok(()),
+        }
+    }
+
+    #[cfg(not(test))]
+    fn inject(&self, _stage: u8) -> io::Result<()> {
+        Ok(())
     }
 
     fn write_file(&self, name: &str, data: &[u8]) -> Result<(), MediaError> {
@@ -440,7 +493,9 @@ impl MediaStore {
             f.write_all(data)?;
             f.sync_all()?;
             drop(f);
-            fs::rename(&tmp, self.shared.dir.join(name))
+            self.inject(0)?;
+            fs::rename(&tmp, self.shared.dir.join(name))?;
+            fs::File::open(&self.shared.dir)?.sync_all()
         })();
         r.map_err(|e| {
             let _ = fs::remove_file(&tmp);
@@ -488,7 +543,7 @@ impl MediaStore {
             }
         };
         if let Some(i) = info {
-            write_json_atomic(&self.shared.dir, INDEX, &items).map_err(io_err)?;
+            self.write_index(&items).map_err(io_err)?;
             lock(&self.shared.inner).items = items;
             let _ = fs::remove_file(self.shared.dir.join(format!("{}.{}", i.id, i.ext())));
         } else {
@@ -720,6 +775,47 @@ mod tests {
             Err(MediaError::Io(_))
         ));
         assert_eq!(s.list(), before);
+    }
+
+    #[test]
+    fn gif_bomb_header_rejected() {
+        let (d, s) = store();
+        let mut g = gif(&[50, 50]);
+        // Logical screen descriptor: width/height at bytes 6..10.
+        g[6..8].copy_from_slice(&60000u16.to_le_bytes());
+        g[8..10].copy_from_slice(&60000u16.to_le_bytes());
+        assert!(matches!(s.add(&g, "b", false), Err(MediaError::Invalid(_))));
+        assert!(media_files(d.path()).is_empty());
+    }
+
+    #[test]
+    fn enospc_maps_to_full_and_leaves_nothing() {
+        for stage in [0u8, 1] {
+            let (d, s) = store();
+            s.add(&png(10, 10, 1), "a", false).unwrap();
+            let before = s.list();
+            let idx = fs::read(d.path().join("media").join(INDEX)).unwrap();
+            let files = media_files(d.path());
+            *lock(&s.fault) = Some((stage, io::ErrorKind::StorageFull));
+            assert_eq!(s.add(&png(10, 10, 2), "b", false), Err(MediaError::Full));
+            *lock(&s.fault) = None;
+            assert_eq!(s.list(), before);
+            assert_eq!(media_files(d.path()), files);
+            assert_eq!(fs::read(d.path().join("media").join(INDEX)).unwrap(), idx);
+        }
+    }
+
+    #[test]
+    fn corrupt_index_keeps_files() {
+        let d = tempfile::tempdir().unwrap();
+        let s = MediaStore::open(d.path());
+        let i = s.add(&png(10, 10, 1), "a", false).unwrap();
+        drop(s);
+        let m = d.path().join("media");
+        fs::write(m.join(INDEX), b"{not json").unwrap();
+        fs::write(m.join("x.png.tmp"), b"x").unwrap();
+        let _s = MediaStore::open(d.path());
+        assert_eq!(media_files(d.path()), vec![format!("{}.png", i.id)]);
     }
 
     #[test]
