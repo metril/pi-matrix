@@ -1,0 +1,14 @@
+#!/bin/sh
+# RAUC post-install handler: remember which slot was just written, so its first boot is verified
+# strictly (see mark-good).
+set -eu
+# shellcheck disable=SC2086
+set -- $RAUC_TARGET_SLOTS
+n=${1:?no target slot}
+eval "name=\${RAUC_SLOT_BOOTNAME_$n:-}"
+[ -n "$name" ] || { echo "rauc-post-install: no bootname for slot $n" >&2; exit 1; }
+d=${PIM_ROOT:-}/var/lib/pi-matrix-os
+mkdir -p "$d"
+echo "$name" >"$d/update-pending.tmp"
+mv "$d/update-pending.tmp" "$d/update-pending"
+sync

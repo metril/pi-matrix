@@ -13,7 +13,9 @@ os/build.sh --app app/dist [--keys <dir>] [--release] [--broken]
 - Needs Docker. The builder image runs as your uid. A clean build takes 30-60 min; `os/dl` and
   `os/ccache` make rebuilds much faster.
 - `--keys <dir>` holds `key.pem` and `cert.pem` (RAUC signing). Without it a throwaway key and
-  self-signed cert are created in `os/keys/dev` (git-ignored). Never commit keys.
+  self-signed cert are created in `os/keys/dev` (git-ignored). Never commit keys. The image keyring is
+  that cert (+ `board/rauc/release-cert.pem` if present). `--release` needs `--keys` or `RAUC_KEY`/`RAUC_CERT`
+  and trusts only that cert. `scripts/gen-key.sh <dir> <cn>` makes a RSA 4096 key and cert (100 years).
 - `--broken` makes `pi-matrix.service` run `/bin/false`, to test the A/B rollback.
 - `PIM_MAKE_TARGETS="linux-configure"` builds only some Buildroot targets.
 - App changes are picked up on every run (the `pi-matrix` package is cleaned first).
@@ -28,7 +30,7 @@ the app on `debian:bookworm` instead (change the base in `app/Dockerfile`).
 ## Outputs (`os/output/images/`)
 
 - `pi-matrix-rpi4-<version>.img.xz`: the card image (`<version>` is `git describe --tags --always --dirty`).
-- `.raucb` update bundle: not produced yet (stubbed in `board/post-image.sh`).
+- `pi-matrix-rpi4.raucb`: signed verity update bundle (contains `rootfs.erofs`; the kernel lives in the rootfs slot).
 
 ## Flash
 
@@ -45,6 +47,19 @@ Pi firmware -> `u-boot.bin` -> `boot.scr` (`board/uboot/boot.ush`): reads `BOOT_
 `BOOT_A_LEFT`, `BOOT_B_LEFT` from the `bootstate` partition, decrements the tries of the first slot
 with tries left, loads `/boot/Image` from that slot's EROFS, and boots it with `root=PARTUUID=...`.
 If no slot loads, both tries reset to 3 and the board resets.
+
+## Updates (RAUC)
+
+`board/rauc/system.conf` (slots `rootfs-a`/`rootfs-b`, U-Boot bootloader, verity bundles only). The
+bootloader state is the `bootstate` partition, read by `fw_printenv`/`fw_setenv` through
+`/etc/fw_env.config` (CRC32 + data, 0x4000 bytes, same blob as U-Boot's `env import/export -c`).
+
+- `pi-matrix-update [url]` streams a bundle (default: latest GitHub release `pi-matrix-rpi4.raucb`)
+  into the inactive slot and reboots.
+- `rauc-post-install` writes `/var/lib/pi-matrix-os/update-pending` (the new slot's name).
+- `rauc-mark-good.service` runs `mark-good` after boot: app and fan services active and `/api/v1/health`
+  OK within 300 s; the first boot of a new slot also needs an uplink. Pass: `rauc status mark-good`.
+  Fail on that first boot: `mark-bad` and reboot into the old slot (U-Boot tries also run out after 3 boots).
 
 ## Tests
 

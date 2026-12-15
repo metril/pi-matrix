@@ -17,5 +17,12 @@ genimage --rootpath "$work/root" --tmppath "$work/gen" \
 
 xz -T0 -f -c "$images/pi-matrix-rpi4.img" >"$images/pi-matrix-rpi4-$PIM_VERSION.img.xz"
 
-# RAUC bundle: filled in by the signing task. Not an error until then.
-echo "post-image: RAUC bundle step not implemented yet, skipping"
+# RAUC bundle: verity format, signed, then checked against the image keyring.
+: "${RAUC_KEY:?RAUC_KEY not set}" "${RAUC_CERT:?RAUC_CERT not set}" "${RAUC_KEYRING:?RAUC_KEYRING not set}"
+mkdir "$work/bundle"
+cp "$images/rootfs.erofs" "$work/bundle/rootfs.erofs"
+sed "s/@VERSION@/$PIM_VERSION/" "$here/rauc/manifest.raucm.in" >"$work/bundle/manifest.raucm"
+rm -f "$images/pi-matrix-rpi4.raucb"
+rauc bundle --cert "$RAUC_CERT" --key "$RAUC_KEY" "$work/bundle" "$images/pi-matrix-rpi4.raucb"
+rauc info --keyring "$RAUC_KEYRING" "$images/pi-matrix-rpi4.raucb" >/dev/null
+echo "post-image: wrote $images/pi-matrix-rpi4.raucb"
