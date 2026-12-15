@@ -238,6 +238,8 @@ async fn unconfirmed_slot_refuses_install() {
         .await
         .unwrap();
     assert_eq!(r.status(), 409);
+    let body: Value = r.json().await.unwrap();
+    assert_eq!(body["error"], "previous update not yet confirmed");
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(installs(&s), 0);
 }

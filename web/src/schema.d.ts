@@ -2565,7 +2565,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Already installing or nothing newer */
+            /** @description Already installing, previous update not yet confirmed, or nothing newer */
             409: {
                 headers: {
                     [name: string]: unknown;

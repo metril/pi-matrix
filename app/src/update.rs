@@ -43,6 +43,7 @@ pub struct UpdateStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateError {
     Busy,
+    Unconfirmed,
     Unsupported,
     NothingNewer,
 }
@@ -301,7 +302,10 @@ impl UpdaterHandle {
             return Err(UpdateError::Unsupported);
         }
         // The other slot is the only known-good fallback until this one is confirmed.
-        if i.pending.exists() || i.installing.swap(true, SeqCst) {
+        if i.pending.exists() {
+            return Err(UpdateError::Unconfirmed);
+        }
+        if i.installing.swap(true, SeqCst) {
             return Err(UpdateError::Busy);
         }
         let fresh = lock(&i.book)
