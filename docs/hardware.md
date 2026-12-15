@@ -1,0 +1,56 @@
+# Hardware contract
+
+What the software assumes about the hardware. The wiring, the pinout, the electrical checks and the printed case are owned by the hub75 case project; see that project's wiring page for the diagram and build steps. This page only lists what the code relies on.
+
+Hardware: Raspberry Pi 4, RGB Matrix Adapter V3.8 (HUB75), two 64x64 HUB75 panels, a TXS0108E level shifter module, a WS2812B FCOB strip and two 40 mm 5 V 4-pin PWM fans.
+
+## Pins
+
+| GPIO | Header pin | Adapter hole | Function | Direction | Level / notes |
+|---|---|---|---|---|---|
+| (HUB75 set) | n/a | adapter HUB75 | Panels, mapping `regular` | out | 3.3 V, direct to the panels, no shifter |
+| 18 | 12 | (HUB75) | Panel OE | out | Owned by the matrix library |
+| 21 | 40 | P29 | Strip data | out | 3.3 V, shifted to 5 V; not GPIO 18 |
+| 12 | 32 | P26 | Fan 1 PWM | out | 25 kHz, shifted to 5 V; UART5 TX |
+| 16 | 36 | P27 | Fan 1 tach | in | Open-collector, 2 pulses/rev, through the shifter |
+| 0 | 27 | SDA0 | Fan 2 PWM | out | 25 kHz, shifted to 5 V; UART2 TX |
+| 20 | 38 | P28 | Fan 2 tach | in | Open-collector, 2 pulses/rev, through the shifter |
+| 26 | 37 | P25 | Shifter OE | out | Must be driven high early in boot |
+| 1, 13 | 28, 33 | none | Claimed by UART2 / UART5 | n/a | Leave unconnected |
+| 3V3 | 1 | 3V3 | Shifter VCCA | power | 3.3 V only |
+| GND | 39 | GND | Common ground | power | |
+
+## Requirements
+
+- Shifter OE (GPIO 26) must be driven high early in boot. A 10 k resistor to GND holds it low until then, so the strip and the fan signals are dead until it is high.
+- The fan PWM lines must sit high (100 %) whenever nothing drives them, so the fans run at full speed during boot or after a software failure.
+- GPIO 1 and 13 stay unconnected.
+- Fan PWM is a 25 kHz 5 V signal through the shifter. The tach is open-collector, 2 pulses per revolution, also through the shifter.
+- The matrix library owns the Pi's PWM hardware, so fan PWM is made by UART bytes (250000 baud, one byte = one 25 kHz period, duty in 10 % steps; idle line = high = full speed).
+
+## Fan UARTs
+
+| Fan | UART | Address | TX | Also claims |
+|---|---|---|---|---|
+| 1 | uart5 | fe201a00 | GPIO 12 | GPIO 13 |
+| 2 | uart2 | fe201400 | GPIO 0 | GPIO 1 |
+
+## Panels
+
+Flags: gpio mapping `regular`, rows 64, cols 64, chain 2, slowdown 4, brightness cap 50 (percent).
+
+## Strip
+
+46 WS2812B FCOB LEDs (287.5 mm, 23 segments), colour order GRB, data on GPIO 21, DMA channel 10.
+
+## Power limits
+
+- The 5 V supply is 8 A or more, plugged into HAT J1 (rated 8 A).
+- Each VH-4 lead is rated 4 A: lead A feeds panel 1 and both fans, lead B feeds panel 2, the strip and the shifter.
+- Hence the panel brightness cap of about 50 %.
+
+## Safety
+
+- Never take power from the Pi 5 V pin. Only the 3.3 V wire to the shifter's VCCA comes from the Pi.
+- Never power the Pi from USB-C while J1 is live.
+- Power off before changing any wiring.
