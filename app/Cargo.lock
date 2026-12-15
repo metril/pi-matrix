@@ -116,6 +116,7 @@ name = "pi-matrix"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
