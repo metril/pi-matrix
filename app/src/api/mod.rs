@@ -1,20 +1,29 @@
 //! HTTP API under `/api/v1`: routes, auth, pairing, events and the OpenAPI document.
 
 mod auth;
+mod backup;
 mod events;
+mod library;
+mod media;
+mod notify;
+mod preview;
 mod routes;
 mod setup;
+mod web;
 
 pub use setup::SetupWatcher;
 
+use crate::library::LibError;
+use crate::media::MediaError;
 use crate::models::FieldError;
 use crate::settings::SettingsError;
 use crate::state::AppState;
 use crate::system::{OsPaths, SystemOps};
+use axum::extract::DefaultBodyLimit;
 use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{middleware, Json, Router};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -41,6 +50,8 @@ pub(crate) struct Ctx {
     pub setup: setup::Setup,
     /// Held while a setup request is applied.
     pub apply: std::sync::Mutex<()>,
+    /// Held by a running backup export or restore (one at a time).
+    pub backup: std::sync::Mutex<()>,
     pub ws_open: std::sync::atomic::AtomicUsize,
 }
 
@@ -51,11 +62,44 @@ pub struct ErrorBody {
     pub error: String,
 }
 
+/// 409 body: ids of what still uses the thing being deleted (`panel` when the panel shows it).
+#[derive(Serialize, ToSchema)]
+pub struct InUse {
+    pub referrers: Vec<String>,
+}
+
 /// Error mapped to a status and JSON body.
 pub(crate) enum ApiError {
     Field(FieldError),
     Server(String),
     Status(StatusCode),
+    InUse(Vec<String>),
+    Full,
+    TooLarge,
+}
+
+impl From<LibError> for ApiError {
+    fn from(e: LibError) -> Self {
+        match e {
+            LibError::Invalid(f) => ApiError::Field(f),
+            LibError::NotFound => ApiError::Status(StatusCode::NOT_FOUND),
+            LibError::InUse(r) => ApiError::InUse(r),
+            LibError::Full => ApiError::Full,
+            LibError::Io(m) => ApiError::Server(m),
+        }
+    }
+}
+
+impl From<MediaError> for ApiError {
+    fn from(e: MediaError) -> Self {
+        match e {
+            MediaError::Invalid(f) => ApiError::Field(f),
+            MediaError::TooLarge => ApiError::TooLarge,
+            MediaError::Full => ApiError::Full,
+            MediaError::NotFound => ApiError::Status(StatusCode::NOT_FOUND),
+            MediaError::Io(m) => ApiError::Server(m),
+        }
+    }
 }
 
 impl From<SettingsError> for ApiError {
@@ -74,6 +118,23 @@ impl IntoResponse for ApiError {
             ApiError::Server(error) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, Json(ErrorBody { error })).into_response()
             }
+            ApiError::InUse(referrers) => {
+                (StatusCode::CONFLICT, Json(InUse { referrers })).into_response()
+            }
+            ApiError::Full => (
+                StatusCode::INSUFFICIENT_STORAGE,
+                Json(ErrorBody {
+                    error: "storage full".into(),
+                }),
+            )
+                .into_response(),
+            ApiError::TooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(ErrorBody {
+                    error: "body too large".into(),
+                }),
+            )
+                .into_response(),
             ApiError::Status(s) => (
                 s,
                 Json(ErrorBody {
@@ -93,6 +154,7 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Body<T> {
     async fn from_request(req: Request, state: &S) -> Result<Self, ApiError> {
         match Json::<T>::from_request(req, state).await {
             Ok(Json(v)) => Ok(Body(v)),
+            Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(ApiError::TooLarge),
             Err(e) => Err(ApiError::Field(FieldError::new("body", &e.body_text()))),
         }
     }
@@ -115,14 +177,25 @@ impl Modify for Security {
     info(title = "pi-matrix", description = "Control API for the pi-matrix LED case. Malformed or invalid request bodies are answered with 422 and a FieldError."),
     paths(
         routes::health, auth::pair_start, auth::pair, routes::state, routes::capabilities,
-        routes::put_panel, routes::put_strip, routes::put_fan, routes::put_power,
+        routes::put_panel, routes::put_strip, routes::get_fan, routes::put_fan, routes::put_power,
         events::events, routes::reboot,
-        setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key
+        setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key,
+        library::list_pages, library::put_page, library::patch_page_data, library::delete_page,
+        library::list_playlists, library::put_playlist, library::delete_playlist,
+        media::list_media, media::upload_media, media::get_media, media::delete_media,
+        notify::list, notify::post, notify::dismiss, notify::clear,
+        preview::get_preview, preview::post_preview,
+        backup::get_backup, backup::restore
     ),
     components(schemas(
         crate::state::Event, crate::state::FullState, FieldError, ErrorBody,
         routes::Health, routes::Capabilities, routes::PanelSize,
         auth::PairRequest, auth::PairResponse,
+        InUse, routes::Limits, routes::MediaUsage,
+        crate::library::Page, crate::library::PageKind, crate::library::PageData,
+        crate::library::Playlist, crate::library::PlaylistItem, crate::media::MediaInfo,
+        crate::display::Notification, crate::display::NotificationInfo, notify::Queued,
+        crate::backup::Backup, crate::backup::BackupMedia, crate::models::Settings,
         crate::system::SetupRequest, crate::system::WifiCreds, setup::SshKeys
     )),
     modifiers(&Security),
@@ -153,6 +226,7 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         pairing: auth::Pairing::default(),
         setup: Default::default(),
         apply: Default::default(),
+        backup: Default::default(),
         ws_open: Default::default(),
     });
     let protected = Router::new()
@@ -160,9 +234,43 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         .route("/capabilities", get(routes::capabilities))
         .route("/panel", put(routes::put_panel))
         .route("/strip", put(routes::put_strip))
-        .route("/fans/{n}", put(routes::put_fan))
+        .route("/fans/{n}", get(routes::get_fan).put(routes::put_fan))
         .route("/power", put(routes::put_power))
         .route("/events", get(events::events))
+        .route("/pages", get(library::list_pages))
+        .route(
+            "/pages/{id}",
+            put(library::put_page).delete(library::delete_page),
+        )
+        .route("/pages/{id}/data", patch(library::patch_page_data))
+        .route("/playlists", get(library::list_playlists))
+        .route(
+            "/playlists/{id}",
+            put(library::put_playlist).delete(library::delete_playlist),
+        )
+        .route("/media", get(media::list_media))
+        .route(
+            "/media",
+            post(media::upload_media).layer(DefaultBodyLimit::max(crate::media::MAX_UPLOAD)),
+        )
+        .route(
+            "/media/{id}",
+            get(media::get_media).delete(media::delete_media),
+        )
+        .route(
+            "/notifications",
+            get(notify::list).post(notify::post).delete(notify::clear),
+        )
+        .route("/notifications/{id}", delete(notify::dismiss))
+        .route(
+            "/preview",
+            get(preview::get_preview).post(preview::post_preview),
+        )
+        .route("/system/backup", get(backup::get_backup))
+        .route(
+            "/system/restore",
+            post(backup::restore).layer(DefaultBodyLimit::max(backup::MAX_RESTORE)),
+        )
         .route("/system/reboot", post(routes::reboot))
         .route(
             "/system/ssh-key",
@@ -176,7 +284,9 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         .route("/setup", post(setup::post_setup));
     let app = Router::new()
         .nest("/api/v1", open.merge(protected))
-        .route("/setup", get(setup::page))
+        .route("/", get(web::index))
+        .route("/setup", get(web::index))
+        .route("/assets/{name}", get(web::asset))
         .fallback(setup::fallback)
         .with_state(ctx.clone());
     (app, SetupWatcher(ctx))

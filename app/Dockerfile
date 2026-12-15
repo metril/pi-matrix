@@ -27,6 +27,7 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY .cargo .cargo
 COPY src src
+COPY assets assets
 COPY install.sh ./
 COPY systemd systemd
 ENV PIM_LIB_DIR=/libs

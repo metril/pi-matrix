@@ -1,0 +1,861 @@
+use futures_util::StreamExt;
+mod common;
+use common::{start, Srv};
+use reqwest::StatusCode;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+fn page(id: &str) -> Value {
+    json!({"id": id, "name": "P", "duration_s": 5, "type": "text",
+        "text": "hi", "color": {"r": 255, "g": 255, "b": 255}, "icon": null})
+}
+
+fn playlist(id: &str, pages: &[&str]) -> Value {
+    json!({"id": id, "name": "L",
+        "items": pages.iter().map(|p| json!({"page": p, "duration_s": null})).collect::<Vec<_>>()})
+}
+
+fn png() -> Vec<u8> {
+    let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+async fn put(s: &Srv, t: &str, path: &str, body: &Value) -> reqwest::Response {
+    s.http
+        .put(s.url(path))
+        .bearer_auth(t)
+        .json(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn delete(s: &Srv, t: &str, path: &str) -> reqwest::Response {
+    s.http
+        .delete(s.url(path))
+        .bearer_auth(t)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn upload(s: &Srv, t: &str, bytes: Vec<u8>) -> reqwest::Response {
+    s.http
+        .post(s.url("/media?name=pic"))
+        .bearer_auth(t)
+        .body(bytes)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn get_json(s: &Srv, t: &str, path: &str) -> Value {
+    s.http
+        .get(s.url(path))
+        .bearer_auth(t)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn page_crud_and_event() {
+    let s = start().await;
+    let t = s.token().await;
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("ws://{}/api/v1/events?token={t}", s.addr))
+            .await
+            .unwrap();
+    ws.next().await.unwrap().unwrap(); // full state
+    let r = put(&s, &t, "/pages/a", &page("a")).await;
+    assert_eq!(r.status(), 201);
+    assert_eq!(r.json::<Value>().await.unwrap(), page("a"));
+    let seen = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let m = ws.next().await.unwrap().unwrap();
+            if m.to_string().contains("\"library\"") {
+                return m.to_string();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(seen.contains("revision"));
+    assert_eq!(put(&s, &t, "/pages/a", &page("a")).await.status(), 200);
+    assert_eq!(get_json(&s, &t, "/pages").await, json!([page("a")]));
+    assert_eq!(delete(&s, &t, "/pages/a").await.status(), 204);
+    assert_eq!(delete(&s, &t, "/pages/a").await.status(), 404);
+    assert_eq!(get_json(&s, &t, "/pages").await, json!([]));
+}
+
+#[tokio::test]
+async fn path_body_id_mismatch_422() {
+    let s = start().await;
+    let t = s.token().await;
+    let r = put(&s, &t, "/pages/b", &page("a")).await;
+    assert_eq!(r.status(), 422);
+    assert_eq!(r.json::<Value>().await.unwrap()["field"], "id");
+    let r = put(&s, &t, "/playlists/b", &playlist("a", &[])).await;
+    assert_eq!(r.status(), 422);
+    assert_eq!(get_json(&s, &t, "/pages").await, json!([]));
+}
+
+#[tokio::test]
+async fn patch_value_shows_in_get() {
+    let s = start().await;
+    let t = s.token().await;
+    let v = json!({"id": "v", "name": "V", "duration_s": 5, "type": "value", "label": "T",
+        "value": "1", "unit": "C", "color": {"r": 1, "g": 2, "b": 3}, "icon": null});
+    assert_eq!(put(&s, &t, "/pages/v", &v).await.status(), 201);
+    let r = s
+        .http
+        .patch(s.url("/pages/v/data"))
+        .bearer_auth(&t)
+        .json(&json!({"value": "42"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.json::<Value>().await.unwrap()["value"], "42");
+    assert_eq!(get_json(&s, &t, "/pages").await[0]["value"], "42");
+    let r = s
+        .http
+        .patch(s.url("/pages/v/data"))
+        .bearer_auth(&t)
+        .json(&json!({"percent": 5}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 422);
+    let r = s
+        .http
+        .patch(s.url("/pages/zz/data"))
+        .bearer_auth(&t)
+        .json(&json!({"value": "1"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+}
+
+#[tokio::test]
+async fn upload_png_then_fetch_bytes() {
+    let s = start().await;
+    let t = s.token().await;
+    let bytes = png();
+    let r = upload(&s, &t, bytes.clone()).await;
+    assert_eq!(r.status(), 201);
+    let info: Value = r.json().await.unwrap();
+    assert_eq!(info["name"], "pic");
+    assert_eq!(info["width"], 4);
+    let id = info["id"].as_str().unwrap();
+    let r = s
+        .http
+        .get(s.url(&format!("/media/{id}")))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["content-type"], "image/png");
+    assert_eq!(r.headers()["cache-control"], "max-age=31536000, immutable");
+    assert_eq!(r.bytes().await.unwrap().to_vec(), bytes);
+    assert_eq!(
+        get_json(&s, &t, "/media").await.as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(delete(&s, &t, &format!("/media/{id}")).await.status(), 204);
+    assert_eq!(delete(&s, &t, &format!("/media/{id}")).await.status(), 404);
+}
+
+#[tokio::test]
+async fn upload_5mb_413() {
+    let s = start().await;
+    let t = s.token().await;
+    let r = upload(&s, &t, vec![0u8; 5 << 20]).await;
+    assert_eq!(r.status(), 413);
+    assert_eq!(get_json(&s, &t, "/media").await, json!([]));
+}
+
+#[tokio::test]
+async fn upload_garbage_422() {
+    let s = start().await;
+    let t = s.token().await;
+    let r = upload(&s, &t, b"not an image".to_vec()).await;
+    assert_eq!(r.status(), 422);
+    assert_eq!(r.json::<Value>().await.unwrap()["field"], "body");
+}
+
+#[tokio::test]
+async fn delete_media_used_by_page_409() {
+    let s = start().await;
+    let t = s.token().await;
+    let id = upload(&s, &t, png()).await.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let img = json!({"id": "pic", "name": "I", "duration_s": 5, "type": "image", "media": id});
+    assert_eq!(put(&s, &t, "/pages/pic", &img).await.status(), 201);
+    let r = delete(&s, &t, &format!("/media/{id}")).await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(
+        r.json::<Value>().await.unwrap(),
+        json!({"referrers": ["pic"]})
+    );
+    assert_eq!(
+        get_json(&s, &t, "/media").await.as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(delete(&s, &t, "/pages/pic").await.status(), 204);
+    assert_eq!(delete(&s, &t, &format!("/media/{id}")).await.status(), 204);
+}
+
+#[tokio::test]
+async fn delete_page_in_playlist_409() {
+    let s = start().await;
+    let t = s.token().await;
+    put(&s, &t, "/pages/a", &page("a")).await;
+    let r = put(&s, &t, "/playlists/l", &playlist("l", &["a"])).await;
+    assert_eq!(r.status(), 201);
+    let r = delete(&s, &t, "/pages/a").await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(
+        r.json::<Value>().await.unwrap(),
+        json!({"referrers": ["l"]})
+    );
+    assert_eq!(delete(&s, &t, "/playlists/l").await.status(), 204);
+    assert_eq!(delete(&s, &t, "/pages/a").await.status(), 204);
+}
+
+#[tokio::test]
+async fn delete_page_on_panel_409() {
+    let s = start().await;
+    let t = s.token().await;
+    put(&s, &t, "/pages/a", &page("a")).await;
+    let r = put(
+        &s,
+        &t,
+        "/panel",
+        &json!({"on": true, "brightness": 100,
+        "content": {"type": "page", "id": "a"}}),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let r = delete(&s, &t, "/pages/a").await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(
+        r.json::<Value>().await.unwrap(),
+        json!({"referrers": ["panel"]})
+    );
+}
+
+#[tokio::test]
+async fn delete_active_playlist_409() {
+    let s = start().await;
+    let t = s.token().await;
+    put(&s, &t, "/pages/a", &page("a")).await;
+    put(&s, &t, "/playlists/l", &playlist("l", &["a"])).await;
+    let r = put(
+        &s,
+        &t,
+        "/panel",
+        &json!({"on": true, "brightness": 100,
+        "content": {"type": "playlist", "id": "l"}}),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let r = delete(&s, &t, "/playlists/l").await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(
+        r.json::<Value>().await.unwrap(),
+        json!({"referrers": ["panel"]})
+    );
+    // switch away, then it can go
+    put(
+        &s,
+        &t,
+        "/panel",
+        &json!({"on": true, "brightness": 100,
+        "content": {"type": "blank"}}),
+    )
+    .await;
+    assert_eq!(delete(&s, &t, "/playlists/l").await.status(), 204);
+}
+
+#[tokio::test]
+async fn playlist_on_panel_via_put_panel() {
+    let s = start().await;
+    let t = s.token().await;
+    let body = json!({"on": true, "brightness": 100, "content": {"type": "playlist", "id": "l"}});
+    assert_eq!(put(&s, &t, "/panel", &body).await.status(), 422);
+    put(&s, &t, "/pages/a", &page("a")).await;
+    put(&s, &t, "/playlists/l", &playlist("l", &["a"])).await;
+    assert_eq!(put(&s, &t, "/panel", &body).await.status(), 200);
+    assert_eq!(
+        get_json(&s, &t, "/state").await["panel"]["content"]["id"],
+        "l"
+    );
+}
+
+#[tokio::test]
+async fn capabilities_lists_page_types_and_limits() {
+    let s = start().await;
+    let t = s.token().await;
+    let c = get_json(&s, &t, "/capabilities").await;
+    assert_eq!(c["page_types"].as_array().unwrap().len(), 7);
+    assert_eq!(c["page_types"][0], "text");
+    assert_eq!(
+        c["limits"],
+        json!({"upload_bytes": 4194304, "media_items": 200, "media_bytes": 67108864,
+            "pages": 100, "playlists": 32, "playlist_items": 64, "notifications": 16})
+    );
+    assert_eq!(c["media_used"], json!({"items": 0, "bytes": 0}));
+    upload(&s, &t, png()).await;
+    let c = get_json(&s, &t, "/capabilities").await;
+    assert_eq!(c["media_used"]["items"], 1);
+}
+
+#[tokio::test]
+async fn library_routes_need_token() {
+    let s = start().await;
+    for (m, p) in [
+        ("GET", "/pages"),
+        ("PUT", "/pages/a"),
+        ("PATCH", "/pages/a/data"),
+        ("DELETE", "/pages/a"),
+        ("GET", "/playlists"),
+        ("PUT", "/playlists/a"),
+        ("DELETE", "/playlists/a"),
+        ("GET", "/media"),
+        ("POST", "/media"),
+        ("GET", "/media/a"),
+        ("DELETE", "/media/a"),
+        ("GET", "/notifications"),
+        ("POST", "/notifications"),
+        ("DELETE", "/notifications"),
+        ("DELETE", "/notifications/1"),
+        ("GET", "/preview"),
+        ("POST", "/preview"),
+        ("GET", "/system/backup"),
+        ("POST", "/system/restore"),
+    ] {
+        let r = s
+            .http
+            .request(m.parse().unwrap(), s.url(p))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 401, "{m} {p}");
+    }
+}
+
+/// The schema for `Page` must describe the real JSON: flattened kind with a `type` tag.
+#[test]
+fn page_schema_matches_json() {
+    let doc: Value = serde_json::from_str(&pi_matrix::api::openapi_json()).unwrap();
+    let page = &doc["components"]["schemas"]["Page"];
+    let text = page.to_string();
+    assert!(
+        text.contains("PageKind") && text.contains("allOf"),
+        "{text}"
+    );
+    let kind = doc["components"]["schemas"]["PageKind"].to_string();
+    assert!(
+        kind.contains("\"type\"") && kind.contains("progress"),
+        "{kind}"
+    );
+}
+
+/// The panel never keeps pointing at a deleted playlist, whatever the interleaving.
+#[tokio::test]
+async fn panel_vs_delete_race_is_atomic() {
+    use pi_matrix::library::{Playlist, PlaylistItem};
+    use pi_matrix::models::Content;
+    for _ in 0..20 {
+        let s = start().await;
+        let p: pi_matrix::library::Page = serde_json::from_value(page("a")).unwrap();
+        s.state.put_page(p).unwrap();
+        let pl = Playlist {
+            id: "l".into(),
+            name: "L".into(),
+            items: vec![PlaylistItem {
+                page: "a".into(),
+                duration_s: None,
+            }],
+        };
+        s.state.put_playlist(pl).unwrap();
+        let (a, b) = (s.state.clone(), s.state.clone());
+        let set = std::thread::spawn(move || {
+            let mut p = a.settings.get().panel;
+            p.content = Content::Playlist { id: "l".into() };
+            let _ = a.set_panel(p);
+        });
+        let del = std::thread::spawn(move || {
+            let _ = b.delete_playlist("l");
+        });
+        set.join().unwrap();
+        del.join().unwrap();
+        let on = matches!(
+            s.state.settings.get().panel.content,
+            Content::Playlist { .. }
+        );
+        let exists = !s.state.library.get().playlists.is_empty();
+        assert!(!on || exists);
+    }
+}
+
+async fn post_json(s: &Srv, t: &str, path: &str, body: &Value) -> reqwest::Response {
+    s.http
+        .post(s.url(path))
+        .bearer_auth(t)
+        .json(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn source(s: &Srv, t: &str) -> String {
+    pi_matrix::engine::EngineInputs::frame_inputs(&*s.state);
+    get_json(s, t, "/state").await["display"]["source"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn notify_shows_then_expires() {
+    let s = start().await;
+    let t = s.token().await;
+    let r = post_json(
+        &s,
+        &t,
+        "/notifications",
+        &json!({"text": "hi", "duration_s": 1}),
+    )
+    .await;
+    assert_eq!(r.status(), 202);
+    let id = r.json::<Value>().await.unwrap()["id"].as_u64().unwrap();
+    assert_eq!(source(&s, &t).await, "notification");
+    let list = get_json(&s, &t, "/notifications").await;
+    assert_eq!(list[0]["id"], id);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(source(&s, &t).await, "content");
+    assert_eq!(get_json(&s, &t, "/notifications").await, json!([]));
+}
+
+#[tokio::test]
+async fn notify_17th_429() {
+    let s = start().await;
+    let t = s.token().await;
+    for i in 0..16 {
+        let r = post_json(&s, &t, "/notifications", &json!({"text": format!("n{i}")})).await;
+        assert_eq!(r.status(), 202, "{i}");
+    }
+    let r = post_json(&s, &t, "/notifications", &json!({"text": "x"})).await;
+    assert_eq!(r.status(), 429);
+    assert!(r.json::<Value>().await.unwrap()["error"].is_string());
+    assert_eq!(
+        get_json(&s, &t, "/notifications")
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        16
+    );
+    let r = delete(&s, &t, "/notifications").await;
+    assert_eq!(r.status(), 204);
+    assert_eq!(get_json(&s, &t, "/notifications").await, json!([]));
+}
+
+#[tokio::test]
+async fn notify_unknown_icon_422() {
+    let s = start().await;
+    let t = s.token().await;
+    for (k, f) in [("icon", "icon"), ("image", "image")] {
+        let r = post_json(
+            &s,
+            &t,
+            "/notifications",
+            &json!({"text": "a", k: "0".repeat(32)}),
+        )
+        .await;
+        assert_eq!(r.status(), 422);
+        assert_eq!(r.json::<Value>().await.unwrap()["field"], f);
+    }
+    let r = post_json(&s, &t, "/notifications", &json!({"duration_s": 0})).await;
+    assert_eq!(r.status(), 422);
+    assert_eq!(get_json(&s, &t, "/notifications").await, json!([]));
+    let m = upload(&s, &t, png()).await.json::<Value>().await.unwrap();
+    let r = post_json(&s, &t, "/notifications", &json!({"image": m["id"]})).await;
+    assert_eq!(r.status(), 202);
+}
+
+#[tokio::test]
+async fn dismiss_unknown_404() {
+    let s = start().await;
+    let t = s.token().await;
+    assert_eq!(delete(&s, &t, "/notifications/99").await.status(), 404);
+    assert_eq!(delete(&s, &t, "/notifications/abc").await.status(), 404);
+    let id = post_json(&s, &t, "/notifications", &json!({"text": "a"}))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        delete(&s, &t, &format!("/notifications/{id}"))
+            .await
+            .status(),
+        204
+    );
+}
+
+fn decode_png(b: &[u8]) -> image::RgbImage {
+    image::load_from_memory_with_format(b, image::ImageFormat::Png)
+        .unwrap()
+        .to_rgb8()
+}
+
+async fn get_png(s: &Srv, t: &str, q: &str) -> reqwest::Response {
+    s.http
+        .get(s.url(&format!("/preview{q}")))
+        .bearer_auth(t)
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn preview_png_is_128x64_times_scale() {
+    let s = start().await;
+    let t = s.token().await;
+    let r = get_png(&s, &t, "").await;
+    assert_eq!(r.headers()["content-type"], "image/png");
+    assert_eq!(
+        decode_png(&r.bytes().await.unwrap()).dimensions(),
+        (512, 256)
+    );
+    let r = get_png(&s, &t, "?scale=1").await;
+    assert_eq!(
+        decode_png(&r.bytes().await.unwrap()).dimensions(),
+        (128, 64)
+    );
+    let r = get_png(&s, &t, "?scale=8").await;
+    assert_eq!(
+        decode_png(&r.bytes().await.unwrap()).dimensions(),
+        (1024, 512)
+    );
+}
+
+#[tokio::test]
+async fn preview_scale_9_422() {
+    let s = start().await;
+    let t = s.token().await;
+    for q in ["?scale=9", "?scale=0", "?scale=x"] {
+        let r = get_png(&s, &t, q).await;
+        assert_eq!(r.status(), 422, "{q}");
+        assert_eq!(r.json::<Value>().await.unwrap()["field"], "scale");
+    }
+    let r = s
+        .http
+        .post(s.url("/preview?scale=9"))
+        .bearer_auth(&t)
+        .json(&page("a"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 422);
+}
+
+#[tokio::test]
+async fn post_preview_renders_page() {
+    let s = start().await;
+    let t = s.token().await;
+    let clock = json!({"id": "c", "name": "C", "duration_s": 5, "type": "clock",
+        "h24": true, "seconds": true, "date": true, "color": {"r": 255, "g": 255, "b": 255}});
+    let r = post_json(&s, &t, "/preview?scale=1", &clock).await;
+    let st = r.status();
+    let b = r.bytes().await.unwrap();
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    let img = decode_png(&b);
+    assert_eq!(img.dimensions(), (128, 64));
+    assert!(img.pixels().any(|p| p.0 != [0, 0, 0]));
+    // Not shown and not stored.
+    assert_eq!(get_json(&s, &t, "/pages").await, json!([]));
+    // Invalid page and unknown media/icon.
+    let r = post_json(
+        &s,
+        &t,
+        "/preview",
+        &json!({"id": "i", "name": "I", "duration_s": 5,
+        "type": "image", "media": "0".repeat(32)}),
+    )
+    .await;
+    assert_eq!(
+        (
+            r.status(),
+            r.json::<Value>().await.unwrap()["field"].clone()
+        ),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!("media"))
+    );
+    let r = post_json(
+        &s,
+        &t,
+        "/preview",
+        &json!({"id": "i", "name": "I", "duration_s": 5,
+        "type": "text", "text": "x", "color": {"r": 1, "g": 1, "b": 1}, "icon": "0".repeat(32)}),
+    )
+    .await;
+    assert_eq!(
+        (
+            r.status(),
+            r.json::<Value>().await.unwrap()["field"].clone()
+        ),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!("icon"))
+    );
+    let r = post_json(&s, &t, "/preview", &json!({"nope": 1})).await;
+    assert_eq!(r.status(), 422);
+}
+
+#[tokio::test]
+async fn preview_image_page_draws_media() {
+    let s = start().await;
+    let t = s.token().await;
+    let m = upload(&s, &t, png()).await.json::<Value>().await.unwrap();
+    let r = post_json(
+        &s,
+        &t,
+        "/preview?scale=1",
+        &json!({"id": "i", "name": "I", "duration_s": 5,
+        "type": "image", "media": m["id"]}),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let img = decode_png(&r.bytes().await.unwrap());
+    assert!(img.pixels().any(|p| p.0[0] > 200));
+}
+
+#[tokio::test]
+async fn too_large_bodies_are_json_413() {
+    let s = start().await;
+    let t = s.token().await;
+    let r = s
+        .http
+        .post(s.url("/media"))
+        .bearer_auth(&t)
+        .body(vec![0u8; 5 << 20])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 413);
+    assert!(r.json::<Value>().await.unwrap()["error"].is_string());
+    // The default 2 MiB limit applies to other JSON routes.
+    let big = json!({"id": "a", "name": "x".repeat(3 << 20)});
+    let r = put(&s, &t, "/pages/a", &big).await;
+    assert_eq!(r.status(), 413);
+    assert!(r.json::<Value>().await.unwrap()["error"].is_string());
+}
+
+async fn backup_of(s: &Srv, t: &str) -> reqwest::Response {
+    s.http
+        .get(s.url("/system/backup"))
+        .bearer_auth(t)
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn backup_restore_roundtrip() {
+    let a = start().await;
+    let ta = a.token().await;
+    let m = upload(&a, &ta, png()).await.json::<Value>().await.unwrap();
+    put(&a, &ta, "/pages/a", &page("a")).await;
+    let img = json!({"id": "pic", "name": "P", "duration_s": 5, "type": "image", "media": m["id"]});
+    assert_eq!(put(&a, &ta, "/pages/pic", &img).await.status(), 201);
+    put(&a, &ta, "/playlists/l", &playlist("l", &["a", "pic"])).await;
+    let mut fan = serde_json::to_value(a.state.settings.get().fans[0].clone()).unwrap();
+    fan["curve"][0]["percent"] = json!(55);
+    assert_eq!(put(&a, &ta, "/fans/1", &fan).await.status(), 200);
+    let panel = json!({"on": true, "brightness": 40, "white_balance": [1.0, 0.5, 0.5],
+        "content": {"type": "playlist", "id": "l"}});
+    assert_eq!(put(&a, &ta, "/panel", &panel).await.status(), 200);
+
+    let r = backup_of(&a, &ta).await;
+    assert_eq!(
+        r.headers()["content-disposition"],
+        "attachment; filename=\"pi-matrix-backup.json\""
+    );
+    let text = r.text().await.unwrap();
+    assert!(!text.contains("token") && !text.contains("wifi") && !text.contains("ssh"));
+    let backup: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(backup["format"], 1);
+
+    let b = start().await;
+    let tb = b.token().await;
+    put(&b, &tb, "/pages/old", &page("old")).await;
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("ws://{}/api/v1/events?token={tb}", b.addr))
+            .await
+            .unwrap();
+    ws.next().await.unwrap().unwrap();
+    let r = post_json(&b, &tb, "/system/restore", &backup).await;
+    assert_eq!(r.status(), 204);
+    for path in ["/pages", "/playlists"] {
+        assert_eq!(
+            get_json(&a, &ta, path).await,
+            get_json(&b, &tb, path).await,
+            "{path}"
+        );
+    }
+    let (sa, sb) = (
+        get_json(&a, &ta, "/state").await,
+        get_json(&b, &tb, "/state").await,
+    );
+    assert_eq!(sa["panel"], sb["panel"]);
+    assert_eq!(a.state.settings.get(), b.state.settings.get());
+    let ml = get_json(&b, &tb, "/media").await;
+    assert_eq!(ml, get_json(&a, &ta, "/media").await);
+    let fa = a
+        .http
+        .get(a.url(&format!("/media/{}", m["id"].as_str().unwrap())))
+        .bearer_auth(&ta)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let fb = b
+        .http
+        .get(b.url(&format!("/media/{}", m["id"].as_str().unwrap())))
+        .bearer_auth(&tb)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(fa, fb);
+    // The pairing token of B survived; a full state event was published.
+    let seen = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if ws
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .to_string()
+                .contains("\"full\"")
+            {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(seen.is_ok());
+}
+
+type Before = (Value, Value, pi_matrix::models::Settings);
+
+async fn check(b: &Srv, tb: &str, before: &Before, field: &str, bad: Value) {
+    let r = post_json(b, tb, "/system/restore", &bad).await;
+    assert_eq!(r.status(), 422, "{field}");
+    assert_eq!(r.json::<Value>().await.unwrap()["field"], field);
+    assert_eq!(get_json(b, tb, "/pages").await, before.0);
+    assert_eq!(get_json(b, tb, "/media").await, before.1);
+    assert_eq!(b.state.settings.get(), before.2);
+}
+
+#[tokio::test]
+async fn restore_invalid_changes_nothing() {
+    let a = start().await;
+    let ta = a.token().await;
+    put(&a, &ta, "/pages/a", &page("a")).await;
+    let mut backup: Value = backup_of(&a, &ta).await.json().await.unwrap();
+
+    let b = start().await;
+    let tb = b.token().await;
+    put(&b, &tb, "/pages/keep", &page("keep")).await;
+    let before = (
+        get_json(&b, &tb, "/pages").await,
+        get_json(&b, &tb, "/media").await,
+        b.state.settings.get(),
+    );
+    let mut v = backup.clone();
+    v["library"]["pages"][0]["duration_s"] = json!(0);
+    check(&b, &tb, &before, "library.duration_s", v).await;
+    let mut v = backup.clone();
+    v["format"] = json!(2);
+    check(&b, &tb, &before, "format", v).await;
+    let mut v = backup.clone();
+    v["settings"]["panel"]["brightness"] = json!(0);
+    check(&b, &tb, &before, "settings.panel.brightness", v).await;
+    let mut v = backup.clone();
+    v["media"] = json!([{"info": {"id": "0".repeat(32), "name": "x", "width": 1, "height": 1,
+        "frames": 1, "bytes": 1, "animated": false, "temporary": false}, "data_b64": "AAAA"}]);
+    check(&b, &tb, &before, "media.0", v).await;
+    backup["settings"]["panel"]["content"] = json!({"type": "page", "id": "gone"});
+    check(&b, &tb, &before, "settings.panel.content.id", backup).await;
+    // Image page whose media is missing from the backup.
+    let mut v: Value = backup_of(&a, &ta).await.json().await.unwrap();
+    v["library"]["pages"] = json!([{"id": "i", "name": "I", "duration_s": 5, "type": "image", "media": "0".repeat(32)}]);
+    check(&b, &tb, &before, "library.media", v).await;
+}
+
+#[tokio::test]
+async fn put_page_unknown_icon_422() {
+    let s = start().await;
+    let t = s.token().await;
+    let mut p = page("a");
+    p["icon"] = json!("0".repeat(32));
+    let r = put(&s, &t, "/pages/a", &p).await;
+    assert_eq!(r.status(), 422);
+    assert_eq!(r.json::<Value>().await.unwrap()["field"], "icon");
+    let m = upload(&s, &t, png()).await.json::<Value>().await.unwrap();
+    p["icon"] = m["id"].clone();
+    assert_eq!(put(&s, &t, "/pages/a", &p).await.status(), 201);
+}
+
+#[tokio::test]
+async fn delete_media_used_as_icon_409() {
+    let s = start().await;
+    let t = s.token().await;
+    let m = upload(&s, &t, png()).await.json::<Value>().await.unwrap();
+    let mut p = page("a");
+    p["icon"] = m["id"].clone();
+    assert_eq!(put(&s, &t, "/pages/a", &p).await.status(), 201);
+    let r = delete(&s, &t, &format!("/media/{}", m["id"].as_str().unwrap())).await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(r.json::<Value>().await.unwrap()["referrers"], json!(["a"]));
+}
+
+#[tokio::test]
+async fn put_page_temporary_media_422() {
+    let s = start().await;
+    let t = s.token().await;
+    let r = s
+        .http
+        .post(s.url("/media?temporary=true"))
+        .bearer_auth(&t)
+        .body(png())
+        .send()
+        .await
+        .unwrap();
+    let m = r.json::<Value>().await.unwrap();
+    let mut p = page("a");
+    p["icon"] = m["id"].clone();
+    let r = put(&s, &t, "/pages/a", &p).await;
+    assert_eq!(r.status(), 422);
+    assert_eq!(r.json::<Value>().await.unwrap()["field"], "icon");
+    let img = json!({"id": "i", "name": "I", "duration_s": 5, "type": "image", "media": m["id"]});
+    let r = put(&s, &t, "/pages/i", &img).await;
+    assert_eq!(r.status(), 422);
+    assert_eq!(r.json::<Value>().await.unwrap()["field"], "media");
+}

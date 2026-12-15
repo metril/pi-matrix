@@ -417,8 +417,8 @@ use std::time::{Duration, Instant};
 const AP: &str = r#"{"ssid":"pm-setup-ab12","psk":"hotspotpw9"}"#;
 
 fn screen(s: &Srv) -> Option<String> {
-    match s.state.frame_inputs().0.content {
-        Content::Text { text, .. } => Some(text),
+    match s.state.frame_inputs().shown {
+        pi_matrix::display::Drawable::Content(Content::Text { text, .. }) => Some(text),
         _ => None,
     }
 }
@@ -639,7 +639,7 @@ async fn setup_page_served() {
         .unwrap();
     assert_eq!(r.status(), 200);
     let t = r.text().await.unwrap();
-    assert!(t.contains("/api/v1/setup") && t.contains("name=\"code\""));
+    assert!(t.contains("<div id=\"app\">"));
 }
 
 struct SlowOps(std::sync::Arc<FakeOps>);

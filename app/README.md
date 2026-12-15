@@ -50,3 +50,7 @@ path redirects (302) to `/setup` for captive portal detection.
 
 Note: on Ethernet there is no setup mode and the form has no token; `POST /api/v1/setup` then needs
 a bearer token. The setup page itself is served without one. This is accepted for now.
+
+## Web page
+
+Served at `/` (pairing first, then Control, Pages, Playlists, Media, Notify, System). Source is in `web/`; `npm run build` there rewrites the committed `app/assets/web`. Uploads over 4 MiB are rejected in the browser before sending.

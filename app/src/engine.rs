@@ -1,9 +1,14 @@
 //! 60 fps render loop: content -> white balance -> power limit -> drivers.
 
+use crate::display::Drawable;
 use crate::hw::{Panel, Strip};
+use crate::library::PageKind;
 use crate::models::{PanelSettings, PowerSettings, StripSettings};
+use crate::pages::{draw_media, render_page, LocalTime, MediaSource, RenderCtx};
 use crate::power::{estimate, limit, PowerStatus};
-use crate::render::{apply_white_balance, render_content, strip_pixels, Frame, STRIP_LEDS};
+use crate::render::{
+    apply_white_balance, render_content, strip_pixels, Frame, PANEL_H, PANEL_W, STRIP_LEDS,
+};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::thread::{sleep, spawn, JoinHandle};
@@ -11,12 +16,54 @@ use std::time::{Duration, Instant};
 
 /// What the engine needs from the application state.
 pub trait EngineInputs: Send + Sync {
-    fn frame_inputs(&self) -> (PanelSettings, StripSettings, PowerSettings);
+    fn frame_inputs(&self) -> FrameInputs;
     fn publish_power(&self, p: PowerStatus);
+    /// Called at most 10 times a second with the frame as drawn (before white balance).
+    fn publish_frame(&self, f: &Frame);
+    /// Decoded media for pages and notifications; memory only.
+    fn media(&self) -> &dyn MediaSource;
+}
+
+/// One frame's worth of decisions.
+#[derive(Clone, Debug)]
+pub struct FrameInputs {
+    pub panel: PanelSettings,
+    pub shown: Drawable,
+    /// Start of the shown item; animation time is measured from here.
+    pub t0: Instant,
+    pub strip: StripSettings,
+    pub power: PowerSettings,
+}
+
+/// Draws `d` into `out`; media not yet decoded draws nothing.
+pub fn render_drawable(d: &Drawable, t_ms: u64, ctx: &RenderCtx, out: &mut Frame) {
+    match d {
+        Drawable::Content(c) => render_content(c, t_ms, out),
+        Drawable::Page(k) => render_page(k, ctx, t_ms, out),
+        Drawable::Notification(n) => match (&n.image, &n.text) {
+            (Some(img), _) => {
+                out.px.fill([0; 3]);
+                if let Some(m) = ctx.media.get(img) {
+                    draw_media(&m, t_ms, (0, 0, PANEL_W as u32, PANEL_H as u32), false, out);
+                }
+            }
+            (None, text) => render_page(
+                &PageKind::Text {
+                    text: text.clone().unwrap_or_default(),
+                    color: n.color,
+                    icon: n.icon.clone(),
+                },
+                ctx,
+                t_ms,
+                out,
+            ),
+        },
+    }
 }
 
 const FPS_PERIOD: Duration = Duration::from_micros(16_667);
 const PUBLISH_EVERY: Duration = Duration::from_secs(1);
+const FRAME_PUBLISH_EVERY: Duration = Duration::from_millis(100);
 
 pub struct Engine;
 
@@ -35,22 +82,41 @@ struct Buffers {
     strip: [[u8; 3]; STRIP_LEDS],
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tick(
-    (ps, ss, pw): &(PanelSettings, StripSettings, PowerSettings),
-    t_ms: u64,
+    fi: &FrameInputs,
+    now: Instant,
+    start: Instant,
+    media: &dyn MediaSource,
+    want_preview: bool,
     bufs: &mut Buffers,
     panel: &mut dyn Panel,
     strip: &mut dyn Strip,
-) -> PowerStatus {
+) -> (PowerStatus, Option<Frame>) {
     let Buffers { frame, strip: spx } = bufs;
+    let (ps, ss, pw) = (&fi.panel, &fi.strip, &fi.power);
+    let t_ms = now.saturating_duration_since(fi.t0).as_millis() as u64;
     if ps.on {
-        render_content(&ps.content, t_ms, frame);
+        let ctx = RenderCtx {
+            media,
+            now: LocalTime::now(),
+        };
+        render_drawable(&fi.shown, t_ms, &ctx, frame);
+    } else {
+        frame.px.fill([0; 3]);
+    }
+    let preview = want_preview.then(|| frame.clone());
+    if ps.on {
         apply_white_balance(frame, ps.white_balance);
     } else {
         frame.px.fill([0; 3]);
     }
     if ss.on {
-        strip_pixels(ss, t_ms, spx);
+        strip_pixels(
+            ss,
+            now.saturating_duration_since(start).as_millis() as u64,
+            spx,
+        );
     } else {
         spx.fill([0; 3]);
     }
@@ -68,10 +134,13 @@ fn tick(
     } else {
         strip.off();
     }
-    PowerStatus {
-        estimate: est,
-        scale,
-    }
+    (
+        PowerStatus {
+            estimate: est,
+            scale,
+        },
+        preview,
+    )
 }
 
 impl Engine {
@@ -95,20 +164,28 @@ impl Engine {
             let start = Instant::now();
             let mut next = start;
             let mut last_pub: Option<Instant> = None;
+            let mut last_frame: Option<Instant> = None;
             let mut bufs = Buffers {
                 frame: Frame::blank(),
                 strip: [[0; 3]; STRIP_LEDS],
             };
             while !flag.load(Relaxed) {
                 let now = Instant::now();
-                let t_ms = now.duration_since(start).as_millis() as u64;
-                let status = tick(
+                let want = last_frame.is_none_or(|p| now.duration_since(p) >= FRAME_PUBLISH_EVERY);
+                let (status, preview) = tick(
                     &inputs.frame_inputs(),
-                    t_ms,
+                    now,
+                    start,
+                    inputs.media(),
+                    want,
                     &mut bufs,
                     &mut *panel,
                     &mut *strip,
                 );
+                if let Some(f) = preview {
+                    inputs.publish_frame(&f);
+                    last_frame = Some(now);
+                }
                 if last_pub.is_none_or(|p| now.duration_since(p) >= PUBLISH_EVERY) {
                     inputs.publish_power(status);
                     last_pub = Some(now);
@@ -149,11 +226,22 @@ impl Drop for EngineHandle {
 mod tests {
     use super::*;
     use crate::hw::{FakePanel, FakeStrip, PanelCall, StripCall};
+    use crate::library::PageKind;
     use crate::models::{Content, Rgb, StripEffect};
     use std::sync::{Mutex, PoisonError};
 
+    struct NoMedia;
+    impl MediaSource for NoMedia {
+        fn get(&self, _: &str) -> Option<Arc<crate::media::Decoded>> {
+            None
+        }
+    }
+
     struct Inputs {
         cfg: Mutex<(PanelSettings, StripSettings, PowerSettings)>,
+        shown: Mutex<Option<Drawable>>,
+        t0: Instant,
+        frame: Mutex<Option<Frame>>,
         power: Mutex<Option<PowerStatus>>,
     }
 
@@ -161,17 +249,37 @@ mod tests {
         fn new(p: PanelSettings, s: StripSettings, w: PowerSettings) -> Arc<Self> {
             Arc::new(Self {
                 cfg: Mutex::new((p, s, w)),
+                shown: Mutex::new(None),
+                t0: Instant::now(),
+                frame: Mutex::new(None),
                 power: Mutex::new(None),
             })
         }
     }
 
     impl EngineInputs for Inputs {
-        fn frame_inputs(&self) -> (PanelSettings, StripSettings, PowerSettings) {
-            self.cfg
+        fn frame_inputs(&self) -> FrameInputs {
+            let (panel, strip, power) = self
+                .cfg
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let shown = (self.shown.lock().unwrap_or_else(PoisonError::into_inner))
                 .clone()
+                .unwrap_or_else(|| Drawable::Content(panel.content.clone()));
+            FrameInputs {
+                panel,
+                shown,
+                t0: self.t0,
+                strip,
+                power,
+            }
+        }
+        fn publish_frame(&self, f: &Frame) {
+            *self.frame.lock().unwrap_or_else(PoisonError::into_inner) = Some(f.clone());
+        }
+        fn media(&self) -> &dyn MediaSource {
+            &NoMedia
         }
         fn publish_power(&self, p: PowerStatus) {
             *self.power.lock().unwrap_or_else(PoisonError::into_inner) = Some(p);
@@ -340,5 +448,84 @@ mod tests {
         wait_for(|| p.last().is_some());
         drop(h);
         assert_eq!(p.last(), Some(PanelCall::Off));
+    }
+
+    #[test]
+    fn engine_renders_page_content() {
+        let inp = Inputs::new(
+            PanelSettings::default(),
+            StripSettings::default(),
+            PowerSettings::default(),
+        );
+        *inp.shown.lock().unwrap() = Some(Drawable::Page(PageKind::Text {
+            text: "Hi".into(),
+            color: Rgb { r: 255, g: 0, b: 0 },
+            icon: None,
+        }));
+        let (mut h, p, _) = run(&inp);
+        wait_for(|| matches!(p.last(), Some(PanelCall::Show(..))));
+        let Some(PanelCall::Show(f, _)) = p.last() else {
+            h.stop();
+            panic!("no show");
+        };
+        h.stop();
+        assert!(f.px.iter().any(|px| px[0] > 0 && px[1] == 0));
+        assert!(f.px.contains(&[0; 3]));
+    }
+
+    #[test]
+    fn preview_frame_matches_shown() {
+        let ps = PanelSettings {
+            content: white(),
+            white_balance: [0.5, 0.5, 0.5],
+            ..Default::default()
+        };
+        let inp = Inputs::new(ps, StripSettings::default(), PowerSettings::default());
+        let (mut h, _, _) = run(&inp);
+        wait_for(|| inp.frame.lock().unwrap().is_some());
+        h.stop();
+        let mut want = Frame::blank();
+        render_content(&white(), 0, &mut want);
+        assert_eq!(inp.frame.lock().unwrap().clone(), Some(want));
+    }
+
+    #[test]
+    fn strip_time_independent_of_item_start() {
+        let ss = StripSettings {
+            on: true,
+            effect: StripEffect::Rainbow,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let now = start + Duration::from_millis(1500);
+        let mut got = [[[0u8; 3]; STRIP_LEDS]; 2];
+        for (k, t0) in [start, now].into_iter().enumerate() {
+            let fi = FrameInputs {
+                panel: PanelSettings::default(),
+                shown: Drawable::Content(Content::Blank),
+                t0,
+                strip: ss.clone(),
+                power: PowerSettings::default(),
+            };
+            let mut bufs = Buffers {
+                frame: Frame::blank(),
+                strip: [[0; 3]; STRIP_LEDS],
+            };
+            tick(
+                &fi,
+                now,
+                start,
+                &NoMedia,
+                false,
+                &mut bufs,
+                &mut FakePanel::new(),
+                &mut FakeStrip::new(),
+            );
+            got[k] = bufs.strip;
+        }
+        assert_eq!(got[0], got[1]);
+        let mut want = [[0u8; 3]; STRIP_LEDS];
+        strip_pixels(&ss, 1500, &mut want);
+        assert_eq!(got[0], want);
     }
 }
