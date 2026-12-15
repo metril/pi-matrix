@@ -38,15 +38,14 @@ const SHIFTER_OE_GPIO: u32 = 26;
 /// HUB75 OE; high = LEDs off.
 const HUB75_OE_GPIO: u32 = 18;
 
-fn output_high(gpio: u32, consumer: &str) -> Result<gpiocdev::Request, String> {
+fn outputs_high(gpios: &[u32], consumer: &str) -> Result<gpiocdev::Request, String> {
     let chip = gpio_chip().ok_or("no bcm2711 gpio chip")?;
-    gpiocdev::Request::builder()
-        .on_chip(&chip)
-        .with_consumer(consumer)
-        .with_line(gpio)
-        .as_output(Value::Active)
-        .request()
-        .map_err(|e| format!("gpio {gpio}: {e}"))
+    let mut b = gpiocdev::Request::builder();
+    b.on_chip(&chip).with_consumer(consumer);
+    for &g in gpios {
+        b.with_line(g).as_output(Value::Active);
+    }
+    b.request().map_err(|e| format!("gpio {gpios:?}: {e}"))
 }
 
 pub struct HzellerPanel {
@@ -86,7 +85,12 @@ impl HzellerPanel {
             pim_set_luminance_correct(m, false);
             led_matrix_create_offscreen_canvas(m)
         };
-        let oe = match output_high(SHIFTER_OE_GPIO, "pi-matrix-shifter-oe") {
+        if canvas.is_null() {
+            // SAFETY: m is valid and not used afterwards.
+            unsafe { led_matrix_delete(m) };
+            return Err("offscreen canvas creation failed".into());
+        }
+        let oe = match outputs_high(&[SHIFTER_OE_GPIO], "pi-matrix-shifter-oe") {
             Ok(r) => r,
             Err(e) => {
                 // SAFETY: m is valid and not used afterwards.
@@ -155,7 +159,8 @@ impl Drop for HzellerPanel {
 }
 
 pub fn panels_off() -> Result<(), String> {
-    let _req = output_high(HUB75_OE_GPIO, "pi-matrix-panels-off")?;
+    // Both lines: GPIO 26 (shifter OE) is released when the app dies, so hold it too.
+    let _req = outputs_high(&[SHIFTER_OE_GPIO, HUB75_OE_GPIO], "pi-matrix-panels-off")?;
     std::thread::sleep(Duration::from_millis(100));
     Ok(())
 }

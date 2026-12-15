@@ -28,6 +28,8 @@ COPY Cargo.toml Cargo.lock build.rs ./
 COPY .cargo .cargo
 COPY src src
 ENV PIM_LIB_DIR=/libs
+RUN rustup component add clippy \
+    && cargo clippy --locked --features hw --release --target aarch64-unknown-linux-gnu -- -D warnings
 RUN cargo build --release --locked --features hw --target aarch64-unknown-linux-gnu \
     && mkdir /out && for b in pi-matrix pi-matrix-fans; do cp target/aarch64-unknown-linux-gnu/release/$b /out/; done \
     && aarch64-linux-gnu-objdump -T /out/pi-matrix /out/pi-matrix-fans | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 | tee /out/MAX_GLIBC

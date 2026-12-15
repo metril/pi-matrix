@@ -40,7 +40,8 @@ pub fn default_panel_flags() -> Vec<String> {
     .to_vec()
 }
 
-/// Drive HUB75 OE (GPIO 18) high so the panels go dark, hold briefly.
+/// Drive the shifter OE (GPIO 26) and HUB75 OE (GPIO 18) high, hold ~100 ms, then
+/// return. The panels stay dark only if the kernel keeps the outputs after release.
 #[cfg(feature = "hw")]
 pub fn panels_off() -> Result<(), String> {
     panel::panels_off()
