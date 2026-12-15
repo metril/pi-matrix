@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: os-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   os-test:
     runs-on: ubuntu-latest
@@ -28,7 +32,7 @@ jobs:
       - name: boot script compiles
         run: mkimage -T script -d os/board/uboot/boot.ush "$RUNNER_TEMP/boot.scr"
       - name: no private keys committed
-        run: "! git grep -l 'PRIVATE KEY'"
+        run: "! git grep -lE 'BEGIN ([A-Z]+ )?PRIVATE KEY-----'"
 
   image:
     needs: os-test
@@ -56,13 +60,13 @@ jobs:
           restore-keys: os-ccache-
       - name: build
         env:
-          RAUC_KEY_PEM: ${{ secrets.RAUC_KEY_PEM }}
-          RAUC_CERT_PEM: ${{ secrets.RAUC_CERT_PEM }}
+          RAUC_KEY_PEM: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.RAUC_KEY_PEM || '' }}
+          RAUC_CERT_PEM: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.RAUC_CERT_PEM || '' }}
         run: |
           umask 077
           if [ "${GITHUB_REF_TYPE}" = tag ]; then
-            printf '%s\n' "$RAUC_KEY_PEM" >"$RUNNER_TEMP/key.pem"
-            printf '%s\n' "$RAUC_CERT_PEM" >"$RUNNER_TEMP/cert.pem"
+            printf '%s\n' "$(printf '%s' "$RAUC_KEY_PEM")" >"$RUNNER_TEMP/key.pem"
+            printf '%s\n' "$(printf '%s' "$RAUC_CERT_PEM")" >"$RUNNER_TEMP/cert.pem"
             RAUC_KEY="$RUNNER_TEMP/key.pem" RAUC_CERT="$RUNNER_TEMP/cert.pem" os/build.sh --app app/dist --release
           else
             os/build.sh --app app/dist
@@ -72,10 +76,11 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/key.pem" "$RUNNER_TEMP/cert.pem"
           sudo apt-get install -y --no-install-recommends ccache >/dev/null
-          CCACHE_DIR="$PWD/os/ccache" ccache -M 2G || true
+          CCACHE_DIR="$PWD/os/ccache" ccache -M 2G && CCACHE_DIR="$PWD/os/ccache" ccache -c || true
       - uses: actions/upload-artifact@v4
         with:
           name: pi-matrix-rpi4
+          if-no-files-found: error
           path: |
             os/output/images/*.img.xz
             os/output/images/pi-matrix-rpi4.raucb
