@@ -23,6 +23,9 @@ It installs to `/usr/local/bin`, installs the units, creates `/var/lib/pi-matrix
 |---|---|---|
 | `PI_MATRIX_DATA` | `/var/lib/pi-matrix` | settings and tokens |
 | `PI_MATRIX_RUN` | `/run/pi-matrix` | runtime dir holding `fans.sock` |
+| `PI_MATRIX_CAPTIVE_PORT` | `80` | second listener (same app) for the setup page and captive redirect; a bind failure is logged, not fatal |
+| `PI_MATRIX_OS_STATE` | `/var/lib/pi-matrix-os` | OS setup state (country, hostname, localtime, ssh keys) |
+| `PI_MATRIX_OS_RUN` | `/run/pi-matrix-os` | holds `setup-ap.json` while the setup hotspot is up |
 
 ## API
 
@@ -33,3 +36,17 @@ used for all other endpoints.
 Pairing is limited to 20 wrong codes per hour across all clients. Anyone on the LAN can use up this
 budget and block new pairing until it recovers (existing tokens keep working); keep the device on a
 trusted network.
+
+## Setup
+
+While `setup-ap.json` exists, the panels show the hotspot name, password and a 6-digit setup code
+(unless a pairing code is live). `GET /setup` (open) serves a small form that posts to
+`POST /api/v1/setup`, which accepts Wi-Fi, country, hostname and time zone with a bearer token or
+the setup code. Replies 202; the change is applied half a second later. 5 wrong codes make a new
+code; 20 wrong codes per hour across all clients answer 429. In setup mode every unknown non-`/api`
+path redirects (302) to `/setup` for captive portal detection.
+
+`PUT`/`DELETE /api/v1/system/ssh-key` (token required) install or remove the SSH authorized keys.
+
+Note: on Ethernet there is no setup mode and the form has no token; `POST /api/v1/setup` then needs
+a bearer token. The setup page itself is served without one. This is accepted for now.

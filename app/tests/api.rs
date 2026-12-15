@@ -1,89 +1,13 @@
 use futures_util::StreamExt;
-use pi_matrix::api::{router, ApiConfig};
+mod common;
+use common::{start, Srv};
 use pi_matrix::engine::EngineInputs;
-use pi_matrix::fanlink::FanClient;
-use pi_matrix::models::Content;
-use pi_matrix::settings::SettingsStore;
+
 use pi_matrix::state::{AppState, Event};
-use pi_matrix::stats::StatsReader;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
-
-struct Srv {
-    base: String,
-    addr: std::net::SocketAddr,
-    state: Arc<AppState>,
-    http: reqwest::Client,
-    _dir: tempfile::TempDir,
-}
-
-async fn start() -> Srv {
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().join("data");
-    let root = dir.path().join("root");
-    std::fs::create_dir_all(&data).unwrap();
-    std::fs::create_dir_all(&root).unwrap();
-    let state = AppState::new(
-        SettingsStore::open(&data),
-        FanClient::connect(&dir.path().join("none.sock"), Duration::from_millis(20)),
-        StatsReader::new(root, data.clone()),
-    );
-    let cfg = ApiConfig {
-        data_dir: data,
-        unit_id: "unit-test".into(),
-        reboot: Arc::new(|| {}),
-    };
-    let app = router(state.clone(), cfg);
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    Srv {
-        base: format!("http://{addr}/api/v1"),
-        addr,
-        state,
-        http: reqwest::Client::new(),
-        _dir: dir,
-    }
-}
-
-impl Srv {
-    fn url(&self, p: &str) -> String {
-        format!("{}{p}", self.base)
-    }
-    async fn code(&self) -> String {
-        let r = self
-            .http
-            .post(self.url("/pair/start"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), 204);
-        self.shown_code()
-    }
-    fn shown_code(&self) -> String {
-        match self.state.frame_inputs().0.content {
-            Content::Text { text, .. } => text.strip_prefix("PAIR ").unwrap().to_string(),
-            c => panic!("no pairing text: {c:?}"),
-        }
-    }
-    async fn token(&self) -> String {
-        let code = self.code().await;
-        let r = self
-            .http
-            .post(self.url("/pair"))
-            .json(&json!({"code": code, "name": "test"}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), 200);
-        r.json::<Value>().await.unwrap()["token"]
-            .as_str()
-            .unwrap()
-            .to_string()
-    }
-}
 
 #[tokio::test]
 async fn health_without_token() {
@@ -557,12 +481,19 @@ async fn pairing_end_clears_code_from_panel() {
 
 #[test]
 fn corrupt_tokens_file_moved_aside() {
+    use pi_matrix::api::{router, ApiConfig};
+    use pi_matrix::fanlink::FanClient;
+    use pi_matrix::settings::SettingsStore;
+    use pi_matrix::stats::StatsReader;
+    use pi_matrix::system::{FakeOps, OsPaths};
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("tokens.json"), "{nope").unwrap();
     let cfg = ApiConfig {
         data_dir: dir.path().to_path_buf(),
         unit_id: "u".into(),
         reboot: Arc::new(|| {}),
+        os: OsPaths::from_env(),
+        ops: Arc::new(FakeOps::default()),
     };
     let st = AppState::new(
         SettingsStore::open(dir.path()),

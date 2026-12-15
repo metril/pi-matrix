@@ -1,12 +1,13 @@
 //! Controller: settings, fans link, render engine and the HTTP API on :8080.
 
-use pi_matrix::api::{router, ApiConfig};
+use pi_matrix::api::{router_and_watcher, ApiConfig};
 use pi_matrix::engine::Engine;
 use pi_matrix::fanlink::FanClient;
 use pi_matrix::hw::{Panel, Strip};
 use pi_matrix::settings::SettingsStore;
 use pi_matrix::state::AppState;
 use pi_matrix::stats::StatsReader;
+use pi_matrix::system::{CommandOps, OsPaths};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
@@ -98,10 +99,29 @@ fn main() {
                 .arg("reboot")
                 .status();
         }),
+        os: OsPaths::from_env(),
+        ops: Arc::new(CommandOps),
     };
-    let app = router(state.clone(), cfg);
+    let (app, watcher) = router_and_watcher(state.clone(), cfg);
+    let captive_port = std::env::var("PI_MATRIX_CAPTIVE_PORT")
+        .ok()
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(80);
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let res = rt.block_on(async {
+        watcher.spawn();
+        // Captive portal port; failing to bind (e.g. not root) is not fatal.
+        match tokio::net::TcpListener::bind(("0.0.0.0", captive_port)).await {
+            Ok(l) => {
+                let app = app.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = axum::serve(l, app).await {
+                        eprintln!("pi-matrix: captive listener: {e}");
+                    }
+                });
+            }
+            Err(e) => eprintln!("pi-matrix: captive port {captive_port}: {e}"),
+        }
         let l = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
         axum::serve(l, app)
             .with_graceful_shutdown(async {
