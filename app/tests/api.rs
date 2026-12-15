@@ -459,7 +459,7 @@ async fn event_sockets_capped_at_8() {
 #[tokio::test]
 async fn pairing_end_clears_code_from_panel() {
     let s = start().await;
-    let stored = s.state.frame_inputs().0.content;
+    let stored = s.state.frame_inputs().shown;
     let code = s.code().await;
     let post = |c: String| {
         s.http
@@ -468,14 +468,14 @@ async fn pairing_end_clears_code_from_panel() {
             .send()
     };
     assert_eq!(post(code).await.unwrap().status(), 200);
-    assert_eq!(s.state.frame_inputs().0.content, stored);
+    assert_eq!(s.state.frame_inputs().shown, stored);
     // cancelled by too many wrong codes
     let code = s.code().await;
     let wrong = if code == "000000" { "000001" } else { "000000" };
     for _ in 0..5 {
         post(wrong.into()).await.unwrap();
     }
-    assert_eq!(s.state.frame_inputs().0.content, stored);
+    assert_eq!(s.state.frame_inputs().shown, stored);
 }
 
 #[test]
@@ -498,6 +498,8 @@ fn corrupt_tokens_file_moved_aside() {
         SettingsStore::open(dir.path()),
         FanClient::connect(&dir.path().join("none.sock"), Duration::from_millis(20)),
         StatsReader::new(dir.path().to_path_buf(), dir.path().to_path_buf()),
+        pi_matrix::library::LibraryStore::open(dir.path()),
+        pi_matrix::media::MediaStore::open(dir.path()),
     );
     let _ = router(st, cfg);
     assert!(dir.path().join("tokens.json.bad").exists());

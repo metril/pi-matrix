@@ -1,11 +1,18 @@
 //! Shared application state and the event bus feeding WebSocket clients.
 
-use crate::engine::EngineInputs;
+use crate::display::{
+    Display, DisplayStatus, Drawable, Notification, NotificationInfo, NotifyError, Source,
+};
+use crate::engine::{EngineInputs, FrameInputs};
 use crate::fanlink::{FanClient, FanStatus};
+use crate::library::{Library, LibraryStore};
+use crate::media::MediaStore;
 use crate::models::{
     Content, FanSettings, FieldError, PanelSettings, PowerSettings, StripSettings,
 };
+use crate::pages::MediaSource;
 use crate::power::{PowerEstimate, PowerStatus};
+use crate::render::Frame;
 use crate::settings::{SettingsError, SettingsStore};
 use crate::stats::{Stats, StatsReader};
 use serde::{Deserialize, Serialize};
@@ -18,6 +25,7 @@ use utoipa::ToSchema;
 
 const QUEUE: usize = 64;
 const STATS_REPUBLISH: Duration = Duration::from_secs(30);
+const LIBRARY_FLUSH: Duration = Duration::from_secs(60);
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
 pub struct FullState {
@@ -27,6 +35,8 @@ pub struct FullState {
     pub stats: Stats,
     pub power: PowerStatus,
     pub power_settings: PowerSettings,
+    pub display: DisplayStatus,
+    pub library_revision: u64,
 }
 
 /// Adjacently tagged (`{"type": ..., "data": ...}`) because `Fans` carries an Option.
@@ -40,6 +50,8 @@ pub enum Event {
     Stats(Stats),
     Power(PowerStatus),
     PowerSettings(PowerSettings),
+    Display(DisplayStatus),
+    Library { revision: u64 },
 }
 
 /// Receiving end of the bus. Disconnects when the subscriber falls behind.
@@ -64,6 +76,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct Override {
     content: Content,
+    since: Instant,
     until: Instant,
 }
 
@@ -72,12 +85,18 @@ struct Live {
     stats_at: Instant,
     fans: Option<FanStatus>,
     power: PowerStatus,
+    display: DisplayStatus,
+    lib_rev: u64,
 }
 
 pub struct AppState {
     pub settings: SettingsStore,
     pub fans: FanClient,
     pub stats: StatsReader,
+    pub library: LibraryStore,
+    pub media: MediaStore,
+    display: Mutex<Display>,
+    preview: Mutex<Frame>,
     subs: Mutex<Vec<SyncSender<Event>>>,
     live: Mutex<Live>,
     over: Mutex<Option<Override>>,
@@ -126,17 +145,29 @@ fn power_changed(a: &PowerStatus, b: &PowerStatus) -> bool {
 }
 
 impl AppState {
-    pub fn new(settings: SettingsStore, fans: FanClient, stats: StatsReader) -> Arc<AppState> {
+    pub fn new(
+        settings: SettingsStore,
+        fans: FanClient,
+        stats: StatsReader,
+        library: LibraryStore,
+        media: MediaStore,
+    ) -> Arc<AppState> {
         let live = Live {
             stats: stats.read(),
             stats_at: Instant::now(),
             fans: fans.status(),
             power: zero_power(),
+            display: DisplayStatus::idle(),
+            lib_rev: library.revision(),
         };
         Arc::new(AppState {
             settings,
             fans,
             stats,
+            library,
+            media,
+            display: Mutex::new(Display::new()),
+            preview: Mutex::new(Frame::blank()),
             subs: Mutex::new(Vec::new()),
             live: Mutex::new(live),
             over: Mutex::new(None),
@@ -146,11 +177,11 @@ impl AppState {
     }
 
     pub fn snapshot(&self) -> FullState {
-        Self::snap(&self.settings, &lock(&self.live))
+        self.snap(&lock(&self.live))
     }
 
-    fn snap(settings: &SettingsStore, l: &Live) -> FullState {
-        let s = settings.get();
+    fn snap(&self, l: &Live) -> FullState {
+        let s = self.settings.get();
         FullState {
             panel: s.panel,
             strip: s.strip,
@@ -158,6 +189,8 @@ impl AppState {
             stats: l.stats.clone(),
             power: l.power.clone(),
             power_settings: s.power,
+            display: l.display.clone(),
+            library_revision: l.lib_rev,
         }
     }
 
@@ -167,7 +200,7 @@ impl AppState {
         // Lock order live -> subs, as in the publishers that hold `live`.
         let live = lock(&self.live);
         let mut subs = lock(&self.subs);
-        let _ = tx.try_send(Event::Full(Self::snap(&self.settings, &live)));
+        let _ = tx.try_send(Event::Full(self.snap(&live)));
         subs.push(tx);
         Subscription { rx }
     }
@@ -180,6 +213,19 @@ impl AppState {
     }
 
     pub fn set_panel(&self, p: PanelSettings) -> Result<PanelSettings, SettingsError> {
+        if let Content::Page { id } | Content::Playlist { id } = &p.content {
+            let lib: Arc<Library> = self.library.get();
+            let found = match &p.content {
+                Content::Page { .. } => lib.pages.iter().any(|x| x.id == *id),
+                _ => lib.playlists.iter().any(|x| x.id == *id),
+            };
+            if !found {
+                return Err(SettingsError::Invalid(FieldError::new(
+                    "content.id",
+                    "no such page or playlist",
+                )));
+            }
+        }
         let _o = lock(&self.order);
         let s = self.settings.update(|s| s.panel = p)?;
         self.publish(Event::Panel(s.panel.clone()));
@@ -219,6 +265,7 @@ impl AppState {
     pub fn set_panel_override(&self, content: Content, for_: Duration) {
         *lock(&self.over) = Some(Override {
             content,
+            since: Instant::now(),
             until: Instant::now() + for_,
         });
     }
@@ -226,6 +273,36 @@ impl AppState {
     /// Drop the override at once (e.g. when the pairing code that set it ends).
     pub fn clear_panel_override(&self) {
         *lock(&self.over) = None;
+    }
+
+    pub fn notify(&self, n: Notification) -> Result<u64, NotifyError> {
+        n.validate().map_err(NotifyError::Invalid)?;
+        Ok(lock(&self.display).notify(n)?)
+    }
+
+    pub fn dismiss(&self, id: u64) -> bool {
+        lock(&self.display).dismiss(id)
+    }
+
+    pub fn clear_notifications(&self) {
+        lock(&self.display).clear();
+    }
+
+    pub fn notifications(&self) -> Vec<NotificationInfo> {
+        lock(&self.display).queue()
+    }
+
+    /// The last frame the engine published (about 10 per second).
+    pub fn preview_frame(&self) -> Frame {
+        lock(&self.preview).clone()
+    }
+
+    fn set_display_status(&self, st: DisplayStatus) {
+        let mut l = lock(&self.live);
+        if l.display != st {
+            l.display = st.clone();
+            self.publish(Event::Display(st));
+        }
     }
 
     fn refresh_fans(&self) {
@@ -247,6 +324,11 @@ impl AppState {
         self.refresh_fans();
         let now = self.stats.read();
         let mut l = lock(&self.live);
+        let rev = self.library.revision();
+        if rev != l.lib_rev {
+            l.lib_rev = rev;
+            self.publish(Event::Library { revision: rev });
+        }
         if stats_changed(&l.stats, &now) || l.stats_at.elapsed() >= STATS_REPUBLISH {
             l.stats = now.clone();
             l.stats_at = Instant::now();
@@ -259,6 +341,7 @@ impl AppState {
         let weak: Weak<AppState> = Arc::downgrade(self);
         spawn(move || {
             let mut epoch = 0;
+            let mut flushed = Instant::now();
             loop {
                 {
                     let Some(s) = weak.upgrade() else { return };
@@ -266,6 +349,10 @@ impl AppState {
                         return;
                     }
                     s.poll(&mut epoch);
+                    if flushed.elapsed() >= LIBRARY_FLUSH {
+                        flushed = Instant::now();
+                        let _ = s.library.flush();
+                    }
                 }
                 let end = Instant::now() + period;
                 while Instant::now() < end {
@@ -281,23 +368,54 @@ impl AppState {
 
     pub fn shutdown(&self) {
         self.stop.store(true, Relaxed);
+        let _ = self.library.flush();
     }
 }
 
 impl EngineInputs for AppState {
-    fn frame_inputs(&self) -> (PanelSettings, StripSettings, PowerSettings) {
+    fn frame_inputs(&self) -> FrameInputs {
         let s = self.settings.get();
         let mut panel = s.panel;
-        let mut o = lock(&self.over);
-        match o.as_ref() {
-            Some(x) if Instant::now() < x.until => {
-                panel.content = x.content.clone();
-                panel.on = true;
+        let over = {
+            let mut o = lock(&self.over);
+            match o.as_ref() {
+                Some(x) if Instant::now() < x.until => Some((x.content.clone(), x.since)),
+                Some(_) => {
+                    *o = None;
+                    None
+                }
+                None => None,
             }
-            Some(_) => *o = None,
-            None => {}
+        };
+        let (shown, t0, status) = if let Some((c, since)) = over {
+            panel.on = true;
+            let st = DisplayStatus {
+                source: Source::Override,
+                queued: lock(&self.display).pending(),
+                ..DisplayStatus::idle()
+            };
+            (Drawable::Content(c), since, st)
+        } else {
+            let lib = self.library.get();
+            let (d, t0, st) = lock(&self.display).resolve(Instant::now(), &panel.content, &lib);
+            (d, t0, st)
+        };
+        self.set_display_status(status);
+        FrameInputs {
+            panel,
+            shown,
+            t0,
+            strip: s.strip,
+            power: s.power,
         }
-        (panel, s.strip, s.power)
+    }
+
+    fn publish_frame(&self, f: &Frame) {
+        lock(&self.preview).px.clone_from(&f.px);
+    }
+
+    fn media(&self) -> &dyn MediaSource {
+        &self.media
     }
 
     fn publish_power(&self, p: PowerStatus) {
@@ -312,6 +430,9 @@ impl EngineInputs for AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::display::Source;
+    use crate::library::{Page, PageKind};
+    use crate::models::Rgb;
     use std::fs;
     use std::path::Path;
 
@@ -333,7 +454,9 @@ mod tests {
         AppState::new(
             SettingsStore::open(&data),
             FanClient::connect(&d.join("none.sock"), Duration::from_millis(20)),
-            StatsReader::new(root, data),
+            StatsReader::new(root, data.clone()),
+            LibraryStore::open(&data),
+            MediaStore::open(&data),
         )
     }
 
@@ -475,11 +598,150 @@ mod tests {
         s.set_panel(off).unwrap();
         sub.recv_timeout(T);
         s.set_panel_override(c.clone(), Duration::from_millis(100));
-        let (pn, _, _) = s.frame_inputs();
-        assert!(pn.on && pn.content == c);
+        let fi = s.frame_inputs();
+        assert!(fi.panel.on && fi.shown == Drawable::Content(c.clone()));
         assert!(!s.snapshot().panel.on);
         sleep(Duration::from_millis(150));
-        let (pn, _, _) = s.frame_inputs();
-        assert!(!pn.on && pn.content != c);
+        let fi = s.frame_inputs();
+        assert!(!fi.panel.on && fi.shown != Drawable::Content(c));
+    }
+
+    fn text_page(id: &str) -> Page {
+        Page {
+            id: id.into(),
+            name: id.into(),
+            duration_s: 10,
+            kind: PageKind::Text {
+                text: id.into(),
+                color: Rgb { r: 9, g: 9, b: 9 },
+                icon: None,
+            },
+        }
+    }
+
+    fn note(t: &str) -> Notification {
+        Notification {
+            text: Some(t.into()),
+            color: Rgb { r: 1, g: 1, b: 1 },
+            icon: None,
+            image: None,
+            duration_s: 30,
+            urgent: false,
+        }
+    }
+
+    #[test]
+    fn display_event_on_change_only() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let sub = s.subscribe();
+        sub.recv_timeout(T);
+        for _ in 0..5 {
+            s.frame_inputs();
+        }
+        assert!(sub.try_iter().next().is_none());
+        let id = s.notify(note("hi")).unwrap();
+        s.frame_inputs();
+        let Some(Event::Display(st)) = sub.recv_timeout(T) else {
+            panic!("no display event")
+        };
+        assert_eq!(
+            (st.source, st.notification),
+            (Source::Notification, Some(id))
+        );
+        for _ in 0..5 {
+            s.frame_inputs();
+        }
+        assert!(sub.try_iter().next().is_none());
+        assert!(s.dismiss(id));
+        s.frame_inputs();
+        assert!(
+            matches!(sub.recv_timeout(T), Some(Event::Display(st)) if st.source == Source::Content)
+        );
+    }
+
+    #[test]
+    fn override_beats_notification() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        s.notify(note("hi")).unwrap();
+        let c = Content::Solid {
+            color: Rgb { r: 1, g: 2, b: 3 },
+        };
+        s.set_panel_override(c.clone(), Duration::from_secs(5));
+        let fi = s.frame_inputs();
+        assert_eq!(fi.shown, Drawable::Content(c));
+        assert_eq!(s.snapshot().display.source, Source::Override);
+        s.clear_panel_override();
+        assert!(matches!(s.frame_inputs().shown, Drawable::Notification(_)));
+    }
+
+    #[test]
+    fn notify_validates_and_floods() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let mut bad = note("x");
+        bad.text = None;
+        assert!(matches!(s.notify(bad), Err(NotifyError::Invalid(_))));
+        for i in 0..16 {
+            s.notify(note(&format!("n{i}"))).unwrap();
+        }
+        assert!(matches!(s.notify(note("x")), Err(NotifyError::Full(_))));
+    }
+
+    #[test]
+    fn panel_content_missing_page_422() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let mut p = s.settings.get().panel;
+        p.content = Content::Page { id: "nope".into() };
+        let before = s.settings.get().panel;
+        let Err(SettingsError::Invalid(e)) = s.set_panel(p.clone()) else {
+            panic!("accepted")
+        };
+        assert_eq!(e.field, "content.id");
+        assert_eq!(s.settings.get().panel, before);
+        p.content = Content::Playlist { id: "nope".into() };
+        assert!(s.set_panel(p.clone()).is_err());
+        s.library.put_page(text_page("nope"), &|_| true).unwrap();
+        p.content = Content::Page { id: "nope".into() };
+        assert!(s.set_panel(p).is_ok());
+    }
+
+    #[test]
+    fn library_event_and_preview() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        s.start_pollers(Duration::from_millis(20));
+        let sub = s.subscribe();
+        sub.recv_timeout(T);
+        s.library.put_page(text_page("a"), &|_| true).unwrap();
+        assert_eq!(sub.recv_timeout(T), Some(Event::Library { revision: 1 }));
+        assert_eq!(s.snapshot().library_revision, 1);
+        let mut f = Frame::blank();
+        f.px[3] = [1, 2, 3];
+        s.publish_frame(&f);
+        assert_eq!(s.preview_frame(), f);
+        s.shutdown();
+    }
+
+    #[test]
+    fn shutdown_flushes_library() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        s.library.put_page(text_page("a"), &|_| true).unwrap();
+        s.library
+            .patch_data(
+                "a",
+                crate::library::PageData {
+                    text: Some("live".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        s.shutdown();
+        let again = LibraryStore::open(&d.path().join("data"));
+        let page = again.get().pages[0].clone();
+        assert!(matches!(page.kind, PageKind::Text { ref text, .. } if text == "live"));
     }
 }

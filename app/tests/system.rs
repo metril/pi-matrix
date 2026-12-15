@@ -417,8 +417,8 @@ use std::time::{Duration, Instant};
 const AP: &str = r#"{"ssid":"pm-setup-ab12","psk":"hotspotpw9"}"#;
 
 fn screen(s: &Srv) -> Option<String> {
-    match s.state.frame_inputs().0.content {
-        Content::Text { text, .. } => Some(text),
+    match s.state.frame_inputs().shown {
+        pi_matrix::display::Drawable::Content(Content::Text { text, .. }) => Some(text),
         _ => None,
     }
 }
