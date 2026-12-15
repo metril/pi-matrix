@@ -34,6 +34,11 @@ impl OsPaths {
 pub trait SystemOps: Send + Sync {
     fn run(&self, argv: &[&str]) -> Result<(), String>;
 
+    /// Like `run`, but fails (and kills the command) if it outlives `deadline`.
+    fn run_deadline(&self, argv: &[&str], _deadline: std::time::Duration) -> Result<(), String> {
+        self.run(argv)
+    }
+
     /// Run and return stdout. Defaults to `run` with empty output.
     fn output(&self, argv: &[&str]) -> Result<String, String> {
         self.run(argv).map(|()| String::new())
@@ -46,6 +51,31 @@ pub struct CommandOps;
 impl SystemOps for CommandOps {
     fn run(&self, argv: &[&str]) -> Result<(), String> {
         self.output(argv).map(|_| ())
+    }
+
+    fn run_deadline(&self, argv: &[&str], deadline: std::time::Duration) -> Result<(), String> {
+        use std::process::Stdio;
+        let (cmd, args) = argv.split_first().ok_or("empty command")?;
+        let mut child = Command::new(cmd)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("{cmd}: {e}"))?;
+        let end = std::time::Instant::now() + deadline;
+        loop {
+            match child.try_wait().map_err(|e| format!("{cmd}: {e}"))? {
+                Some(s) if s.success() => return Ok(()),
+                Some(s) => return Err(format!("{cmd}: {s}")),
+                None if std::time::Instant::now() >= end => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{cmd}: timed out"));
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(50)),
+            }
+        }
     }
 
     fn output(&self, argv: &[&str]) -> Result<String, String> {
