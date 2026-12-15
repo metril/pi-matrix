@@ -4,6 +4,14 @@ use std::path::Path;
 pub const PANEL_W: usize = 128;
 pub const PANEL_H: usize = 64;
 pub const BRIGHTNESS_MAX: u32 = 50;
+
+/// Panel brightness cap: 50, or BENCH_BRIGHTNESS_MAX (1-100) for bench trials.
+pub fn brightness_max() -> u32 {
+    std::env::var("BENCH_BRIGHTNESS_MAX")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .map_or(BRIGHTNESS_MAX, |v| v.clamp(1, 100))
+}
 pub const STRIP_LEDS: usize = 46;
 
 /// 8N1 frame = 10 bits = 40 us at 250000 baud = 25 kHz. Start bit low (first),
@@ -52,7 +60,8 @@ pub fn panel_flags(extra: &[String]) -> Result<Vec<String>, String> {
         .rev()
         .find_map(|a| a.strip_prefix("--led-brightness=")?.parse::<u32>().ok())
         .unwrap_or(BRIGHTNESS_MAX);
-    f.push(format!("--led-brightness={}", b.clamp(1, BRIGHTNESS_MAX)));
+    let cap = brightness_max();
+    f.push(format!("--led-brightness={}", b.clamp(1, cap)));
     Ok(f)
 }
 

@@ -91,8 +91,8 @@ pub fn start_panels(
         unsafe {
             // Hard cap, whatever the flags said.
             let b = led_matrix_get_brightness(m);
-            if u32::from(b) > logic::BRIGHTNESS_MAX {
-                led_matrix_set_brightness(m, logic::BRIGHTNESS_MAX as u8);
+            if u32::from(b) > logic::brightness_max() {
+                led_matrix_set_brightness(m, logic::brightness_max() as u8);
             }
             let (mut w, mut h) = (0, 0);
             let mut cv = led_matrix_create_offscreen_canvas(m);
