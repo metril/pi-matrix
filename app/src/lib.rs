@@ -8,6 +8,7 @@ pub mod hw;
 pub mod library;
 pub mod media;
 pub mod models;
+pub mod pages;
 pub mod power;
 pub mod render;
 pub mod settings;
