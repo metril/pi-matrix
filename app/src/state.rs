@@ -26,6 +26,7 @@ pub struct FullState {
     pub fans: Option<FanStatus>,
     pub stats: Stats,
     pub power: PowerStatus,
+    pub power_settings: PowerSettings,
 }
 
 /// Adjacently tagged (`{"type": ..., "data": ...}`) because `Fans` carries an Option.
@@ -38,6 +39,7 @@ pub enum Event {
     Fans(Option<FanStatus>),
     Stats(Stats),
     Power(PowerStatus),
+    PowerSettings(PowerSettings),
 }
 
 /// Receiving end of the bus. Disconnects when the subscriber falls behind.
@@ -79,6 +81,8 @@ pub struct AppState {
     subs: Mutex<Vec<SyncSender<Event>>>,
     live: Mutex<Live>,
     over: Mutex<Option<Override>>,
+    /// Serialises setters (update + publish + fan push) so events and pushes stay ordered.
+    order: Mutex<()>,
     stop: AtomicBool,
 }
 
@@ -136,6 +140,7 @@ impl AppState {
             subs: Mutex::new(Vec::new()),
             live: Mutex::new(live),
             over: Mutex::new(None),
+            order: Mutex::new(()),
             stop: AtomicBool::new(false),
         })
     }
@@ -149,6 +154,7 @@ impl AppState {
             fans: l.fans.clone(),
             stats: l.stats.clone(),
             power: l.power.clone(),
+            power_settings: s.power,
         }
     }
 
@@ -169,19 +175,24 @@ impl AppState {
     }
 
     pub fn set_panel(&self, p: PanelSettings) -> Result<PanelSettings, SettingsError> {
+        let _o = lock(&self.order);
         let s = self.settings.update(|s| s.panel = p)?;
         self.publish(Event::Panel(s.panel.clone()));
         Ok(s.panel)
     }
 
     pub fn set_strip(&self, p: StripSettings) -> Result<StripSettings, SettingsError> {
+        let _o = lock(&self.order);
         let s = self.settings.update(|s| s.strip = p)?;
         self.publish(Event::Strip(s.strip.clone()));
         Ok(s.strip)
     }
 
     pub fn set_power(&self, p: PowerSettings) -> Result<PowerSettings, SettingsError> {
-        Ok(self.settings.update(|s| s.power = p)?.power)
+        let _o = lock(&self.order);
+        let s = self.settings.update(|s| s.power = p)?;
+        self.publish(Event::PowerSettings(s.power.clone()));
+        Ok(s.power)
     }
 
     pub fn set_fan(&self, index: usize, f: FanSettings) -> Result<FanSettings, SettingsError> {
@@ -191,6 +202,7 @@ impl AppState {
                 "index must be 0 or 1",
             )));
         }
+        let _o = lock(&self.order);
         let s = self.settings.update(|s| s.fans[index] = f)?;
         // A disconnected link is fine: settings are pushed again on reconnect.
         let _ = self.fans.set(s.fans.clone());
@@ -207,8 +219,8 @@ impl AppState {
     }
 
     fn refresh_fans(&self) {
-        let now = self.fans.status();
         let mut l = lock(&self.live);
+        let now = self.fans.status();
         if l.fans != now {
             l.fans = now.clone();
             drop(l);
@@ -220,6 +232,7 @@ impl AppState {
         let epoch = self.fans.connected_epoch();
         if epoch != *last_epoch {
             *last_epoch = epoch;
+            let _o = lock(&self.order);
             let _ = self.fans.set(self.settings.get().fans);
         }
         self.refresh_fans();
@@ -298,7 +311,10 @@ mod tests {
     fn put(root: &Path, rel: &str, s: &str) {
         let p = root.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, s).unwrap();
+        // atomic replace so a concurrent poll never sees a truncated file
+        let tmp = p.with_extension("tmp");
+        fs::write(&tmp, s).unwrap();
+        fs::rename(&tmp, p).unwrap();
     }
 
     fn mk(d: &Path) -> Arc<AppState> {
@@ -377,28 +393,56 @@ mod tests {
         let s = mk(d.path());
         let slow = s.subscribe();
         let fast = s.subscribe();
-        let h = std::thread::spawn(move || {
-            let mut n = 0;
-            while n < 201 {
-                match fast.recv_timeout(Duration::from_secs(2)) {
-                    Some(_) => n += 1,
-                    None => break,
-                }
+        let mut got = 0;
+        for batch in 0..4 {
+            for i in 0..50 {
+                let mut p = s.settings.get().panel;
+                p.brightness = 1 + ((batch * 50 + i) % 100) as u8;
+                s.set_panel(p).unwrap();
             }
-            n
-        });
-        for i in 0..200 {
-            let mut p = s.settings.get().panel;
-            p.brightness = 1 + (i % 100) as u8;
-            s.set_panel(p).unwrap();
-            if i % 10 == 0 {
-                sleep(Duration::from_millis(1));
-            }
+            got += fast.try_iter().count();
         }
-        assert_eq!(h.join().unwrap(), 201);
+        assert_eq!(got, 201);
         assert_eq!(slow.try_iter().count(), QUEUE);
         assert!(slow.rx.try_recv().is_err());
         assert_eq!(lock(&s.subs).len(), 1);
+    }
+
+    #[test]
+    fn concurrent_setters_publish_in_order() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let sub = s.subscribe();
+        let hs: Vec<_> = (0..8u8)
+            .map(|t| {
+                let s = s.clone();
+                std::thread::spawn(move || {
+                    for i in 0..6u8 {
+                        let mut p = s.settings.get().panel;
+                        p.brightness = 1 + t * 6 + i;
+                        s.set_panel(p).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        let last = sub.try_iter().last();
+        assert_eq!(last, Some(Event::Panel(s.settings.get().panel)));
+    }
+
+    #[test]
+    fn set_power_publishes_and_snapshot_has_it() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let sub = s.subscribe();
+        sub.recv_timeout(T);
+        let mut p = s.settings.get().power;
+        p.j1_budget_a = 6.0;
+        s.set_power(p.clone()).unwrap();
+        assert_eq!(sub.recv_timeout(T), Some(Event::PowerSettings(p.clone())));
+        assert_eq!(s.snapshot().power_settings, p);
     }
 
     #[test]
