@@ -4,7 +4,7 @@ import type { components } from '../schema.d.ts';
 
 type Req = components['schemas']['SetupRequest'];
 
-export function Setup() {
+export function Setup({ embedded = false }: { embedded?: boolean }) {
   const [f, setF] = useState({ ssid: '', psk: '', country: '', hostname: '', timezone: '', code: '' });
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
@@ -36,9 +36,10 @@ export function Setup() {
     }
   };
 
+  const Wrap = embedded ? 'div' : 'main';
   return (
-    <main>
-      <h1>pi-matrix setup</h1>
+    <Wrap>
+      {!embedded && <h1>pi-matrix setup</h1>}
       <form onSubmit={submit}>
         <label>Wi-Fi name (SSID)<input value={f.ssid} maxLength={32} autoCapitalize="none" onInput={set('ssid')} /></label>
         <label>Wi-Fi password<input type="password" value={f.psk} maxLength={63} onInput={set('psk')} /></label>
@@ -49,6 +50,6 @@ export function Setup() {
         <button disabled={busy}>Save</button>
       </form>
       <p role="status">{msg}</p>
-    </main>
+    </Wrap>
   );
 }
