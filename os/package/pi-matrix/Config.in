@@ -1,0 +1,17 @@
+config BR2_PACKAGE_PI_MATRIX
+	bool "pi-matrix"
+	depends on BR2_TOOLCHAIN_USES_GLIBC
+	depends on BR2_INIT_SYSTEMD
+	help
+	  Prebuilt pi-matrix and pi-matrix-fans binaries and their systemd
+	  units, taken from the directory in $(PIM_APP_DIR).
+
+if BR2_PACKAGE_PI_MATRIX
+
+config BR2_PACKAGE_PI_MATRIX_BROKEN_TEST
+	bool "break pi-matrix.service (rollback test)"
+	help
+	  Adds a drop-in that makes pi-matrix.service run /bin/false, so
+	  the image never becomes healthy and the A/B rollback can be tested.
+
+endif

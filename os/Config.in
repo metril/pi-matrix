@@ -1,0 +1,1 @@
+source "$BR2_EXTERNAL_PI_MATRIX_PATH/package/pi-matrix/Config.in"

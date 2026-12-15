@@ -1,0 +1,5 @@
+# Root is mounted read-only by the kernel (EROFS); all state lives on data.
+/dev/disk/by-partlabel/data  /var/lib  ext4  defaults,noatime  0 2
+tmpfs  /var/log   tmpfs  mode=0755,nosuid,nodev  0 0
+tmpfs  /var/tmp   tmpfs  mode=1777,nosuid,nodev  0 0
+tmpfs  /var/cache tmpfs  mode=0755,nosuid,nodev  0 0

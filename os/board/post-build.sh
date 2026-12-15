@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Buildroot post-build hook. $1 = target dir.
+set -euo pipefail
+target=$1
+here=$(cd "$(dirname "$0")" && pwd)
+
+cfg=$(find "$BUILD_DIR" -maxdepth 2 -path '*/linux-*/.config' | head -n1)
+[ -n "$cfg" ] || { echo "post-build: kernel .config not found" >&2; exit 1; }
+"$here/check-kernel-config.sh" "$cfg"
+
+: "${PIM_VERSION:?PIM_VERSION not set}"
+osr=$(readlink -f "$target/etc/os-release")
+sed -i -e '/^\(NAME\|ID\|PRETTY_NAME\|VERSION\|VERSION_ID\)=/d' "$osr"
+{
+  echo 'NAME="Pi Matrix OS"'
+  echo 'ID=pi-matrix-os'
+  echo "VERSION_ID=$PIM_VERSION"
+  echo "PRETTY_NAME=\"Pi Matrix OS $PIM_VERSION\""
+} >>"$osr"
+
+: "${RAUC_KEYRING:?RAUC_KEYRING not set}"
+[ -s "$RAUC_KEYRING" ] || { echo "post-build: RAUC keyring missing or empty: $RAUC_KEYRING" >&2; exit 1; }
+install -D -m 0644 "$RAUC_KEYRING" "$target/etc/rauc/keyring.pem"
