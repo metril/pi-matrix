@@ -8,4 +8,5 @@ pub mod models;
 pub mod power;
 pub mod render;
 pub mod settings;
+pub mod state;
 pub mod stats;
