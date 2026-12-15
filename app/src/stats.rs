@@ -1,0 +1,211 @@
+//! System stats read from procfs/sysfs under a configurable root.
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use utoipa::ToSchema;
+
+/// Snapshot of Pi health figures.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Stats {
+    pub temp_c: f32,
+    pub clock_mhz: f32,
+    pub core_volts: Option<f32>,
+    pub load_1m: f32,
+    pub mem_used_pct: f32,
+    pub disk_used_pct: f32,
+    /// Raw get_throttled bits.
+    pub throttled: Option<u32>,
+    pub under_voltage_now: bool,
+    pub throttled_now: bool,
+    pub uptime_s: u64,
+}
+
+pub struct StatsReader {
+    root: PathBuf,
+    data_dir: PathBuf,
+}
+
+impl StatsReader {
+    pub fn new(root: PathBuf, data_dir: PathBuf) -> Self {
+        Self { root, data_dir }
+    }
+
+    fn file(&self, rel: &str) -> Option<String> {
+        fs::read_to_string(self.root.join(rel)).ok()
+    }
+
+    fn num(&self, rel: &str) -> Option<f64> {
+        self.file(rel)?.trim().parse().ok()
+    }
+
+    fn real_root(&self) -> bool {
+        self.root == Path::new("/")
+    }
+
+    fn mem_used_pct(&self) -> f32 {
+        let Some(s) = self.file("proc/meminfo") else {
+            return 0.0;
+        };
+        let field = |name: &str| -> Option<f64> {
+            s.lines()
+                .find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
+        };
+        match (field("MemTotal"), field("MemAvailable")) {
+            (Some(t), Some(a)) if t > 0.0 => ((t - a) / t * 100.0) as f32,
+            _ => 0.0,
+        }
+    }
+
+    fn disk_used_pct(&self) -> f32 {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(c) = std::ffi::CString::new(self.data_dir.as_os_str().as_bytes()) else {
+            return 0.0;
+        };
+        // SAFETY: zeroed statvfs is a valid out-buffer; c is NUL-terminated.
+        let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut v) } != 0 || v.f_blocks == 0 {
+            return 0.0;
+        }
+        let total = v.f_blocks as f64;
+        let used = total - v.f_bfree as f64;
+        (used / (used + v.f_bavail as f64) * 100.0) as f32
+    }
+
+    fn sysfs_throttled(&self) -> Option<u32> {
+        let rd = fs::read_dir(self.root.join("sys/devices/platform/soc")).ok()?;
+        rd.flatten().find_map(|e| {
+            let s = fs::read_to_string(e.path().join("get_throttled")).ok()?;
+            u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()
+        })
+    }
+
+    /// One firmware property call via /dev/vcio; returns the message buffer.
+    fn mailbox(tag: u32, id: u32) -> Option<[u32; 8]> {
+        use std::os::fd::AsRawFd;
+        let f = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/vcio")
+            .ok()?;
+        // size, request code, tag, value size, request size, value[0..2], end tag
+        let size = if tag == 0x0003_0046 { 4 } else { 8 };
+        let mut m: [u32; 8] = [32, 0, tag, size, 0, id, 0, 0];
+        // SAFETY: IOCTL_MBOX_PROPERTY = _IOWR(100, 0, char *) with a valid 32-byte buffer.
+        let r = unsafe { libc::ioctl(f.as_raw_fd(), 0xC008_6400, m.as_mut_ptr()) };
+        (r == 0 && m[1] == 0x8000_0000).then_some(m)
+    }
+
+    fn throttled(&self) -> Option<u32> {
+        self.sysfs_throttled().or_else(|| {
+            if !self.real_root() {
+                return None;
+            }
+            Self::mailbox(0x0003_0046, 0).map(|m| m[5])
+        })
+    }
+
+    fn core_volts(&self) -> Option<f32> {
+        if !self.real_root() {
+            return None;
+        }
+        // GET_VOLTAGE (0x30003), id 1 = core; value[1] is microvolts.
+        Self::mailbox(0x0003_0003, 1).map(|m| m[6] as f32 / 1_000_000.0)
+    }
+
+    pub fn read(&self) -> Stats {
+        let throttled = self.throttled();
+        Stats {
+            temp_c: self
+                .num("sys/class/thermal/thermal_zone0/temp")
+                .map_or(f32::NAN, |v| v as f32 / 1000.0),
+            clock_mhz: self
+                .num("sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")
+                .map_or(0.0, |v| v as f32 / 1000.0),
+            core_volts: self.core_volts(),
+            load_1m: self
+                .file("proc/loadavg")
+                .and_then(|s| s.split_whitespace().next()?.parse().ok())
+                .unwrap_or(0.0),
+            mem_used_pct: self.mem_used_pct(),
+            disk_used_pct: self.disk_used_pct(),
+            throttled,
+            under_voltage_now: throttled.is_some_and(|t| t & 1 != 0),
+            throttled_now: throttled.is_some_and(|t| t & 4 != 0),
+            uptime_s: self
+                .file("proc/uptime")
+                .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
+                .map_or(0, |u| u as u64),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+
+    #[test]
+    fn reads_temp_and_clock() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        put(r, "sys/class/thermal/thermal_zone0/temp", "52300\n");
+        put(
+            r,
+            "sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq",
+            "1500000\n",
+        );
+        put(r, "proc/loadavg", "0.42 0.3 0.2 1/100 999\n");
+        put(r, "proc/uptime", "123.45 99.0\n");
+        put(
+            r,
+            "proc/meminfo",
+            "MemTotal: 1000 kB\nMemAvailable: 250 kB\n",
+        );
+        let s = StatsReader::new(r.into(), r.into()).read();
+        assert!((s.temp_c - 52.3).abs() < 0.01);
+        assert_eq!(s.clock_mhz, 1500.0);
+        assert!((s.load_1m - 0.42).abs() < 1e-6);
+        assert_eq!(s.uptime_s, 123);
+        assert!((s.mem_used_pct - 75.0).abs() < 0.01);
+        assert!(s.disk_used_pct > 0.0 && s.disk_used_pct <= 100.0);
+        assert_eq!(s.core_volts, None);
+        assert_eq!(s.throttled, None);
+    }
+
+    #[test]
+    fn throttle_bits_decoded() {
+        let d = tempfile::tempdir().unwrap();
+        put(
+            d.path(),
+            "sys/devices/platform/soc/soc:firmware/get_throttled",
+            "50005\n",
+        );
+        let s = StatsReader::new(d.path().into(), d.path().into()).read();
+        assert_eq!(s.throttled, Some(0x50005));
+        assert!(s.under_voltage_now && s.throttled_now);
+    }
+
+    #[test]
+    fn missing_files_give_defaults_not_panics() {
+        let d = tempfile::tempdir().unwrap();
+        let s = StatsReader::new(d.path().into(), d.path().join("nope")).read();
+        assert!(s.temp_c.is_nan());
+        assert_eq!(s.clock_mhz, 0.0);
+        assert_eq!(s.load_1m, 0.0);
+        assert_eq!(s.mem_used_pct, 0.0);
+        assert_eq!(s.disk_used_pct, 0.0);
+        assert_eq!(s.uptime_s, 0);
+        assert_eq!(s.throttled, None);
+        assert!(!s.under_voltage_now && !s.throttled_now);
+    }
+}
