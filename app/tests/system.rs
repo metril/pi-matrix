@@ -130,6 +130,14 @@ fn apply_runs_commands_in_order() {
         vec![
             v(&["iw", "reg", "set", "DE"]),
             v(&["hostnamectl", "set-hostname", "--transient", "pm"]),
+            v(&[
+                "nmcli",
+                "-g",
+                "GENERAL.STATE",
+                "connection",
+                "show",
+                "wifi-new"
+            ]),
             v(&["nmcli", "connection", "delete", "wifi-new"]),
             v(&[
                 "nmcli",
@@ -181,7 +189,7 @@ fn apply_wifi_only_touches_nothing_else() {
         ..Default::default()
     };
     apply_setup(&r, &p, &ops).unwrap();
-    assert_eq!(calls(&ops).len(), 6);
+    assert_eq!(calls(&ops).len(), 7);
     assert!(calls(&ops).iter().all(|c| c[0] == "nmcli"));
     assert_eq!(fs::read_dir(&p.state).unwrap().count(), 0);
 }
@@ -322,7 +330,76 @@ fn failed_up_keeps_old_profile() {
     };
     assert!(apply_setup(&r, &p, &ops).is_err());
     let c = calls(&ops.0);
-    assert!(!c
+    let has = |a: &[&str]| c.iter().any(|x| x == a);
+    assert!(!has(&["nmcli", "connection", "delete", "wifi"]));
+    assert!(has(&["nmcli", "connection", "delete", "wifi-new"]));
+    let last = c.last().unwrap();
+    assert_eq!(
+        last,
+        &["nmcli", "--wait", "30", "connection", "up", "setup-ap"]
+    );
+}
+
+struct FailOn(FakeOps, &'static str);
+impl SystemOps for FailOn {
+    fn run(&self, a: &[&str]) -> Result<(), String> {
+        self.0.run(a)?;
+        if a.contains(&self.1) {
+            Err("boom".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn rename_failure_retries_once_and_keeps_profile() {
+    let (_d, p) = paths();
+    let ops = FailOn(FakeOps::default(), "modify");
+    let r = SetupRequest {
+        wifi: wifi("home", "password1"),
+        ..Default::default()
+    };
+    assert!(apply_setup(&r, &p, &ops).is_err());
+    let c = calls(&ops.0);
+    let n = |w: &str| c.iter().filter(|x| x.contains(&w.to_string())).count();
+    assert_eq!(n("modify"), 2);
+    // the new profile is only deleted once, before it was built
+    let del = ["nmcli", "connection", "delete", "wifi-new"];
+    assert_eq!(c.iter().filter(|x| x[..] == del).count(), 1);
+}
+
+#[test]
+fn live_wifi_new_is_treated_as_old_profile() {
+    let (_d, p) = paths();
+    let ops = FakeOps::default();
+    ops.active.lock().unwrap().push("wifi-new".into());
+    let r = SetupRequest {
+        wifi: wifi("home", "password1"),
+        ..Default::default()
+    };
+    apply_setup(&r, &p, &ops).unwrap();
+    let c = calls(&ops);
+    let del = |n: &str| {
+        c.iter()
+            .position(|x| x == &["nmcli", "connection", "delete", n])
+    };
+    let up = c
         .iter()
-        .any(|x| x == &["nmcli", "connection", "delete", "wifi"]));
+        .position(|x| x.contains(&"up".to_string()))
+        .unwrap();
+    // the live profile survives until the replacement is up
+    assert!(del("wifi-new").unwrap() > up);
+    assert!(c.iter().any(|x| x.contains(&"wifi-new2".to_string())));
+    assert_eq!(
+        c.last().unwrap(),
+        &[
+            "nmcli",
+            "connection",
+            "modify",
+            "wifi-new2",
+            "connection.id",
+            "wifi"
+        ]
+    );
 }
