@@ -16,14 +16,16 @@ use utoipa::ToSchema;
 pub struct Health {
     pub ok: bool,
     pub version: String,
+    pub unit_id: String,
 }
 
 #[utoipa::path(get, path = "/health", tag = "system", security(()),
     responses((status = 200, body = Health)))]
-pub async fn health() -> Json<Health> {
+pub async fn health(State(c): State<Shared>) -> Json<Health> {
     Json(Health {
         ok: true,
         version: env!("CARGO_PKG_VERSION").into(),
+        unit_id: c.cfg.unit_id.clone(),
     })
 }
 
