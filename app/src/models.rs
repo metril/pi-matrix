@@ -50,7 +50,7 @@ impl Validate for Rgb {
 pub const MAX_TEXT_CHARS: usize = 200;
 
 /// Serialized `type` tags of `Content`, in declaration order (checked by a unit test).
-pub const CONTENT_TYPES: [&str; 4] = ["blank", "solid", "text", "test_pattern"];
+pub const CONTENT_TYPES: [&str; 6] = ["blank", "solid", "text", "test_pattern", "page", "playlist"];
 /// Serialized names of `StripEffect`, in declaration order (checked by a unit test).
 pub const STRIP_EFFECTS: [&str; 3] = ["solid", "rainbow", "breathe"];
 
@@ -61,10 +61,21 @@ pub enum Content {
     Solid { color: Rgb },
     Text { text: String, color: Rgb },
     TestPattern,
+    Page { id: String },
+    Playlist { id: String },
 }
 
 impl Validate for Content {
     fn validate(&self) -> Result<(), FieldError> {
+        if let Content::Page { id } | Content::Playlist { id } = self {
+            let ok = (1..=32).contains(&id.len())
+                && id.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
+                });
+            if !ok {
+                return Err(FieldError::new("id", "must match [a-z0-9_-]{1,32}"));
+            }
+        }
         if let Content::Text { text, .. } = self {
             if text.chars().count() > MAX_TEXT_CHARS {
                 return Err(FieldError::new("text", "at most 200 characters"));
@@ -403,6 +414,8 @@ mod name_tests {
                 Content::Solid { .. } => 1,
                 Content::Text { .. } => 2,
                 Content::TestPattern => 3,
+                Content::Page { .. } => 4,
+                Content::Playlist { .. } => 5,
             }
         }
         fn e_idx(e: StripEffect) -> usize {
@@ -421,8 +434,69 @@ mod name_tests {
                 color: rgb,
             },
             Content::TestPattern,
+            Content::Page { id: String::new() },
+            Content::Playlist { id: String::new() },
         ];
         assert_eq!(cs.len(), CONTENT_TYPES.len());
+        {
+            use crate::library::{PageKind as K, PAGE_TYPES};
+            fn k_idx(k: &K) -> usize {
+                match k {
+                    K::Text { .. } => 0,
+                    K::Value { .. } => 1,
+                    K::Icon { .. } => 2,
+                    K::Image { .. } => 3,
+                    K::Progress { .. } => 4,
+                    K::Graph { .. } => 5,
+                    K::Clock { .. } => 6,
+                }
+            }
+            let s = String::new;
+            let ks = [
+                K::Text {
+                    text: s(),
+                    color: rgb,
+                    icon: None,
+                },
+                K::Value {
+                    label: s(),
+                    value: s(),
+                    unit: s(),
+                    color: rgb,
+                    icon: None,
+                },
+                K::Icon {
+                    icon: s(),
+                    text: None,
+                    color: rgb,
+                },
+                K::Image { media: s() },
+                K::Progress {
+                    label: s(),
+                    percent: 0.0,
+                    color: rgb,
+                    bar: rgb,
+                },
+                K::Graph {
+                    label: s(),
+                    points: vec![],
+                    color: rgb,
+                    min: None,
+                    max: None,
+                },
+                K::Clock {
+                    h24: true,
+                    seconds: true,
+                    date: true,
+                    color: rgb,
+                },
+            ];
+            assert_eq!(ks.len(), PAGE_TYPES.len());
+            for k in &ks {
+                let v = serde_json::to_value(k).unwrap();
+                assert_eq!(v["type"], PAGE_TYPES[k_idx(k)]);
+            }
+        }
         for c in &cs {
             let v = serde_json::to_value(c).unwrap();
             assert_eq!(v["type"], CONTENT_TYPES[c_idx(c)]);

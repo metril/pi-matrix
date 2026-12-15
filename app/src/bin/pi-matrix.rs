@@ -4,6 +4,8 @@ use pi_matrix::api::{router_and_watcher, ApiConfig};
 use pi_matrix::engine::Engine;
 use pi_matrix::fanlink::FanClient;
 use pi_matrix::hw::{Panel, Strip};
+use pi_matrix::library::LibraryStore;
+use pi_matrix::media::MediaStore;
 use pi_matrix::settings::SettingsStore;
 use pi_matrix::state::AppState;
 use pi_matrix::stats::StatsReader;
@@ -80,7 +82,13 @@ fn main() {
 
     let settings = SettingsStore::open(&data);
     let fans = FanClient::connect(&run.join("fans.sock"), Duration::from_secs(1));
-    let state = AppState::new(settings, fans, StatsReader::new("/".into(), data.clone()));
+    let state = AppState::new(
+        settings,
+        fans,
+        StatsReader::new("/".into(), data.clone()),
+        LibraryStore::open(&data),
+        MediaStore::open(&data),
+    );
     state.start_pollers(Duration::from_secs(1));
 
     let (panel, strip) = match outputs() {

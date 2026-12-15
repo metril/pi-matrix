@@ -40,7 +40,27 @@ pub struct PanelSize {
 }
 
 #[derive(Serialize, ToSchema)]
+pub struct Limits {
+    pub upload_bytes: u64,
+    pub media_items: u32,
+    pub media_bytes: u64,
+    pub pages: u32,
+    pub playlists: u32,
+    pub playlist_items: u32,
+    pub notifications: u32,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct MediaUsage {
+    pub items: u32,
+    pub bytes: u64,
+}
+
+#[derive(Serialize, ToSchema)]
 pub struct Capabilities {
+    pub page_types: Vec<String>,
+    pub limits: Limits,
+    pub media_used: MediaUsage,
     pub content_types: Vec<String>,
     pub strip_effects: Vec<String>,
     pub panel: PanelSize,
@@ -53,7 +73,20 @@ pub struct Capabilities {
 #[utoipa::path(get, path = "/capabilities", tag = "state", security(("bearer" = [])),
     responses((status = 200, body = Capabilities), (status = 401, body = ErrorBody)))]
 pub async fn capabilities(State(c): State<Shared>) -> Json<Capabilities> {
+    let quota = crate::media::Quota::default();
+    let (items, bytes) = c.state.media.usage();
     Json(Capabilities {
+        page_types: crate::library::PAGE_TYPES.map(String::from).into(),
+        limits: Limits {
+            upload_bytes: crate::media::MAX_UPLOAD as u64,
+            media_items: quota.items as u32,
+            media_bytes: quota.bytes,
+            pages: crate::library::MAX_PAGES as u32,
+            playlists: crate::library::MAX_PLAYLISTS as u32,
+            playlist_items: crate::library::MAX_ITEMS as u32,
+            notifications: crate::display::MAX_QUEUE as u32,
+        },
+        media_used: MediaUsage { items, bytes },
         content_types: CONTENT_TYPES.map(String::from).into(),
         strip_effects: STRIP_EFFECTS.map(String::from).into(),
         panel: PanelSize {
@@ -108,6 +141,20 @@ pub async fn put_power(
     Body(p): Body<PowerSettings>,
 ) -> Result<Json<PowerSettings>, ApiError> {
     blocking(move || c.state.set_power(p)).await
+}
+
+#[utoipa::path(get, path = "/fans/{n}", tag = "settings", security(("bearer" = [])),
+    params(("n" = u32, Path, description = "Fan number, 1 or 2")),
+    responses((status = 200, body = FanSettings), (status = 401, body = ErrorBody),
+        (status = 404, body = ErrorBody, description = "n is not 1 or 2")))]
+pub async fn get_fan(
+    State(c): State<Shared>,
+    Path(n): Path<String>,
+) -> Result<Json<FanSettings>, ApiError> {
+    match n.parse::<usize>() {
+        Ok(n @ 1..=2) => Ok(Json(c.state.settings.get().fans[n - 1].clone())),
+        _ => Err(ApiError::Status(StatusCode::NOT_FOUND)),
+    }
 }
 
 #[utoipa::path(put, path = "/fans/{n}", tag = "settings", security(("bearer" = [])),
