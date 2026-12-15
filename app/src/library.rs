@@ -186,15 +186,18 @@ fn check_len_nl(field: &str, s: &str, max: usize, nl: bool) -> Result<(), LibErr
     Ok(())
 }
 
-fn check_icon(icon: &str) -> Result<(), LibError> {
+fn check_icon(icon: &str, exists: &dyn Fn(&str) -> bool) -> Result<(), LibError> {
     if icon.is_empty() || icon.chars().count() > 32 {
         return Err(bad("icon", "1-32 characters"));
+    }
+    if !exists(icon) {
+        return Err(bad("icon", "unknown media"));
     }
     Ok(())
 }
 
-fn check_opt_icon(icon: &Option<String>) -> Result<(), LibError> {
-    icon.as_deref().map_or(Ok(()), check_icon)
+fn check_opt_icon(icon: &Option<String>, exists: &dyn Fn(&str) -> bool) -> Result<(), LibError> {
+    icon.as_deref().map_or(Ok(()), |i| check_icon(i, exists))
 }
 
 fn check_points(points: &[f32]) -> Result<(), LibError> {
@@ -230,7 +233,7 @@ pub fn validate_page(p: &Page, media_exists: &dyn Fn(&str) -> bool) -> Result<()
     match &p.kind {
         PageKind::Text { text, icon, .. } => {
             check_len_nl("text", text, 200, true)?;
-            check_opt_icon(icon)
+            check_opt_icon(icon, media_exists)
         }
         PageKind::Value {
             label,
@@ -242,10 +245,10 @@ pub fn validate_page(p: &Page, media_exists: &dyn Fn(&str) -> bool) -> Result<()
             check_len("label", label, 32)?;
             check_len("value", value, 16)?;
             check_len("unit", unit, 8)?;
-            check_opt_icon(icon)
+            check_opt_icon(icon, media_exists)
         }
         PageKind::Icon { icon, text, .. } => {
-            check_icon(icon)?;
+            check_icon(icon, media_exists)?;
             text.as_deref()
                 .map_or(Ok(()), |t| check_len_nl("text", t, 64, true))
         }

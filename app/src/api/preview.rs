@@ -1,5 +1,5 @@
 use super::{ApiError, Body, ErrorBody, Shared};
-use crate::library::{validate_page, Page, PageKind};
+use crate::library::{validate_page, Page};
 use crate::media::{Decoded, MediaStore};
 use crate::models::FieldError;
 use crate::pages::{render_page, LocalTime, MediaSource, RenderCtx};
@@ -59,7 +59,9 @@ pub async fn get_preview(
     let k = scale(&q)?;
     let mut f = c.state.preview_frame();
     apply_white_balance(&mut f, c.state.settings.get().panel.white_balance);
-    to_png(&f, k)
+    tokio::task::spawn_blocking(move || to_png(&f, k))
+        .await
+        .map_err(|e| ApiError::Server(e.to_string()))?
 }
 
 /// Decodes on demand so a one-off preview is complete at once.
@@ -86,14 +88,6 @@ pub async fn post_preview(
     tokio::task::spawn_blocking(move || {
         let m = &c.state.media;
         validate_page(&page, &|id| m.exists(id))?;
-        let icon = match &page.kind {
-            PageKind::Text { icon, .. } | PageKind::Value { icon, .. } => icon.as_deref(),
-            PageKind::Icon { icon, .. } => Some(icon.as_str()),
-            _ => None,
-        };
-        if icon.is_some_and(|i| !m.exists(i)) {
-            return Err(ApiError::Field(FieldError::new("icon", "unknown media")));
-        }
         let mut f = Frame::blank();
         let ctx = RenderCtx {
             media: &Blocking(m),

@@ -378,9 +378,26 @@ impl AppState {
         media: Prepared,
     ) -> Result<(), BackupError> {
         let _o = lock(&self.order);
-        self.media.replace(media)?;
-        self.library.replace(lib)?;
-        let s = self.settings.update(|s| *s = settings)?;
+        let prev_lib = (*self.library.get()).clone();
+        let prev_set = self.settings.get();
+        let staged = self.media.stage(media)?;
+        if let Err(e) = self.library.replace(lib) {
+            staged.abort();
+            return Err(e.into());
+        }
+        let s = match self.settings.update(|s| *s = settings) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = self.library.replace(prev_lib);
+                staged.abort();
+                return Err(e.into());
+            }
+        };
+        if let Err(e) = staged.commit() {
+            let _ = self.library.replace(prev_lib);
+            let _ = self.settings.update(|s| *s = prev_set);
+            return Err(e.into());
+        }
         let _ = self.fans.set(s.fans.clone());
         self.refresh_fans();
         let mut l = lock(&self.live);
@@ -388,6 +405,18 @@ impl AppState {
         let full = Event::Full(self.snap(&l));
         self.publish(full);
         Ok(())
+    }
+
+    /// Settings, library and persistent media as of one moment.
+    pub(crate) fn backup_snapshot(
+        &self,
+    ) -> (crate::models::Settings, Library, Vec<(MediaInfo, Vec<u8>)>) {
+        let _o = lock(&self.order);
+        (
+            self.settings.get(),
+            (*self.library.get()).clone(),
+            self.media.snapshot(),
+        )
     }
 
     pub fn notify(&self, n: Notification) -> Result<u64, NotifyError> {
@@ -871,5 +900,69 @@ mod tests {
         let again = LibraryStore::open(&d.path().join("data"));
         let page = again.get().pages[0].clone();
         assert!(matches!(page.kind, PageKind::Text { ref text, .. } if text == "live"));
+    }
+
+    #[test]
+    fn restore_failure_after_media_step_changes_nothing() {
+        use crate::backup::{export, import};
+        let d = tempfile::tempdir().unwrap();
+        let a = mk(&d.path().join("a"));
+        let png = {
+            let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([9, 0, 0, 255]));
+            let mut o = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut o, image::ImageFormat::Png).unwrap();
+            o.into_inner()
+        };
+        let m = a.add_media(&png, "p", false).unwrap();
+        a.put_page(Page {
+            id: "i".into(),
+            name: "i".into(),
+            duration_s: 5,
+            kind: PageKind::Image {
+                media: m.id.clone(),
+            },
+        })
+        .unwrap();
+        let backup = export(&a);
+
+        let b = mk(&d.path().join("b"));
+
+        let other = {
+            let img = image::RgbaImage::from_pixel(5, 5, image::Rgba([0, 9, 0, 255]));
+            let mut o = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut o, image::ImageFormat::Png).unwrap();
+            o.into_inner()
+        };
+        let om = b.add_media(&other, "o", false).unwrap();
+        let files = |p: &Path| {
+            let mut v: Vec<_> = fs::read_dir(p.join("data/media"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            v.sort();
+            v
+        };
+        let bp = d.path().join("b");
+        let before = (
+            files(&bp),
+            b.media.list(),
+            b.library.get(),
+            b.settings.get(),
+        );
+        // Make the library write fail: the target of the rename is a non-empty directory.
+        let lib = bp.join("data/library.json");
+        fs::create_dir_all(lib.join("x")).unwrap();
+        let r = import(&b, backup);
+        assert!(matches!(r, Err(crate::backup::BackupError::Io(_))), "{r:?}");
+        assert_eq!(
+            (
+                files(&bp),
+                b.media.list(),
+                b.library.get(),
+                b.settings.get()
+            ),
+            before
+        );
+        assert!(b.media.exists(&om.id) && !b.media.exists(&m.id));
     }
 }
