@@ -5,7 +5,7 @@ setup() {
   T=$BATS_TEST_DIRNAME
   export PIM_ROOT=$BATS_TEST_TMPDIR/root STUB_LOG=$BATS_TEST_TMPDIR/log PIM_ONCE=1
   S=$BATS_TEST_TMPDIR/s; B=$BATS_TEST_TMPDIR/bin
-  mkdir -p "$S" "$B" "$PIM_ROOT/proc/device-tree"
+  mkdir -p "$S" "$B" "$PIM_ROOT/proc/device-tree" "$PIM_ROOT/sys/class/net/wlan0"
   export S
   export PATH=$B:$T/stubs:$PATH
   : >"$STUB_LOG"
@@ -46,7 +46,7 @@ uplink() { echo 'default via 192.0.2.1 dev eth0' >"$BATS_TEST_TMPDIR/ip4"; expor
 
 @test "ap_up_after_60s_and_json_written" {
   tick 1000; tick 1060
-  grep -q 'connection add type wifi.*con-name setup-ap.*ssid pi-matrix-ef12.*ipv4.method shared' "$STUB_LOG"
+  grep -q 'connection add save no type wifi.*con-name setup-ap.*ssid pi-matrix-ef12.*ipv4.method shared ipv4.addresses 10.42.0.1/24' "$STUB_LOG"
   grep -q 'connection up setup-ap' "$STUB_LOG"
   [ "$(jq -r .ssid "$J")" = pi-matrix-ef12 ]
   jq -re .psk "$J" | grep -Eqx '[a-hjkmnp-z2-9]{10}'
@@ -78,6 +78,7 @@ uplink() { echo 'default via 192.0.2.1 dev eth0' >"$BATS_TEST_TMPDIR/ip4"; expor
   tick 1660   # AP up for 10 min, no station
   [ ! -e "$S/ap" ]
   [ ! -e "$J" ]
+  grep -q 'connection up wifi' "$STUB_LOG"
   tick 1700   # inside the 60 s window
   [ ! -e "$S/ap" ]
   tick 1720   # window over
@@ -105,4 +106,28 @@ uplink() { echo 'default via 192.0.2.1 dev eth0' >"$BATS_TEST_TMPDIR/ip4"; expor
   [ "$(jq -r .psk "$J")" = hunter2xyz ]
   [ "$(jq -r .ssid "$J")" = pi-matrix-ef12 ]
   grep -q 'nmcli -s -g 802-11-wireless-security.psk connection show setup-ap' "$STUB_LOG"
+}
+
+@test "wifi_new_counts_as_saved_wifi" {
+  sed -i 's/echo wifi;/echo wifi-new;/' "$B/nmcli"
+  : >"$S/wifi"
+  tick 1000; tick 1060; tick 1660
+  [ ! -e "$S/ap" ]
+}
+
+@test "no_wlan_no_attempt" {
+  rmdir "$PIM_ROOT/sys/class/net/wlan0"
+  tick 1000; tick 1060; tick 1100
+  run ! grep -q 'connection add' "$STUB_LOG"
+}
+
+@test "failed_up_backs_off_60s" {
+  # shellcheck disable=SC2016
+  sed -i 's|\*"connection up setup-ap"\*) : >"\$S/ap" ;;|*"connection up setup-ap"*) exit 1 ;;|' "$B/nmcli"
+  tick 1000; tick 1060
+  [ "$(grep -c 'connection add' "$STUB_LOG")" = 1 ]
+  tick 1065; tick 1119
+  [ "$(grep -c 'connection add' "$STUB_LOG")" = 1 ]
+  tick 1120
+  [ "$(grep -c 'connection add' "$STUB_LOG")" = 2 ]
 }
