@@ -55,7 +55,7 @@ pub fn panel_flags(extra: &[String]) -> Result<Vec<String>, String> {
         "--led-rows=64",
         "--led-cols=64",
         "--led-chain=2",
-        "--led-slowdown-gpio=4",
+        "--led-slowdown-gpio=5",
         "--led-panel-type=FM6126A",
         "--led-brightness=50",
         "--led-no-drop-privs",
