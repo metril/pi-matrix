@@ -60,7 +60,7 @@ impl Notification {
 pub struct NotificationInfo {
     pub id: u64,
     pub notification: Notification,
-    /// Milliseconds since boot; `None` while still queued.
+    /// Milliseconds since the controller started; `None` while still queued.
     pub shown_at: Option<u64>,
 }
 
@@ -189,8 +189,12 @@ impl Display {
     }
 
     pub fn dismiss(&mut self, id: u64) -> bool {
+        self.dismiss_at(Instant::now(), id)
+    }
+
+    pub fn dismiss_at(&mut self, now: Instant, id: u64) -> bool {
         if self.showing.as_ref().is_some_and(|s| s.id == id) {
-            self.finish_showing();
+            self.finish_showing(now);
             return true;
         }
         let before = self.queue.len();
@@ -199,15 +203,21 @@ impl Display {
     }
 
     pub fn clear(&mut self) {
+        self.clear_at(Instant::now());
+    }
+
+    pub fn clear_at(&mut self, now: Instant) {
         self.queue.clear();
         if self.showing.is_some() {
-            self.finish_showing();
+            self.finish_showing(now);
         }
     }
 
-    fn finish_showing(&mut self) {
+    /// Ends the showing notification; the playlist pause ends at `now`, or at the planned end if earlier.
+    fn finish_showing(&mut self, now: Instant) {
         if let Some(s) = self.showing.take() {
-            let end = s.start + Duration::from_secs(u64::from(s.n.duration_s));
+            let planned = s.start + Duration::from_secs(u64::from(s.n.duration_s));
+            let end = planned.min(now.max(s.start));
             if let Some(p) = &mut self.pause {
                 p.1 = end;
             }
@@ -244,7 +254,7 @@ impl Display {
     ) -> (Drawable, Instant, DisplayStatus) {
         if let Some(s) = &self.showing {
             if now >= s.start + Duration::from_secs(u64::from(s.n.duration_s)) {
-                self.finish_showing();
+                self.finish_showing(now);
             }
         }
         if self.showing.is_none() {
@@ -293,6 +303,9 @@ impl Display {
         lib: &Library,
     ) -> (Drawable, Instant, DisplayStatus) {
         let t0 = self.base_start(now, base);
+        if !matches!(base, Content::Playlist { .. }) {
+            self.pl = None;
+        }
         let blank = |source, page, playlist| {
             (
                 Drawable::Content(Content::Blank),
@@ -545,6 +558,29 @@ mod tests {
         assert_eq!(r.2.source, Source::Playlist);
         assert_eq!(shown_text(&d.resolve(at(t0, 12), &pl(), &l).0), "a");
         assert_eq!(shown_text(&d.resolve(at(t0, 13), &pl(), &l).0), "b");
+    }
+
+    #[test]
+    fn early_dismiss_resumes_playlist_immediately() {
+        let l = lib(&[("a", None), ("b", None)], &[("a", 10), ("b", 10)]);
+        let (mut d, t0) = (Display::new(), Instant::now());
+        d.resolve(t0, &pl(), &l);
+        let id = d.notify(note("long", 60, false)).unwrap();
+        d.resolve(at(t0, 2), &pl(), &l);
+        assert!(d.dismiss_at(at(t0, 3), id));
+        // playlist was 2 s into item a; paused 1 s -> a until t=11, b from 11
+        assert_eq!(shown_text(&d.resolve(at(t0, 4), &pl(), &l).0), "a");
+        assert_eq!(shown_text(&d.resolve(at(t0, 10), &pl(), &l).0), "a");
+        let r = d.resolve(at(t0, 11), &pl(), &l);
+        assert_eq!(shown_text(&r.0), "b");
+        // clear behaves the same
+        let id2 = d.notify(note("long", 60, false)).unwrap();
+        d.resolve(at(t0, 12), &pl(), &l);
+        let _ = id2;
+        d.clear_at(at(t0, 13));
+        let r = d.resolve(at(t0, 14), &pl(), &l);
+        assert_eq!(r.2.source, Source::Playlist);
+        assert_eq!(r.1, at(t0, 12));
     }
 
     #[test]

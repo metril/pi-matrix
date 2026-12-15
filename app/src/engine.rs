@@ -82,9 +82,11 @@ struct Buffers {
     strip: [[u8; 3]; STRIP_LEDS],
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tick(
     fi: &FrameInputs,
     now: Instant,
+    start: Instant,
     media: &dyn MediaSource,
     want_preview: bool,
     bufs: &mut Buffers,
@@ -110,7 +112,11 @@ fn tick(
         frame.px.fill([0; 3]);
     }
     if ss.on {
-        strip_pixels(ss, t_ms, spx);
+        strip_pixels(
+            ss,
+            now.saturating_duration_since(start).as_millis() as u64,
+            spx,
+        );
     } else {
         spx.fill([0; 3]);
     }
@@ -155,7 +161,8 @@ impl Engine {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let thread = spawn(move || {
-            let mut next = Instant::now();
+            let start = Instant::now();
+            let mut next = start;
             let mut last_pub: Option<Instant> = None;
             let mut last_frame: Option<Instant> = None;
             let mut bufs = Buffers {
@@ -168,6 +175,7 @@ impl Engine {
                 let (status, preview) = tick(
                     &inputs.frame_inputs(),
                     now,
+                    start,
                     inputs.media(),
                     want,
                     &mut bufs,
@@ -479,5 +487,45 @@ mod tests {
         let mut want = Frame::blank();
         render_content(&white(), 0, &mut want);
         assert_eq!(inp.frame.lock().unwrap().clone(), Some(want));
+    }
+
+    #[test]
+    fn strip_time_independent_of_item_start() {
+        let ss = StripSettings {
+            on: true,
+            effect: StripEffect::Rainbow,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let now = start + Duration::from_millis(1500);
+        let mut got = [[[0u8; 3]; STRIP_LEDS]; 2];
+        for (k, t0) in [start, now].into_iter().enumerate() {
+            let fi = FrameInputs {
+                panel: PanelSettings::default(),
+                shown: Drawable::Content(Content::Blank),
+                t0,
+                strip: ss.clone(),
+                power: PowerSettings::default(),
+            };
+            let mut bufs = Buffers {
+                frame: Frame::blank(),
+                strip: [[0; 3]; STRIP_LEDS],
+            };
+            tick(
+                &fi,
+                now,
+                start,
+                &NoMedia,
+                false,
+                &mut bufs,
+                &mut FakePanel::new(),
+                &mut FakeStrip::new(),
+            );
+            got[k] = bufs.strip;
+        }
+        assert_eq!(got[0], got[1]);
+        let mut want = [[0u8; 3]; STRIP_LEDS];
+        strip_pixels(&ss, 1500, &mut want);
+        assert_eq!(got[0], want);
     }
 }
