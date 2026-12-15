@@ -11,7 +11,7 @@ setup() {
   M=$PIM_ROOT/var/lib/pi-matrix-os/update-pending
   mkdir -p "$PIM_ROOT/proc" "${M%/*}"
   echo "console=tty1 root=PARTUUID=x ro rauc.slot=A quiet" >"$PIM_ROOT/proc/cmdline"
-  echo 1000 >"$BATS_TEST_TMPDIR/clock"
+  echo "1000.00 2000.00" >"$PIM_ROOT/proc/uptime"
   echo "default via 192.0.2.1 dev eth0" >"$BATS_TEST_TMPDIR/route"
 }
 
@@ -59,6 +59,14 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
   run_mg
   [ ! -e "$M" ]
   grep -q '^rauc status mark-good' "$STUB_LOG"
+}
+
+@test "deadline_uses_uptime_not_wall_clock" {
+  # wall clock frozen at 1 (as after an NTP step); the deadline must still fire from uptime
+  printf '#!/bin/sh\necho 1\n' >"$BATS_TEST_TMPDIR/date"; chmod +x "$BATS_TEST_TMPDIR/date"
+  echo A >"$M"
+  PATH=$BATS_TEST_TMPDIR:$PATH run_mg
+  grep -q '^rauc status mark-bad booted' "$STUB_LOG"
 }
 
 @test "mark_good_failure_keeps_marker" {

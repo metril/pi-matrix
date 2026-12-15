@@ -13,7 +13,6 @@ OFFLINE_GRACE=60
 RETRY_AFTER=600
 IFACE=wlan0
 
-now() { echo "${PIM_NOW:-$(date +%s)}"; }
 ap_active() { nmcli -t -f NAME connection show --active 2>/dev/null | grep -qx setup-ap; }
 has_saved_wifi() { nmcli -t -f NAME connection show 2>/dev/null | grep -Eqx 'wifi(-new2?)?'; }
 has_station() { [ -n "$(iw dev "$IFACE" station dump 2>/dev/null)" ]; }

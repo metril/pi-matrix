@@ -16,3 +16,6 @@ has_uplink() {
     awk -v d="$_ap" 'NF { if (d != "") for (i = 1; i < NF; i++) if ($i == "dev" && $(i+1) == d) next; print }')
   [ -n "$_routes" ]
 }
+
+# Monotonic seconds (uptime; the Pi has no RTC, so wall time can step). PIM_NOW overrides for tests.
+now() { [ -z "${PIM_NOW:-}" ] || { echo "$PIM_NOW"; return; }; cut -d. -f1 "$PIM_ROOT/proc/uptime"; }
