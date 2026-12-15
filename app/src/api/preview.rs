@@ -13,6 +13,7 @@ use std::sync::Arc;
 use utoipa::IntoParams;
 
 #[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct PreviewQuery {
     /// Integer 1-8, default 4.
     #[param(value_type = Option<u32>)]

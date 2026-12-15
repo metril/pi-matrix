@@ -26,6 +26,7 @@ async fn routes_need_token() {
         ("PUT", "/panel"),
         ("PUT", "/strip"),
         ("PUT", "/fans/1"),
+        ("GET", "/fans/1"),
         ("PUT", "/power"),
         ("POST", "/system/reboot"),
         ("GET", "/events"),
@@ -228,6 +229,30 @@ async fn fan_3_is_404() {
             .unwrap();
         assert_eq!(r.status(), want, "fan {n}");
     }
+}
+
+#[tokio::test]
+async fn get_fan_returns_stored_settings() {
+    let s = start().await;
+    let t = s.token().await;
+    let want = serde_json::to_value(s.state.settings.get().fans[1].clone()).unwrap();
+    let r = s
+        .http
+        .get(s.url("/fans/2"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.json::<Value>().await.unwrap(), want);
+    let r = s
+        .http
+        .get(s.url("/fans/3"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
 }
 
 #[tokio::test]
