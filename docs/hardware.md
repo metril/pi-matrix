@@ -37,7 +37,7 @@ Hardware: Raspberry Pi 4, RGB Matrix Adapter V3.8 (HUB75), two 64x64 HUB75 panel
 
 ## Panels
 
-Flags: gpio mapping `regular`, rows 64, cols 64, chain 2, slowdown 4, brightness cap 50 (percent).
+Flags: gpio mapping `regular`, rows 64, cols 64, chain 2, slowdown 4, panel type `FM6126A` (without it the panels show snow; slowdown 5 also clears it but lowers refresh), brightness cap 50 (percent).
 
 ## Strip
 
