@@ -84,9 +84,26 @@ impl SettingsStore {
 
 /// Write `value` as pretty JSON to `dir/file` via temp file, fsync and rename.
 pub(crate) fn write_json_atomic<T: Serialize>(dir: &Path, file: &str, value: &T) -> io::Result<()> {
+    write_json_atomic_mode(dir, file, value, 0o644)
+}
+
+/// Like `write_json_atomic`, creating the file with permission bits `mode` (before umask).
+pub(crate) fn write_json_atomic_mode<T: Serialize>(
+    dir: &Path,
+    file: &str,
+    value: &T,
+    mode: u32,
+) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
     let tmp = dir.join(format!("{file}.tmp"));
     let json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
-    let mut f = File::create(&tmp)?;
+    // A stale temp file would keep its old mode.
+    let _ = fs::remove_file(&tmp);
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp)?;
     f.write_all(&json)?;
     f.sync_all()?;
     drop(f);

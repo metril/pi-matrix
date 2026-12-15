@@ -1,8 +1,11 @@
 use super::{ApiError, Body, ErrorBody, Shared};
-use crate::models::{FanSettings, FieldError, PanelSettings, PowerSettings, StripSettings};
+use crate::models::{
+    FanSettings, FieldError, PanelSettings, PowerSettings, StripSettings, CONTENT_TYPES,
+    STRIP_EFFECTS,
+};
 use crate::settings::SettingsError;
 use crate::state::FullState;
-use axum::extract::{Path, State};
+use axum::extract::{FromRequest, Path, Request, State};
 use axum::http::StatusCode;
 use axum::Json;
 use serde::Serialize;
@@ -51,10 +54,8 @@ pub struct Capabilities {
     responses((status = 200, body = Capabilities), (status = 401, body = ErrorBody)))]
 pub async fn capabilities(State(c): State<Shared>) -> Json<Capabilities> {
     Json(Capabilities {
-        content_types: ["blank", "solid", "text", "test_pattern"]
-            .map(String::from)
-            .into(),
-        strip_effects: ["solid", "rainbow", "breathe"].map(String::from).into(),
+        content_types: CONTENT_TYPES.map(String::from).into(),
+        strip_effects: STRIP_EFFECTS.map(String::from).into(),
         panel: PanelSize {
             width: 128,
             height: 64,
@@ -110,20 +111,23 @@ pub async fn put_power(
 }
 
 #[utoipa::path(put, path = "/fans/{n}", tag = "settings", security(("bearer" = [])),
-    params(("n" = u32, Path, description = "Fan number, 1 or 2")),
+    params(("n" = u32, Path, description = "Fan number, 1 or 2; checked before the body")),
     request_body = FanSettings,
     responses((status = 200, body = FanSettings), (status = 401, body = ErrorBody),
-        (status = 404, body = ErrorBody, description = "n is not 1 or 2"),
+        (status = 404, body = ErrorBody, description = "n is not 1 or 2 (also when non-numeric)"),
         (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
 pub async fn put_fan(
     State(c): State<Shared>,
-    Path(n): Path<u32>,
-    Body(f): Body<FanSettings>,
+    Path(n): Path<String>,
+    req: Request,
 ) -> Result<Json<FanSettings>, ApiError> {
-    if !(1..=2).contains(&n) {
-        return Err(ApiError::Status(StatusCode::NOT_FOUND));
-    }
-    blocking(move || c.state.set_fan(n as usize - 1, f)).await
+    // Check n before the body so a bad fan is a 404 whatever the body says.
+    let n = match n.parse::<usize>() {
+        Ok(n @ 1..=2) => n,
+        _ => return Err(ApiError::Status(StatusCode::NOT_FOUND)),
+    };
+    let Body(f) = Body::<FanSettings>::from_request(req, &()).await?;
+    blocking(move || c.state.set_fan(n - 1, f)).await
 }
 
 #[utoipa::path(post, path = "/system/reboot", tag = "system", security(("bearer" = [])),

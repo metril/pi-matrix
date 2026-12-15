@@ -186,7 +186,7 @@ async fn wrong_code_403_and_lockout() {
 async fn pair_start_rate_limited() {
     let s = start().await;
     for _ in 0..5 {
-        s.code().await;
+        s.token().await;
     }
     let r = s.http.post(s.url("/pair/start")).send().await.unwrap();
     assert_eq!(r.status(), 429);
@@ -360,4 +360,175 @@ fn openapi_is_fresh() {
         want.trim_end(),
         "app/openapi.json is stale: run `cargo run --bin openapi > openapi.json` in app/"
     );
+}
+
+async fn post_pair(s: &Srv, code: &str) -> u16 {
+    s.http
+        .post(s.url("/pair"))
+        .json(&json!({"code": code, "name": "x"}))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+#[tokio::test]
+async fn live_code_not_replaced() {
+    let s = start().await;
+    let code = s.code().await;
+    let r = s.http.post(s.url("/pair/start")).send().await.unwrap();
+    assert_eq!(r.status(), 409);
+    assert_eq!(s.shown_code(), code);
+    assert_eq!(post_pair(&s, &code).await, 200);
+    // used: a new start is fine
+    s.code().await;
+}
+
+#[tokio::test]
+async fn wrong_budget_survives_restarts() {
+    let s = start().await;
+    // 4 rounds x 5 wrong = 20 wrong codes, each round cancelled and restarted
+    for _ in 0..4 {
+        let code = s.code().await;
+        let wrong = if code == "000000" { "000001" } else { "000000" };
+        for _ in 0..5 {
+            assert_eq!(post_pair(&s, wrong).await, 403);
+        }
+    }
+    let code = s.code().await;
+    assert_eq!(post_pair(&s, &code).await, 429);
+    // code was cancelled by the exhausted budget
+    assert_eq!(post_pair(&s, &code).await, 429);
+}
+
+#[tokio::test]
+async fn tokens_file_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = start().await;
+    s.token().await;
+    let m = std::fs::metadata(s._dir.path().join("data/tokens.json"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(m & 0o777, 0o600);
+}
+
+#[tokio::test]
+async fn invalid_bodies_422_state_unchanged() {
+    let s = start().await;
+    let t = s.token().await;
+    let before: Value = s
+        .http
+        .get(s.url("/state"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let panel = |f: &dyn Fn(&mut Value)| {
+        let mut v = serde_json::to_value(s.state.snapshot().panel).unwrap();
+        f(&mut v);
+        ("/panel", v)
+    };
+    let fan = |f: &dyn Fn(&mut Value)| {
+        let mut v = serde_json::to_value(s.state.settings.get().fans[0].clone()).unwrap();
+        f(&mut v);
+        ("/fans/1", v)
+    };
+    let pt = |t: f64, p: u32| json!({"temp_c": t, "percent": p});
+    let cases = [
+        ("brightness", panel(&|v| v["brightness"] = json!(101))),
+        (
+            "content",
+            panel(&|v| {
+                v["content"] = json!({"type": "text", "text": "x".repeat(10_000), "color": {"r":1,"g":2,"b":3}})
+            }),
+        ),
+        (
+            "mode",
+            fan(&|v| v["mode"] = json!({"mode": "manual", "percent": 105})),
+        ),
+        (
+            "curve",
+            fan(&|v| v["curve"] = json!([pt(50.0, 30), pt(40.0, 50)])),
+        ),
+        ("curve", fan(&|v| v["curve"] = json!([]))),
+    ];
+    for (field, (path, body)) in cases {
+        let r = s
+            .http
+            .put(s.url(path))
+            .bearer_auth(&t)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 422, "{path} {field}");
+        let v: Value = r.json().await.unwrap();
+        assert!(v["field"].as_str().unwrap().contains(field), "{v}");
+    }
+    let after: Value = s
+        .http
+        .get(s.url("/state"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn fan_path_checked_before_body_and_bearer_case() {
+    let s = start().await;
+    let t = s.token().await;
+    for n in ["3", "x", "-1"] {
+        let r = s
+            .http
+            .put(s.url(&format!("/fans/{n}")))
+            .bearer_auth(&t)
+            .header("content-type", "application/json")
+            .body("garbage")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 404, "{n}");
+        assert!(r.json::<Value>().await.unwrap()["error"].is_string());
+    }
+    let r = s
+        .http
+        .get(s.url("/state"))
+        .header("authorization", format!("bearer {t}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+}
+
+#[tokio::test]
+async fn event_sockets_capped_at_8() {
+    let s = start().await;
+    let t = s.token().await;
+    let url = format!("ws://{}/api/v1/events?token={t}", s.addr);
+    let mut open = Vec::new();
+    for _ in 0..8 {
+        open.push(tokio_tungstenite::connect_async(&url).await.unwrap().0);
+    }
+    assert!(tokio_tungstenite::connect_async(&url).await.is_err());
+    drop(open.pop());
+    // slot frees once the server notices the disconnect
+    let mut ok = false;
+    for _ in 0..50 {
+        if tokio_tungstenite::connect_async(&url).await.is_ok() {
+            ok = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ok);
 }

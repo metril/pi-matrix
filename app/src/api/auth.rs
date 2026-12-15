@@ -1,6 +1,6 @@
 use super::{ApiError, Body, ErrorBody, Shared};
 use crate::models::{Content, FieldError, Rgb};
-use crate::settings::write_json_atomic;
+use crate::settings::write_json_atomic_mode;
 use axum::extract::{Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::Next;
@@ -20,6 +20,8 @@ const CODE_TTL: Duration = Duration::from_secs(120);
 const MAX_WRONG: u32 = 5;
 const MAX_STARTS: usize = 5;
 const START_WINDOW: Duration = Duration::from_secs(60);
+const WRONG_BUDGET: usize = 20;
+const WRONG_WINDOW: Duration = Duration::from_secs(3600);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -80,7 +82,7 @@ impl Tokens {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
         });
-        write_json_atomic(&self.dir, FILE, &next)?;
+        write_json_atomic_mode(&self.dir, FILE, &next, 0o600)?;
         *l = next;
         Ok(token)
     }
@@ -91,6 +93,8 @@ struct PairState {
     code: Option<(String, Instant)>,
     wrong: u32,
     starts: VecDeque<Instant>,
+    /// Wrong guesses over the last hour; never reset by `/pair/start`.
+    wrongs: VecDeque<Instant>,
 }
 
 #[derive(Default)]
@@ -102,8 +106,9 @@ pub(crate) async fn require(State(c): State<Shared>, req: Request, next: Next) -
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::to_owned);
+        .and_then(|v| v.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, t)| t.trim().to_owned());
     let token = bearer.or_else(|| {
         if !req.uri().path().ends_with("/events") {
             return None;
@@ -121,14 +126,19 @@ pub(crate) async fn require(State(c): State<Shared>, req: Request, next: Next) -
     }
 }
 
-/// Show a 6-digit pairing code on the panels for 120 s. Replaces any earlier code.
+/// Show a 6-digit pairing code on the panels for 120 s. A live code is never replaced:
+/// a new one is possible only after it expired, was used or was cancelled.
 #[utoipa::path(post, path = "/pair/start", tag = "pairing",
     responses((status = 204, description = "Code is shown on the panels"),
+        (status = 409, body = ErrorBody, description = "A code is already live"),
         (status = 429, body = ErrorBody, description = "More than 5 starts in a minute")))]
 pub async fn pair_start(State(c): State<Shared>) -> Result<StatusCode, ApiError> {
     let code = {
         let mut p = lock(&c.pairing.0);
         let now = Instant::now();
+        if matches!(&p.code, Some((_, until)) if now < *until) {
+            return Err(ApiError::Status(StatusCode::CONFLICT));
+        }
         while p.starts.front().is_some_and(|t| now - *t >= START_WINDOW) {
             p.starts.pop_front();
         }
@@ -174,6 +184,7 @@ pub struct PairResponse {
 #[utoipa::path(post, path = "/pair", tag = "pairing", request_body = PairRequest,
     responses((status = 200, body = PairResponse),
         (status = 403, body = ErrorBody, description = "Wrong, expired or cancelled code"),
+        (status = 429, body = ErrorBody, description = "20 wrong codes in the last hour; the current code is cancelled"),
         (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
 pub async fn pair(
     State(c): State<Shared>,
@@ -185,6 +196,14 @@ pub async fn pair(
     }
     {
         let mut p = lock(&c.pairing.0);
+        let now = Instant::now();
+        while p.wrongs.front().is_some_and(|t| now - *t >= WRONG_WINDOW) {
+            p.wrongs.pop_front();
+        }
+        if p.wrongs.len() >= WRONG_BUDGET {
+            p.code = None;
+            return Err(ApiError::Status(StatusCode::TOO_MANY_REQUESTS));
+        }
         let live = match &p.code {
             Some((code, until)) if Instant::now() < *until => Some(code.clone()),
             _ => None,
@@ -195,7 +214,8 @@ pub async fn pair(
         };
         if !bool::from(code.as_bytes().ct_eq(r.code.as_bytes())) {
             p.wrong += 1;
-            if p.wrong >= MAX_WRONG {
+            p.wrongs.push_back(now);
+            if p.wrong >= MAX_WRONG || p.wrongs.len() >= WRONG_BUDGET {
                 p.code = None;
             }
             return Err(ApiError::Status(StatusCode::FORBIDDEN));
