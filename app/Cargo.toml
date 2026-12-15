@@ -31,6 +31,7 @@ cc = "1"
 [profile.release]
 opt-level = 2
 lto = true
+panic = "abort"
 strip = true
 
 [dependencies]

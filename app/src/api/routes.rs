@@ -136,7 +136,7 @@ pub async fn reboot(State(c): State<Shared>) -> StatusCode {
     let f = c.cfg.reboot.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        f();
+        let _ = tokio::task::spawn_blocking(move || f()).await;
     });
     StatusCode::ACCEPTED
 }

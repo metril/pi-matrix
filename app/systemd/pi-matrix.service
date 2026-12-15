@@ -12,6 +12,8 @@ Environment=PI_MATRIX_RUN=/run/pi-matrix
 ExecStart=/usr/local/bin/pi-matrix
 ExecStopPost=/usr/local/bin/pi-matrix --panels-off
 CPUAffinity=0-2
+StateDirectory=pi-matrix
+StateDirectoryMode=0700
 Restart=always
 RestartSec=1
 

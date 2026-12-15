@@ -146,8 +146,11 @@ impl AppState {
     }
 
     pub fn snapshot(&self) -> FullState {
-        let s = self.settings.get();
-        let l = lock(&self.live);
+        Self::snap(&self.settings, &lock(&self.live))
+    }
+
+    fn snap(settings: &SettingsStore, l: &Live) -> FullState {
+        let s = settings.get();
         FullState {
             panel: s.panel,
             strip: s.strip,
@@ -161,8 +164,10 @@ impl AppState {
     /// Yields `Full` first, then changes.
     pub fn subscribe(&self) -> Subscription {
         let (tx, rx) = sync_channel(QUEUE);
+        // Lock order live -> subs, as in the publishers that hold `live`.
+        let live = lock(&self.live);
         let mut subs = lock(&self.subs);
-        let _ = tx.try_send(Event::Full(self.snapshot()));
+        let _ = tx.try_send(Event::Full(Self::snap(&self.settings, &live)));
         subs.push(tx);
         Subscription { rx }
     }
@@ -228,7 +233,6 @@ impl AppState {
         let now = self.fans.status();
         if l.fans != now {
             l.fans = now.clone();
-            drop(l);
             self.publish(Event::Fans(now));
         }
     }
@@ -246,7 +250,6 @@ impl AppState {
         if stats_changed(&l.stats, &now) || l.stats_at.elapsed() >= STATS_REPUBLISH {
             l.stats = now.clone();
             l.stats_at = Instant::now();
-            drop(l);
             self.publish(Event::Stats(now));
         }
     }
@@ -301,7 +304,6 @@ impl EngineInputs for AppState {
         let mut l = lock(&self.live);
         if power_changed(&l.power, &p) {
             l.power = p.clone();
-            drop(l);
             self.publish(Event::Power(p));
         }
     }
