@@ -1,4 +1,0 @@
-#!/bin/sh
-# Fake clock for mark-good tests: each call advances 5 s.
-f=${BATS_TEST_TMPDIR:?}/clock
-t=$(cat "$f"); echo $((t + 5)) >"$f"; echo "$t"
