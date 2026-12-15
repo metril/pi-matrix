@@ -1,6 +1,7 @@
 //! Pure fan logic: no hardware, unit-tested on the host.
 use crate::models::CurvePoint;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// 8N1 frame = 10 bits = 40 us at 250000 baud = 25 kHz. Start bit low (first),
 /// 8 data bits LSB first, stop bit high (last). Line is high for `d` tenths:
@@ -36,6 +37,16 @@ impl EdgeFilter {
             self.0 = Some(ts_ns);
         }
         ok
+    }
+}
+
+/// Duty to drive: `requested`, or 10 (100 %) when the control loop's last heartbeat
+/// is older than `max_age`.
+pub fn effective_tenths(requested: u8, last_beat: Instant, now: Instant, max_age: Duration) -> u8 {
+    if now.saturating_duration_since(last_beat) > max_age {
+        10
+    } else {
+        requested
     }
 }
 
@@ -99,6 +110,19 @@ mod tests {
         assert_eq!(curve_percent(&c, 20.0), 30);
         assert_eq!(curve_percent(&c, 60.0), 70);
         assert_eq!(curve_percent(&[], 60.0), 100);
+    }
+
+    #[test]
+    fn stale_heartbeat_forces_full_speed() {
+        let t0 = Instant::now();
+        let age = Duration::from_secs(3);
+        assert_eq!(effective_tenths(4, t0, t0 + Duration::from_secs(2), age), 4);
+        assert_eq!(effective_tenths(4, t0, t0 + age, age), 4);
+        assert_eq!(
+            effective_tenths(4, t0, t0 + Duration::from_secs(4), age),
+            10
+        );
+        assert_eq!(effective_tenths(4, t0 + age, t0, age), 4, "clock skew");
     }
 
     /// Simulate the wire: start low, 8 data bits LSB first, stop high.

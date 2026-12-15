@@ -18,10 +18,16 @@ struct Daemon {
 
 impl Daemon {
     fn start(dir: &Path, temp_mc: u32, fault_after: Duration) -> Daemon {
+        Self::start_opt(dir, Some(temp_mc), fault_after)
+    }
+
+    fn start_opt(dir: &Path, temp_mc: Option<u32>, fault_after: Duration) -> Daemon {
         let root = dir.join("root");
         let tf = root.join("sys/class/thermal/thermal_zone0/temp");
         std::fs::create_dir_all(tf.parent().unwrap()).unwrap();
-        std::fs::write(tf, format!("{temp_mc}\n")).unwrap();
+        if let Some(t) = temp_mc {
+            std::fs::write(tf, format!("{t}\n")).unwrap();
+        }
         let data = dir.join("data");
         std::fs::create_dir_all(&data).unwrap();
         let cfg = DaemonConfig {
@@ -177,4 +183,54 @@ fn epoch_increments_on_daemon_restart() {
     wait_for("lost", || status(&c).is_none());
     let _dm2 = Daemon::start(d.path(), 30_000, Duration::from_secs(10));
     wait_for("reconnect", || c.connected_epoch() == 2);
+}
+
+#[test]
+fn unreadable_sensor_runs_auto_at_full_speed() {
+    let d = tempfile::tempdir().unwrap();
+    let dm = Daemon::start_opt(d.path(), None, Duration::from_secs(10));
+    wait_for("100%", || {
+        dm.io.last_tenths(0) == 10 && dm.io.last_tenths(1) == 10
+    });
+    let c = client(d.path());
+    wait_for("status", || {
+        status(&c).is_some_and(|s| s.fans[0].percent == 100)
+    });
+}
+
+#[test]
+fn non_reading_client_does_not_block_shutdown() {
+    use std::io::Write;
+    let d = tempfile::tempdir().unwrap();
+    let mut dm = Daemon::start(d.path(), 30_000, Duration::from_secs(10));
+    let c = client(d.path());
+    wait_for("connect", || status(&c).is_some());
+    let mut s = std::os::unix::net::UnixStream::connect(d.path().join("f.sock")).unwrap();
+    s.set_write_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    for _ in 0..50_000 {
+        if s.write_all(b"{\"get\":true}\n").is_err() {
+            break;
+        }
+    }
+    let t0 = Instant::now();
+    dm.stop();
+    assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+}
+
+#[test]
+fn oversized_line_drops_connection_only() {
+    use std::io::{Read, Write};
+    let d = tempfile::tempdir().unwrap();
+    let _dm = Daemon::start(d.path(), 30_000, Duration::from_secs(10));
+    let c = client(d.path());
+    wait_for("connect", || status(&c).is_some());
+    let mut s = std::os::unix::net::UnixStream::connect(d.path().join("f.sock")).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let _ = s.write_all(&vec![b'a'; 100 * 1024]);
+    let mut buf = [0u8; 16];
+    assert!(matches!(s.read(&mut buf), Ok(0) | Err(_)), "closed");
+    assert!(status(&c).is_some());
+    let c2 = client(d.path());
+    wait_for("second client", || status(&c2).is_some());
 }
