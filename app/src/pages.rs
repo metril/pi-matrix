@@ -14,7 +14,6 @@ use embedded_graphics::{
     primitives::{Line, PrimitiveStyle, Rectangle},
     text::{Baseline, Text},
 };
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -33,18 +32,17 @@ extern "C" {
     fn tzset();
 }
 
-static LAST_TZSET: AtomicI64 = AtomicI64::new(0);
+/// Re-read the timezone (reads /etc/localtime); call from a background thread, not the renderer.
+pub fn refresh_timezone() {
+    // SAFETY: tzset takes no arguments and only updates libc's timezone state.
+    unsafe { tzset() }
+}
 
 impl LocalTime {
     pub fn now() -> Self {
-        // SAFETY (tzset may race between threads; harmless in glibc): time(NULL) is always valid; localtime_r writes only into our tm.
+        // SAFETY: time(NULL) is always valid; localtime_r writes only into our tm.
         unsafe {
             let t = libc::time(std::ptr::null_mut());
-            let last = LAST_TZSET.load(Ordering::Relaxed);
-            if last == 0 || (t as i64 - last).abs() >= 60 {
-                LAST_TZSET.store(t as i64, Ordering::Relaxed);
-                tzset();
-            }
             let mut tm: libc::tm = std::mem::zeroed();
             if libc::localtime_r(&t, &mut tm).is_null() {
                 libc::gmtime_r(&t, &mut tm);

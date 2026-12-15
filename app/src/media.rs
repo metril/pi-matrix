@@ -367,12 +367,30 @@ impl Staged<'_> {
         }
     }
 
-    /// Switch the index, then delete the old files. On error nothing changed and new files are removed.
-    pub fn commit(self) -> Result<(), MediaError> {
-        if let Err(e) = self.store.write_index(&self.items) {
-            self.abort();
-            return Err(io_err(e));
+    /// Commit an index listing old and new items, so a crash before `finish` keeps every file
+    /// either library could reference. Memory and old files are untouched.
+    pub fn publish(&self) -> Result<(), MediaError> {
+        let mut all = self.old.clone();
+        for i in &self.items {
+            if !all.iter().any(|o| o.id == i.id) {
+                all.push(i.clone());
+            }
         }
+        self.store.write_index(&all).map_err(io_err)
+    }
+
+    /// Undo `publish`: restore the old index (best effort) and remove the new files.
+    pub fn rollback(self) {
+        if let Err(e) = self.store.write_index(&self.old) {
+            eprintln!("media: cannot restore index: {e}");
+        }
+        self.abort();
+    }
+
+    /// Switch to the new index, then delete the old files last. On error nothing live changed;
+    /// call `rollback`.
+    pub fn finish(&self) -> Result<(), MediaError> {
+        self.store.write_index(&self.items).map_err(io_err)?;
         let sh = &self.store.shared;
         lock(&sh.inner).items = self.items.clone();
         let keep: HashSet<String> = self
@@ -1104,5 +1122,22 @@ mod tests {
         assert!(media_files(d.path()).is_empty());
         assert!(!s.exists(&i.id));
         assert_eq!(s.delete(&i.id), Err(MediaError::NotFound));
+    }
+
+    #[test]
+    fn crash_between_publish_and_finish_keeps_old_and_new_files() {
+        let (da, a) = store();
+        let old = a.add(&png(10, 10, 1), "old", false).unwrap();
+        let (_db, b) = store();
+        let new = b.add(&png(12, 12, 2), "new", false).unwrap();
+        let prepared = a.prepare(b.snapshot()).unwrap();
+        let staged = a.stage(prepared).unwrap();
+        staged.publish().unwrap();
+        // Power loss here: the library write has not happened or has completed, unknown.
+        drop(staged);
+        drop(a);
+        let again = MediaStore::open(da.path());
+        assert!(again.exists(&old.id) && again.exists(&new.id));
+        assert_eq!(media_files(da.path()).len(), 2);
     }
 }

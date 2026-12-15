@@ -383,23 +383,29 @@ impl AppState {
         let prev_lib = (*self.library.get()).clone();
         let prev_set = self.settings.get();
         let staged = self.media.stage(media)?;
-        if let Err(e) = self.library.replace(lib) {
+        // Order: media index (old + new), library, settings, final index, old files last.
+        if let Err(e) = staged.publish() {
             staged.abort();
+            return Err(e.into());
+        }
+        if let Err(e) = self.library.replace(lib) {
+            staged.rollback();
             return Err(e.into());
         }
         let s = match self.settings.update(|s| *s = settings) {
             Ok(s) => s,
             Err(e) => {
                 self.rollback_lib(prev_lib);
-                staged.abort();
+                staged.rollback();
                 return Err(e.into());
             }
         };
-        if let Err(e) = staged.commit() {
+        if let Err(e) = staged.finish() {
             self.rollback_lib(prev_lib);
             if let Err(e) = self.settings.update(|s| *s = prev_set) {
                 eprintln!("restore: cannot roll back settings: {e}");
             }
+            staged.rollback();
             return Err(e.into());
         }
         let _ = self.fans.set(s.fans.clone());
@@ -501,9 +507,11 @@ impl AppState {
     /// Spawn threads polling stats and fans every `period`; they stop on `shutdown()` or last drop.
     pub fn start_pollers(self: &Arc<Self>, period: Duration) {
         let weak: Weak<AppState> = Arc::downgrade(self);
+        crate::pages::refresh_timezone();
         spawn(move || {
             let mut epoch = 0;
             let mut flushed = Instant::now();
+            let mut tz = Instant::now();
             loop {
                 {
                     let Some(s) = weak.upgrade() else { return };
@@ -511,6 +519,10 @@ impl AppState {
                         return;
                     }
                     s.poll(&mut epoch);
+                    if tz.elapsed() >= Duration::from_secs(60) {
+                        tz = Instant::now();
+                        crate::pages::refresh_timezone();
+                    }
                     if flushed.elapsed() >= LIBRARY_FLUSH {
                         flushed = Instant::now();
                         if let Err(e) = s.library.flush() {
