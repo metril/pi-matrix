@@ -22,3 +22,8 @@ sed -i -e '/^\(NAME\|ID\|PRETTY_NAME\|VERSION\|VERSION_ID\)=/d' "$osr"
 [ -s "$RAUC_KEYRING" ] || { echo "post-build: RAUC keyring missing or empty: $RAUC_KEYRING" >&2; exit 1; }
 install -D -m 0644 "$RAUC_KEYRING" "$target/etc/rauc/keyring.pem"
 install -D -m 0644 "$here/rauc/system.conf" "$target/etc/rauc/system.conf"
+
+# Lock root ('*' keeps key-only dropbear logins working), no console login, no baked hostname.
+sed -i 's/^root:[^:]*:/root:*:/' "$target/etc/shadow"
+rm -f "$target"/etc/systemd/system/getty.target.wants/getty@tty1.service \
+  "$target/etc/hostname"
