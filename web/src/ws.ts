@@ -23,17 +23,25 @@ function defaultUrl(token: string): string {
 export function connect(
   token: string,
   onEvent: (e: Event) => void,
-  opts: { make?: (url: string) => Sock; onAuthClose?: () => void } = {},
+  opts: {
+    make?: (url: string) => Sock;
+    onAuthClose?: () => void;
+    /** Called when a socket closes before it ever opened (a rejected handshake looks like 1006): returns the HTTP status of a protected request. */
+    probe?: () => Promise<number>;
+  } = {},
 ): () => void {
   const make = opts.make ?? ((u: string) => new WebSocket(u) as unknown as Sock);
   let delay = MIN_DELAY;
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let sock: Sock | undefined;
+  let opened = false;
 
   const open = () => {
     sock = make(defaultUrl(token));
+    opened = false;
     sock.onopen = () => {
+      opened = true;
       delay = MIN_DELAY;
     };
     sock.onmessage = (m) => {
@@ -50,8 +58,22 @@ export function connect(
         opts.onAuthClose?.();
         return;
       }
-      timer = setTimeout(open, delay);
-      delay = Math.min(delay * 2, MAX_DELAY);
+      const retry = () => {
+        if (stopped) return;
+        timer = setTimeout(open, delay);
+        delay = Math.min(delay * 2, MAX_DELAY);
+      };
+      if (opened || !opts.probe) return retry();
+      opts.probe().then(
+        (status) => {
+          if (stopped) return;
+          if (status === 401) {
+            stopped = true;
+            opts.onAuthClose?.();
+          } else retry();
+        },
+        retry,
+      );
     };
   };
   open();

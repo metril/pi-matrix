@@ -23,7 +23,7 @@ test('repeated_401_responses_do_not_loop', () => {
   subscribe(seen);
   const r = new Response('', { status: 401 });
   for (let i = 0; i < 5; i++)
-    authMiddleware.onResponse!({ response: r } as never);
+    authMiddleware.onResponse!({ request: new Request('http://x/api/v1/state'), response: r } as never);
   expect(seen).toHaveBeenCalledTimes(1);
   expect(getView()).toBe('pair');
 });
@@ -42,4 +42,14 @@ test('bearer_added_when_token_present', () => {
   const request = new Request('http://x/api/v1/state');
   authMiddleware.onRequest!({ request } as never);
   expect(request.headers.get('Authorization')).toBe('Bearer abc');
+});
+
+test('401_on_open_endpoints_keeps_token', () => {
+  setToken('abc');
+  for (const p of ['setup', 'pair', 'pair/start'])
+    authMiddleware.onResponse!({
+      request: new Request(`http://x/api/v1/${p}`),
+      response: new Response('', { status: 401 }),
+    } as never);
+  expect(getView()).toBe('app');
 });

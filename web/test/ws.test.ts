@@ -82,3 +82,32 @@ test('ws_stopper_halts_reconnect_and_token_in_url', () => {
   vi.advanceTimersByTime(60000);
   expect(socks.length).toBe(1);
 });
+
+test('ws_revoked_token_probe_401_returns_to_pairing_once_no_reconnect', async () => {
+  const auth = vi.fn();
+  const probe = vi.fn().mockResolvedValue(401);
+  connect('t', () => {}, { make, onAuthClose: auth, probe });
+  socks[0].onclose!({ code: 1006 });
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(probe).toHaveBeenCalledTimes(1);
+  expect(auth).toHaveBeenCalledTimes(1);
+  expect(socks.length).toBe(1);
+});
+
+test('ws_probe_ok_keeps_reconnecting', async () => {
+  const probe = vi.fn().mockResolvedValue(200);
+  connect('t', () => {}, { make, probe });
+  socks[0].onclose!({ code: 1006 });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(socks.length).toBe(2);
+});
+
+test('ws_probe_skipped_after_open', async () => {
+  const probe = vi.fn().mockResolvedValue(401);
+  connect('t', () => {}, { make, probe });
+  socks[0].onopen!({});
+  socks[0].onclose!({ code: 1006 });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(probe).not.toHaveBeenCalled();
+  expect(socks.length).toBe(2);
+});
