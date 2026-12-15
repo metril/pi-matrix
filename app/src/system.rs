@@ -1,0 +1,306 @@
+//! OS-level setup (Wi-Fi, country, hostname, timezone) and SSH keys, behind `SystemOps`.
+
+use crate::models::FieldError;
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::os::unix::fs::{symlink, DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use utoipa::ToSchema;
+
+#[derive(Clone, Debug)]
+pub struct OsPaths {
+    pub state: PathBuf,
+    pub run: PathBuf,
+    pub zoneinfo: PathBuf,
+}
+
+impl OsPaths {
+    pub fn from_env() -> Self {
+        let var = |k: &str, d: &str| PathBuf::from(std::env::var_os(k).unwrap_or_else(|| d.into()));
+        Self {
+            state: var("PI_MATRIX_OS_STATE", "/var/lib/pi-matrix-os"),
+            run: var("PI_MATRIX_OS_RUN", "/run/pi-matrix-os"),
+            zoneinfo: PathBuf::from("/usr/share/zoneinfo"),
+        }
+    }
+}
+
+pub trait SystemOps: Send + Sync {
+    fn run(&self, argv: &[&str]) -> Result<(), String>;
+}
+
+/// Runs real commands; a non-zero exit is an error carrying stderr.
+pub struct CommandOps;
+
+impl SystemOps for CommandOps {
+    fn run(&self, argv: &[&str]) -> Result<(), String> {
+        let (cmd, args) = argv.split_first().ok_or("empty command")?;
+        let out = Command::new(cmd)
+            .args(args)
+            .output()
+            .map_err(|e| format!("{cmd}: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{cmd}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    }
+}
+
+/// Records every argv and succeeds.
+#[derive(Default)]
+pub struct FakeOps {
+    pub calls: Mutex<Vec<Vec<String>>>,
+}
+
+impl SystemOps for FakeOps {
+    fn run(&self, argv: &[&str]) -> Result<(), String> {
+        self.calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(argv.iter().map(|s| s.to_string()).collect());
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq)]
+pub struct WifiCreds {
+    pub ssid: String,
+    pub psk: String,
+}
+
+impl std::fmt::Debug for WifiCreds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WifiCreds")
+            .field("ssid", &self.ssid)
+            .field("psk", &"<hidden>")
+            .finish()
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, Default, PartialEq)]
+pub struct SetupRequest {
+    pub code: Option<String>,
+    pub wifi: Option<WifiCreds>,
+    pub country: Option<String>,
+    pub hostname: Option<String>,
+    pub timezone: Option<String>,
+}
+
+fn valid_hostname(h: &str) -> bool {
+    let b = h.as_bytes();
+    let ok = |c: &u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    (1..=63).contains(&b.len())
+        && ok(&b[0])
+        && ok(&b[b.len() - 1])
+        && b.iter().all(|c| ok(c) || *c == b'-')
+}
+
+fn valid_tz_name(t: &str) -> bool {
+    !t.is_empty()
+        && t.split('/').all(|seg| {
+            !seg.is_empty()
+                && seg
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'+' | b'-'))
+        })
+}
+
+impl SetupRequest {
+    pub fn validate(&self, p: &OsPaths) -> Result<(), FieldError> {
+        if let Some(w) = &self.wifi {
+            if w.ssid.is_empty() || w.ssid.len() > 32 {
+                return Err(FieldError::new("wifi.ssid", "must be 1-32 bytes"));
+            }
+            if !(8..=63).contains(&w.psk.len())
+                || !w.psk.bytes().all(|c| (0x20..=0x7e).contains(&c))
+            {
+                return Err(FieldError::new(
+                    "wifi.psk",
+                    "must be 8-63 printable ASCII characters",
+                ));
+            }
+        }
+        if let Some(c) = &self.country {
+            if c.len() != 2 || !c.bytes().all(|b| b.is_ascii_uppercase()) {
+                return Err(FieldError::new("country", "must be two capital letters"));
+            }
+        }
+        if let Some(h) = &self.hostname {
+            if !valid_hostname(h) {
+                return Err(FieldError::new(
+                    "hostname",
+                    "must be lowercase letters, digits and hyphens (1-63, no leading or trailing hyphen)",
+                ));
+            }
+        }
+        if let Some(t) = &self.timezone {
+            if !valid_tz_name(t) || !p.zoneinfo.join(t).is_file() {
+                return Err(FieldError::new("timezone", "unknown timezone"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Create `file` in `dir` atomically (temp, fsync, rename) with permission bits `mode`.
+fn write_atomic(dir: &Path, file: &str, data: &[u8], mode: u32) -> io::Result<()> {
+    let tmp = dir.join(format!("{file}.tmp"));
+    let _ = fs::remove_file(&tmp);
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    drop(f);
+    fs::rename(&tmp, dir.join(file))?;
+    File::open(dir)?.sync_all()
+}
+
+fn io_err(what: &str, e: io::Error) -> String {
+    format!("{what}: {e}")
+}
+
+pub fn apply_setup(r: &SetupRequest, p: &OsPaths, ops: &dyn SystemOps) -> Result<(), String> {
+    if r.country.is_some() || r.hostname.is_some() || r.timezone.is_some() {
+        fs::create_dir_all(&p.state).map_err(|e| io_err("state dir", e))?;
+    }
+    if let Some(c) = &r.country {
+        write_atomic(&p.state, "country", format!("{c}\n").as_bytes(), 0o644)
+            .map_err(|e| io_err("country", e))?;
+        ops.run(&["iw", "reg", "set", c])?;
+    }
+    if let Some(h) = &r.hostname {
+        write_atomic(&p.state, "hostname", format!("{h}\n").as_bytes(), 0o644)
+            .map_err(|e| io_err("hostname", e))?;
+        ops.run(&["hostnamectl", "set-hostname", "--transient", h])?;
+    }
+    if let Some(t) = &r.timezone {
+        let tmp = p.state.join("localtime.tmp");
+        let _ = fs::remove_file(&tmp);
+        symlink(p.zoneinfo.join(t), &tmp).map_err(|e| io_err("timezone", e))?;
+        fs::rename(&tmp, p.state.join("localtime")).map_err(|e| io_err("timezone", e))?;
+    }
+    if let Some(w) = &r.wifi {
+        let _ = ops.run(&["nmcli", "connection", "delete", "wifi"]);
+        ops.run(&[
+            "nmcli",
+            "connection",
+            "add",
+            "type",
+            "wifi",
+            "con-name",
+            "wifi",
+            "ifname",
+            "wlan0",
+            "ssid",
+            &w.ssid,
+            "wifi-sec.key-mgmt",
+            "wpa-psk",
+            "wifi-sec.psk",
+            &w.psk,
+            "connection.autoconnect-priority",
+            "10",
+        ])?;
+        let _ = ops.run(&["nmcli", "connection", "down", "setup-ap"]);
+        ops.run(&["nmcli", "connection", "up", "wifi"])?;
+    }
+    Ok(())
+}
+
+const KEY_TYPES: [&str; 6] = [
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "ssh-rsa",
+    "sk-ssh-ed25519@openssh.com",
+];
+
+/// Returns the keys normalised (single spaces, one per line, trailing newline).
+pub fn validate_ssh_keys(text: &str) -> Result<String, FieldError> {
+    let bad = |m: &str| FieldError::new("ssh_keys", m);
+    let mut out = String::new();
+    let mut n = 0;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        n += 1;
+        if n > 10 {
+            return Err(bad("at most 10 keys"));
+        }
+        let mut it = line.split_whitespace();
+        let (Some(ty), Some(b64)) = (it.next(), it.next()) else {
+            return Err(bad("each line must be '<type> <base64> [comment]'"));
+        };
+        if !KEY_TYPES.contains(&ty) {
+            return Err(bad("unsupported key type or options prefix"));
+        }
+        if !b64
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+        {
+            return Err(bad("key is not valid base64"));
+        }
+        out.push_str(ty);
+        out.push(' ');
+        out.push_str(b64);
+        for w in it {
+            out.push(' ');
+            out.push_str(w);
+        }
+        out.push('\n');
+    }
+    if n == 0 {
+        return Err(bad("at least one key required"));
+    }
+    Ok(out)
+}
+
+/// Install (`Some`) or remove (`None`) the authorized keys, then restart the SSH unit.
+pub fn set_ssh_keys(keys: Option<&str>, p: &OsPaths, ops: &dyn SystemOps) -> Result<(), String> {
+    let dir = p.state.join("ssh");
+    match keys {
+        Some(k) => {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)
+                .map_err(|e| io_err("ssh dir", e))?;
+            write_atomic(&dir, "authorized_keys", k.as_bytes(), 0o600)
+                .map_err(|e| io_err("authorized_keys", e))?;
+        }
+        None => match fs::remove_file(dir.join("authorized_keys")) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_err("authorized_keys", e)),
+        },
+    }
+    ops.run(&["systemctl", "restart", "pi-matrix-ssh.service"])
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq)]
+pub struct SetupAp {
+    pub ssid: String,
+    pub psk: String,
+}
+
+impl std::fmt::Debug for SetupAp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetupAp")
+            .field("ssid", &self.ssid)
+            .field("psk", &"<hidden>")
+            .finish()
+    }
+}
+
+/// The hotspot credentials, or None when missing or unparsable.
+pub fn read_setup_ap(p: &OsPaths) -> Option<SetupAp> {
+    serde_json::from_slice(&fs::read(p.run.join("setup-ap.json")).ok()?).ok()
+}
