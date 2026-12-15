@@ -194,6 +194,44 @@ fn decode(bytes: &[u8]) -> Result<Vec<(RgbaImage, u32)>, MediaError> {
     }
 }
 
+/// Re-derive index entries from the media files on disk; unreadable files are skipped.
+fn rebuild(dir: &Path) -> Vec<MediaInfo> {
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir(dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        let (Some(stem), Some(ext)) = (
+            p.file_stem().and_then(|s| s.to_str()),
+            p.extension().and_then(|s| s.to_str()),
+        ) else {
+            continue;
+        };
+        if ext != "png" && ext != "gif" {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&p) else { continue };
+        let Ok(frames) = decode(&bytes) else { continue };
+        let info = MediaInfo {
+            id: stem.to_string(),
+            name: stem.to_string(),
+            width: frames[0].0.width(),
+            height: frames[0].0.height(),
+            frames: frames.len() as u32,
+            bytes: bytes.len() as u64,
+            animated: frames.len() > 1,
+            temporary: false,
+        };
+        // The extension must match what `ext()` will look up.
+        if info.ext() == ext {
+            out.push(info);
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
 fn encode(frames: &[(RgbaImage, u32)]) -> Result<Vec<u8>, MediaError> {
     let mut out = Vec::new();
     if frames.len() == 1 {
@@ -328,7 +366,15 @@ impl MediaStore {
             .and_then(|b| serde_json::from_slice(&b).ok());
         // A present but unreadable index must not cost us the files: sweep only *.tmp.
         let corrupt = parsed.is_none() && dir.join(INDEX).exists();
-        let mut items = parsed.unwrap_or_default();
+        let mut items = match parsed {
+            Some(v) => v,
+            None if corrupt => {
+                let v = rebuild(&dir);
+                let _ = write_json_atomic(&dir, INDEX, &v);
+                v
+            }
+            None => Vec::new(),
+        };
         let n0 = items.len();
         items.retain(|i| dir.join(format!("{}.{}", i.id, i.ext())).is_file());
         if items.len() != n0 {
@@ -814,8 +860,17 @@ mod tests {
         let m = d.path().join("media");
         fs::write(m.join(INDEX), b"{not json").unwrap();
         fs::write(m.join("x.png.tmp"), b"x").unwrap();
-        let _s = MediaStore::open(d.path());
+        let s = MediaStore::open(d.path());
         assert_eq!(media_files(d.path()), vec![format!("{}.png", i.id)]);
+        assert_eq!(s.list().len(), 1);
+        let n = s.add(&png(12, 12, 2), "new", false).unwrap();
+        drop(s);
+        let s = MediaStore::open(d.path());
+        let ids: Vec<String> = s.list().into_iter().map(|x| x.id).collect();
+        assert!(ids.contains(&i.id) && ids.contains(&n.id) && ids.len() == 2);
+        assert_eq!(media_files(d.path()).len(), 2);
+        let old = s.list().into_iter().find(|x| x.id == i.id).unwrap();
+        assert_eq!((old.width, old.height, old.frames), (10, 10, 1));
     }
 
     #[test]
