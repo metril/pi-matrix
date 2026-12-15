@@ -2,7 +2,6 @@ use futures_util::StreamExt;
 mod common;
 use common::{start, Srv};
 use pi_matrix::engine::EngineInputs;
-
 use pi_matrix::state::{AppState, Event};
 use serde_json::{json, Value};
 use std::sync::Arc;
