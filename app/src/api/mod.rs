@@ -2,19 +2,24 @@
 
 mod auth;
 mod events;
+mod library;
+mod media;
 mod routes;
 mod setup;
 
 pub use setup::SetupWatcher;
 
+use crate::library::LibError;
+use crate::media::MediaError;
 use crate::models::FieldError;
 use crate::settings::SettingsError;
 use crate::state::AppState;
 use crate::system::{OsPaths, SystemOps};
+use axum::extract::DefaultBodyLimit;
 use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, patch, post, put};
 use axum::{middleware, Json, Router};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -51,11 +56,44 @@ pub struct ErrorBody {
     pub error: String,
 }
 
+/// 409 body: ids of what still uses the thing being deleted (`panel` when the panel shows it).
+#[derive(Serialize, ToSchema)]
+pub struct InUse {
+    pub referrers: Vec<String>,
+}
+
 /// Error mapped to a status and JSON body.
 pub(crate) enum ApiError {
     Field(FieldError),
     Server(String),
     Status(StatusCode),
+    InUse(Vec<String>),
+    Full,
+    TooLarge,
+}
+
+impl From<LibError> for ApiError {
+    fn from(e: LibError) -> Self {
+        match e {
+            LibError::Invalid(f) => ApiError::Field(f),
+            LibError::NotFound => ApiError::Status(StatusCode::NOT_FOUND),
+            LibError::InUse(r) => ApiError::InUse(r),
+            LibError::Full => ApiError::Full,
+            LibError::Io(m) => ApiError::Server(m),
+        }
+    }
+}
+
+impl From<MediaError> for ApiError {
+    fn from(e: MediaError) -> Self {
+        match e {
+            MediaError::Invalid(f) => ApiError::Field(f),
+            MediaError::TooLarge => ApiError::TooLarge,
+            MediaError::Full => ApiError::Full,
+            MediaError::NotFound => ApiError::Status(StatusCode::NOT_FOUND),
+            MediaError::Io(m) => ApiError::Server(m),
+        }
+    }
 }
 
 impl From<SettingsError> for ApiError {
@@ -74,6 +112,23 @@ impl IntoResponse for ApiError {
             ApiError::Server(error) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, Json(ErrorBody { error })).into_response()
             }
+            ApiError::InUse(referrers) => {
+                (StatusCode::CONFLICT, Json(InUse { referrers })).into_response()
+            }
+            ApiError::Full => (
+                StatusCode::INSUFFICIENT_STORAGE,
+                Json(ErrorBody {
+                    error: "storage full".into(),
+                }),
+            )
+                .into_response(),
+            ApiError::TooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(ErrorBody {
+                    error: "upload too large".into(),
+                }),
+            )
+                .into_response(),
             ApiError::Status(s) => (
                 s,
                 Json(ErrorBody {
@@ -117,12 +172,18 @@ impl Modify for Security {
         routes::health, auth::pair_start, auth::pair, routes::state, routes::capabilities,
         routes::put_panel, routes::put_strip, routes::put_fan, routes::put_power,
         events::events, routes::reboot,
-        setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key
+        setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key,
+        library::list_pages, library::put_page, library::patch_page_data, library::delete_page,
+        library::list_playlists, library::put_playlist, library::delete_playlist,
+        media::list_media, media::upload_media, media::get_media, media::delete_media
     ),
     components(schemas(
         crate::state::Event, crate::state::FullState, FieldError, ErrorBody,
         routes::Health, routes::Capabilities, routes::PanelSize,
         auth::PairRequest, auth::PairResponse,
+        InUse, routes::Limits, routes::MediaUsage,
+        crate::library::Page, crate::library::PageKind, crate::library::PageData,
+        crate::library::Playlist, crate::library::PlaylistItem, crate::media::MediaInfo,
         crate::system::SetupRequest, crate::system::WifiCreds, setup::SshKeys
     )),
     modifiers(&Security),
@@ -163,6 +224,26 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         .route("/fans/{n}", put(routes::put_fan))
         .route("/power", put(routes::put_power))
         .route("/events", get(events::events))
+        .route("/pages", get(library::list_pages))
+        .route(
+            "/pages/{id}",
+            put(library::put_page).delete(library::delete_page),
+        )
+        .route("/pages/{id}/data", patch(library::patch_page_data))
+        .route("/playlists", get(library::list_playlists))
+        .route(
+            "/playlists/{id}",
+            put(library::put_playlist).delete(library::delete_playlist),
+        )
+        .route("/media", get(media::list_media))
+        .route(
+            "/media",
+            post(media::upload_media).layer(DefaultBodyLimit::max(crate::media::MAX_UPLOAD)),
+        )
+        .route(
+            "/media/{id}",
+            get(media::get_media).delete(media::delete_media),
+        )
         .route("/system/reboot", post(routes::reboot))
         .route(
             "/system/ssh-key",
