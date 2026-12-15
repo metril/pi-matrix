@@ -16,27 +16,66 @@ sysdir() { readlink -f "$PIM_ROOT/sys/class/block/$(basename "$(readlink -f "$1"
 # Parent disk name of the partition behind a device path.
 diskof() { basename "$(dirname "$(sysdir "$1")")"; }
 
-# Safe only if data and boot sit on the same disk as the root partition (cmdline root=PARTUUID=).
+# Marker on the data fs: mtime of an undeletable flag that was already applied (formats once).
+# Data is not mounted yet, so mount it on a scratch dir.
+tmp=$PIM_ROOT/run/pi-matrix-os/data-tmp
+marker=$tmp/.factory-reset-done
+readmarker() {
+  mkdir -p "$tmp"
+  mount -o ro "$data" "$tmp" 2>/dev/null || return 0
+  cat "$marker" 2>/dev/null
+  umount "$tmp" 2>/dev/null
+  return 0
+}
+writemarker() {
+  mkdir -p "$tmp"
+  mount -o rw "$data" "$tmp" || { log "cannot mount data to write marker"; return 0; }
+  echo "$1" >"$marker"
+  sync
+  umount "$tmp" 2>/dev/null
+  return 0
+}
+clearmarker() {
+  mkdir -p "$tmp"
+  mount -o rw "$data" "$tmp" 2>/dev/null || return 0
+  rm -f "$marker"
+  umount "$tmp" 2>/dev/null
+  return 0
+}
+
+# Safe only if data and boot sit on the same disk as the device mounted at / (not the PARTUUID:
+# cloned cards share them).
 safe=0
-uuid=$(tr ' ' '\n' <"$PIM_ROOT/proc/cmdline" 2>/dev/null | sed -n 's/^root=PARTUUID=//p' | tr 'A-F' 'a-f')
-if [ -n "$uuid" ]; then
-  rdisk=$(diskof "$PIM_ROOT/dev/disk/by-partuuid/$uuid" 2>/dev/null)
-  if [ -n "$rdisk" ] && [ "$(diskof "$data" 2>/dev/null)" = "$rdisk" ] && [ "$(diskof "$bootdev" 2>/dev/null)" = "$rdisk" ]; then
+rootdev=$(mountpoint -d "${PIM_ROOT:-/}" 2>/dev/null)
+if [ -n "$rootdev" ]; then
+  rsys=$(readlink -f "$PIM_ROOT/sys/dev/block/$rootdev" 2>/dev/null)
+  rdisk=$(basename "$(dirname "$rsys")")
+  if [ -n "$rsys" ] && [ "$(diskof "$data" 2>/dev/null)" = "$rdisk" ] && [ "$(diskof "$bootdev" 2>/dev/null)" = "$rdisk" ]; then
     safe=1
   fi
 fi
-[ "$safe" = 1 ] || log "data/boot not on the root disk, skipping factory reset and grow"
+[ "$safe" = 1 ] || log "data/boot not on the disk mounted at /, skipping factory reset and grow"
 
 if [ "$safe" = 1 ]; then
   mkdir -p "$boot"
   if mount -o rw "$bootdev" "$boot"; then
-    if [ -e "$boot/factory-reset" ]; then
-      if mkfs.ext4 -F -L data "$data"; then
-        rm -f "$boot/factory-reset"
+    flag=$boot/factory-reset
+    if [ -e "$flag" ]; then
+      stamp=$(stat -c %Y "$flag" 2>/dev/null)
+      if [ "$(readmarker)" = "$stamp" ]; then
+        log "factory-reset flag could not be deleted earlier and was already applied, skipping"
+      elif mkfs.ext4 -F -L data "$data"; then
+        rm -f "$flag"
         sync
+        if [ -e "$flag" ]; then
+          log "cannot delete factory-reset flag, recording it in the data marker"
+          writemarker "$stamp"
+        fi
       else
         log "mkfs failed, keeping factory-reset flag"
       fi
+    else
+      clearmarker
     fi
     umount "$boot" || log "umount boot failed"
   else
@@ -73,6 +112,13 @@ rc=0; e2fsck -p "$data" || rc=$?
 if [ "$rc" -ge 4 ]; then
   log "e2fsck -p rc=$rc, retrying with -fy"
   rc=0; e2fsck -fy "$data" || rc=$?
-  [ "$rc" -le 1 ] || log "e2fsck -fy rc=$rc"
+  if [ "$rc" -ge 4 ]; then
+    if [ "$safe" = 1 ]; then
+      log "e2fsck -fy rc=$rc, reformatting data (settings lost, device falls back to setup)"
+      mkfs.ext4 -F -L data "$data" || log "mkfs failed"
+    else
+      log "e2fsck -fy rc=$rc, not reformatting a foreign disk"
+    fi
+  fi
 fi
 exit 0
