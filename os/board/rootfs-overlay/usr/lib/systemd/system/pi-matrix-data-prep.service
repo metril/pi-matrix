@@ -1,0 +1,16 @@
+[Unit]
+Description=Pi Matrix data partition prepare (factory reset, grow, fsck)
+DefaultDependencies=no
+Requires=dev-disk-by\x2dpartlabel-data.device dev-disk-by\x2dpartlabel-boot.device
+After=dev-disk-by\x2dpartlabel-data.device dev-disk-by\x2dpartlabel-boot.device
+Before=data.mount
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/pi-matrix/data-prep
+
+[Install]
+WantedBy=local-fs.target

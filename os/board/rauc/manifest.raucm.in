@@ -1,0 +1,9 @@
+[update]
+compatible=pi-matrix-rpi4
+version=@VERSION@
+
+[bundle]
+format=verity
+
+[image.rootfs]
+filename=rootfs.erofs

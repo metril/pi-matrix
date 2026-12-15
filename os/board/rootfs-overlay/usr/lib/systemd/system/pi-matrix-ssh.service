@@ -1,0 +1,13 @@
+[Unit]
+Description=Pi Matrix SSH (key-only, port 48448, off until a key exists)
+ConditionPathExists=/var/lib/pi-matrix-os/ssh/authorized_keys
+After=pi-matrix-os-init.service network.target
+Wants=pi-matrix-os-init.service
+
+[Service]
+ExecStartPre=/bin/sh -c 'k=/var/lib/pi-matrix-os/ssh/dropbear_ed25519_host_key; dropbearkey -y -f $$k >/dev/null 2>&1 || { rm -f $$k $$k.tmp; dropbearkey -t ed25519 -f $$k.tmp && sync && mv $$k.tmp $$k && sync; }'
+ExecStart=/usr/sbin/dropbear -F -E -s -g -p 48448 -r /var/lib/pi-matrix-os/ssh/dropbear_ed25519_host_key
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

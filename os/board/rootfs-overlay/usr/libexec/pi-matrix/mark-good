@@ -1,0 +1,50 @@
+#!/bin/sh
+# Confirm the booted slot after an update. Runs once per boot of a RAUC-booted slot.
+# Within 300 s the app and fan services must be active and the health endpoint must answer.
+# The first boot of a freshly installed slot (update-pending names it) also needs an uplink.
+# A failure of that first boot marks the slot bad and reboots into the other slot.
+# shellcheck source=lib.sh source-path=SCRIPTDIR
+. "$(dirname "$0")/lib.sh"
+
+marker=$PIM_ROOT/var/lib/pi-matrix-os/update-pending
+slot=$(tr ' ' '\n' <"$PIM_ROOT/proc/cmdline" | sed -n 's/^rauc\.slot=//p' | head -n1)
+[ -n "$slot" ] || { echo "mark-good: no rauc.slot on the kernel command line" >&2; exit 0; }
+
+pending=0
+if [ -e "$marker" ]; then
+  if [ "$(cat "$marker")" = "$slot" ]; then
+    pending=1
+  else
+    rm -f "$marker"
+  fi
+fi
+
+healthy() {
+  systemctl is-active --quiet pi-matrix.service &&
+    systemctl is-active --quiet pi-matrix-fans.service &&
+    curl -fsS --max-time 5 http://127.0.0.1:8080/api/v1/health >/dev/null &&
+    { [ "$pending" = 0 ] || has_uplink; }
+}
+
+start=$(now)
+until healthy; do
+  if [ $(($(now) - start)) -ge 300 ]; then
+    if [ "$pending" = 1 ]; then
+      echo "mark-good: slot $slot failed its first boot, marking bad and rebooting" >&2
+      rauc status mark-bad booted
+      systemctl reboot || true
+    else
+      echo "mark-good: slot $slot not healthy after 300 s, leaving it unmarked" >&2
+    fi
+    exit 0
+  fi
+  sleep 5
+done
+
+if ! rauc status mark-good; then
+  echo "mark-good: rauc status mark-good failed, slot $slot not marked" >&2
+  exit 1
+fi
+rm -f "$marker"
+sync
+echo "mark-good: slot $slot marked good"

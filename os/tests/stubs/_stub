@@ -1,0 +1,14 @@
+#!/bin/sh
+# Test stub for system commands: logs "name args" to $STUB_LOG, fails if the name is in $STUB_FAIL.
+n=${0##*/}
+echo "$n $*" >>"${STUB_LOG:-/dev/null}"
+case " ${STUB_FAIL:-} " in *" $n "*) exit 1 ;; esac
+case $n in
+  ip) case $1 in -4) cat "${STUB_IP4:-/dev/null}" ;; -6) cat "${STUB_IP6:-/dev/null}" ;; esac ;;
+  dumpe2fs) cat "${STUB_DUMPE2FS:-/dev/null}" ;;
+  e2fsck) exit "${STUB_E2FSCK_RC:-0}" ;;
+  mountpoint) echo "${STUB_MOUNTPOINT_D:-}" ;;
+  sleep) u=${PIM_ROOT:-}/proc/uptime; [ ! -f "$u" ] || echo "$(( $(cut -d. -f1 "$u") + ${1:-0} )).00 0" >"$u" ;;
+  nmcli) cat "${STUB_NMCLI:-/dev/null}" ;;
+esac
+exit 0
