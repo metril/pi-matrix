@@ -822,3 +822,40 @@ async fn put_page_unknown_icon_422() {
     p["icon"] = m["id"].clone();
     assert_eq!(put(&s, &t, "/pages/a", &p).await.status(), 201);
 }
+
+#[tokio::test]
+async fn delete_media_used_as_icon_409() {
+    let s = start().await;
+    let t = s.token().await;
+    let m = upload(&s, &t, png()).await.json::<Value>().await.unwrap();
+    let mut p = page("a");
+    p["icon"] = m["id"].clone();
+    assert_eq!(put(&s, &t, "/pages/a", &p).await.status(), 201);
+    let r = delete(&s, &t, &format!("/media/{}", m["id"].as_str().unwrap())).await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(r.json::<Value>().await.unwrap()["referrers"], json!(["a"]));
+}
+
+#[tokio::test]
+async fn put_page_temporary_media_422() {
+    let s = start().await;
+    let t = s.token().await;
+    let r = s
+        .http
+        .post(s.url("/media?temporary=true"))
+        .bearer_auth(&t)
+        .body(png())
+        .send()
+        .await
+        .unwrap();
+    let m = r.json::<Value>().await.unwrap();
+    let mut p = page("a");
+    p["icon"] = m["id"].clone();
+    let r = put(&s, &t, "/pages/a", &p).await;
+    assert_eq!(r.status(), 422);
+    assert_eq!(r.json::<Value>().await.unwrap()["field"], "icon");
+    let img = json!({"id": "i", "name": "I", "duration_s": 5, "type": "image", "media": m["id"]});
+    let r = put(&s, &t, "/pages/i", &img).await;
+    assert_eq!(r.status(), 422);
+    assert_eq!(r.json::<Value>().await.unwrap()["field"], "media");
+}

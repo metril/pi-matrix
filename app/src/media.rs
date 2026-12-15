@@ -613,6 +613,11 @@ impl MediaStore {
         self.shared.read(id)
     }
 
+    /// Exists and is stored on disk (not temporary).
+    pub fn exists_persistent(&self, id: &str) -> bool {
+        lock(&self.shared.inner).items.iter().any(|i| i.id == id)
+    }
+
     pub fn exists(&self, id: &str) -> bool {
         self.shared.exists(id)
     }
@@ -724,11 +729,15 @@ impl MediaStore {
         for (i, b) in &p.0 {
             let name = file(i);
             let is_new = !old_files.contains(&name);
+            // Ids are content hashes: a file that is already live is never rewritten.
+            if !is_new {
+                continue;
+            }
             if let Err(e) = self.write_file(&name, b) {
                 st.abort();
                 return Err(e);
             }
-            if is_new {
+            {
                 st.fresh.push(name);
             }
         }

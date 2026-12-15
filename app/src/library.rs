@@ -112,14 +112,26 @@ pub enum Ref<'a> {
     Page(&'a str),
 }
 
+impl PageKind {
+    /// Media ids the page draws: the image and any icon.
+    pub fn media_ids(&self) -> Vec<&str> {
+        match self {
+            PageKind::Image { media } => vec![media.as_str()],
+            PageKind::Icon { icon, .. } => vec![icon.as_str()],
+            PageKind::Text { icon, .. } | PageKind::Value { icon, .. } => {
+                icon.as_deref().into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
 impl Library {
     pub fn media_refs(&self) -> BTreeSet<String> {
         self.pages
             .iter()
-            .filter_map(|p| match &p.kind {
-                PageKind::Image { media } => Some(media.clone()),
-                _ => None,
-            })
+            .flat_map(|p| p.kind.media_ids())
+            .map(String::from)
             .collect()
     }
 
@@ -129,7 +141,7 @@ impl Library {
             Ref::Media(m) => self
                 .pages
                 .iter()
-                .filter(|p| matches!(&p.kind, PageKind::Image { media } if media == m))
+                .filter(|p| p.kind.media_ids().contains(&m))
                 .map(|p| p.id.clone())
                 .collect(),
             Ref::Page(id) => self

@@ -253,7 +253,9 @@ impl AppState {
 
     pub fn put_page(&self, page: Page) -> Result<(), LibError> {
         let _o = lock(&self.order);
-        let r = self.library.put_page(page, &|m| self.media.exists(m));
+        let r = self
+            .library
+            .put_page(page, &|m| self.media.exists_persistent(m));
         drop(_o);
         self.sync_library_event();
         r
@@ -388,14 +390,16 @@ impl AppState {
         let s = match self.settings.update(|s| *s = settings) {
             Ok(s) => s,
             Err(e) => {
-                let _ = self.library.replace(prev_lib);
+                self.rollback_lib(prev_lib);
                 staged.abort();
                 return Err(e.into());
             }
         };
         if let Err(e) = staged.commit() {
-            let _ = self.library.replace(prev_lib);
-            let _ = self.settings.update(|s| *s = prev_set);
+            self.rollback_lib(prev_lib);
+            if let Err(e) = self.settings.update(|s| *s = prev_set) {
+                eprintln!("restore: cannot roll back settings: {e}");
+            }
             return Err(e.into());
         }
         let _ = self.fans.set(s.fans.clone());
@@ -405,6 +409,12 @@ impl AppState {
         let full = Event::Full(self.snap(&l));
         self.publish(full);
         Ok(())
+    }
+
+    fn rollback_lib(&self, prev: Library) {
+        if let Err(e) = self.library.replace(prev) {
+            eprintln!("restore: cannot roll back library: {e}");
+        }
     }
 
     /// Settings, library and persistent media as of one moment.
