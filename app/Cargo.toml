@@ -1,0 +1,34 @@
+[package]
+name = "pi-matrix"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+description = "Controller for the pi-matrix LED case (Raspberry Pi 4)"
+
+[features]
+# Links the two C libraries (needs PIM_LIB_DIR with librgbmatrix.a and libws2811.a).
+hw = []
+
+[lib]
+name = "pi_matrix"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pi-matrix"
+path = "src/bin/pi-matrix.rs"
+
+[[bin]]
+name = "pi-matrix-fans"
+path = "src/bin/pi-matrix-fans.rs"
+
+[[bin]]
+name = "openapi"
+path = "src/bin/openapi.rs"
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+opt-level = 2
+lto = true
+strip = true
