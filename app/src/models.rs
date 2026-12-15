@@ -70,7 +70,7 @@ impl Validate for Content {
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", default)]
 pub struct PanelSettings {
     pub on: bool,
     /// 1-100
@@ -78,6 +78,17 @@ pub struct PanelSettings {
     /// Per-channel gain, 0.0-1.0
     pub white_balance: [f32; 3],
     pub content: Content,
+}
+
+impl Default for PanelSettings {
+    fn default() -> Self {
+        Self {
+            on: true,
+            brightness: 100,
+            white_balance: [1.0, 1.0, 1.0],
+            content: Content::Blank,
+        }
+    }
 }
 
 impl Validate for PanelSettings {
@@ -108,13 +119,28 @@ pub enum StripEffect {
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", default)]
 pub struct StripSettings {
     pub on: bool,
     /// 1-255
     pub brightness: u8,
     pub color: Rgb,
     pub effect: StripEffect,
+}
+
+impl Default for StripSettings {
+    fn default() -> Self {
+        Self {
+            on: false,
+            brightness: 128,
+            color: Rgb {
+                r: 255,
+                g: 255,
+                b: 255,
+            },
+            effect: StripEffect::Solid,
+        }
+    }
 }
 
 impl Validate for StripSettings {
@@ -144,7 +170,7 @@ pub struct CurvePoint {
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", default)]
 pub struct FanSettings {
     pub mode: FanMode,
     /// 2-8 points, temperatures strictly increasing.
@@ -217,7 +243,7 @@ impl Validate for FanSettings {
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", default)]
 pub struct PowerSettings {
     pub full_white_a_per_panel: f32,
     pub strip_ma_per_led: f32,
@@ -256,38 +282,13 @@ impl Validate for PowerSettings {
     }
 }
 
-#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
-#[serde(rename_all = "snake_case")]
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(rename_all = "snake_case", default)]
 pub struct Settings {
     pub panel: PanelSettings,
     pub strip: StripSettings,
     pub fans: [FanSettings; 2],
     pub power: PowerSettings,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            panel: PanelSettings {
-                on: true,
-                brightness: 100,
-                white_balance: [1.0, 1.0, 1.0],
-                content: Content::Blank,
-            },
-            strip: StripSettings {
-                on: false,
-                brightness: 128,
-                color: Rgb {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                },
-                effect: StripEffect::Solid,
-            },
-            fans: [FanSettings::default(), FanSettings::default()],
-            power: PowerSettings::default(),
-        }
-    }
 }
 
 impl Settings {
