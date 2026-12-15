@@ -3,3 +3,8 @@ dist/
 *.img
 *.img.xz
 .superpowers/
+os/output/
+os/dl/
+os/ccache/
+os/keys/
+*.raucb
