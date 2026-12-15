@@ -37,8 +37,13 @@ pub fn rpm_from(pulses: u64, secs: f64) -> u32 {
 
 /// Default libmatrix flags, then CLI `--led-*` overrides, with brightness clamped.
 /// Extra args must look like `--led-name=value`: a bare flag could swallow our brightness.
+/// Exception: known switches that take no value.
 pub fn panel_flags(extra: &[String]) -> Result<Vec<String>, String> {
-    if let Some(a) = extra.iter().find(|a| !a.contains('=')) {
+    const SWITCHES: [&str; 2] = ["--led-show-refresh", "--led-inverse"];
+    if let Some(a) = extra
+        .iter()
+        .find(|a| !a.contains('=') && !SWITCHES.contains(&a.as_str()))
+    {
         return Err(format!("{a}: extra --led-* flags must be --led-name=value"));
     }
     let mut f: Vec<String> = [
@@ -348,7 +353,7 @@ mod tests {
     #[test]
     fn bare_led_flags_rejected() {
         assert!(panel_flags(&["--led-drop-priv-user".into()]).is_err());
-        assert!(panel_flags(&["--led-show-refresh".into()]).is_err());
+        assert!(panel_flags(&["--led-show-refresh".into()]).is_ok());
     }
 
     #[test]
