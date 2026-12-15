@@ -92,6 +92,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: custom_components/pi_matrix/manifest.json, sparse-checkout-cone-mode: false }
+      - name: manifest version matches tag
+        run: |
+          v=$(jq -r .version custom_components/pi_matrix/manifest.json)
+          test "$v" = "${GITHUB_REF_NAME#v}" || { echo "manifest version $v != tag $GITHUB_REF_NAME"; exit 1; }
       - uses: actions/download-artifact@v4
         with: { name: pi-matrix-rpi4, path: out }
       - name: publish

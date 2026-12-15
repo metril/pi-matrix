@@ -82,9 +82,55 @@ jobs:
           name: pi-matrix-aarch64
           path: app/dist/
 
+  ha-lint:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: scripts/gen-py-models.sh
+      - run: git diff --exit-code custom_components/pi_matrix/api_models.py
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+
+  ha-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - env:
+          SHARD: ${{ matrix.shard }}
+        run: uv run pytest -n auto $(ls tests/test_*.py | awk -v s=$SHARD 'NR % 2 == s')
+
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@86d4564712fa02543c808e3a693dd04f9d3f8361
+
+  hacs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hacs/action@d556e736723344f83838d08488c983a15381059a
+        with:
+          category: integration
+          ignore: brands
+
   tests:
     if: always()
-    needs: [fmt, clippy, test, web, deny, cross]
+    needs: [fmt, clippy, test, web, deny, cross, ha-lint, ha-test, hassfest, hacs]
     runs-on: ubuntu-latest
     defaults:
       run:
