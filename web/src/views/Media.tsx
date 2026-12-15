@@ -42,7 +42,7 @@ export function Media() {
     setMsg('Uploading');
     try {
       const r = await client.POST('/media', {
-        params: { query: { name: f.name.slice(0, 64), temporary: temp } },
+        params: { query: { name: [...f.name].slice(0, 64).join(''), temporary: temp } },
         body: f as unknown as number[],
         bodySerializer: (b) => b as unknown as BodyInit,
         headers: { 'Content-Type': 'application/octet-stream' },

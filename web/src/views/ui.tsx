@@ -30,12 +30,12 @@ export function Unmatched(p: { err: unknown; names: string[] }) {
 }
 
 /** Blob URL from an authenticated fetch; revoked on change/unmount. `key` re-runs `load`. */
-export function useBlobUrl(load: () => Promise<Blob | undefined>, key: unknown): string {
+export function useBlobUrl(load: (alive: () => boolean) => Promise<Blob | undefined>, key: unknown): string {
   const [src, setSrc] = useState('');
   useEffect(() => {
     let alive = true;
     let url = '';
-    load().then(
+    load(() => alive).then(
       (b) => {
         if (b && alive) setSrc((url = URL.createObjectURL(b)));
       },

@@ -1,21 +1,22 @@
 import { useEffect, useState } from 'preact/hooks';
 import { client } from '../api';
-import { emptyPage, isFieldError, PAGE_TYPES, parsePoints, slugify, validatePage, type Page, type PageType } from '../forms';
+import { emptyPage, isFieldError, limiter, newIdError, PAGE_TYPES, parsePoints, slugify, validatePage, withPoints, type Page, type PageType } from '../forms';
 import { useFullState } from '../store';
 import { useMedia } from './Media';
 import { Img, Row, Unmatched, failMsg, hex, unhex, useBlobUrl } from './ui';
 
+const thumbSlot = limiter(4);
 const previewOf = async (p: Page, scale: number) =>
   (await client.POST('/preview', { params: { query: { scale } }, body: p, parseAs: 'blob' })).data as Blob | undefined;
 
 function PageThumb({ p }: { p: Page }) {
-  const src = useBlobUrl(() => previewOf(p, 2), JSON.stringify(p));
+  const src = useBlobUrl(() => thumbSlot(() => previewOf(p, 2)), JSON.stringify(p));
   return <Img src={src} alt={p.name} w={256} />;
 }
 
 type K = Record<string, unknown>;
 
-function Editor({ init, isNew, rev, onDone }: { init: Page; isNew: boolean; rev: number; onDone: () => void }) {
+function Editor({ init, isNew, rev, taken, onDone }: { init: Page; isNew: boolean; rev: number; taken: string[]; onDone: () => void }) {
   const [p, setP] = useState<Page>(init);
   const [err, setErr] = useState<unknown>();
   const [pts, setPts] = useState(init.type === 'graph' ? init.points.join(', ') : '');
@@ -24,9 +25,9 @@ function Editor({ init, isNew, rev, onDone }: { init: Page; isNew: boolean; rev:
   const set = (patch: K) => setP({ ...p, ...patch } as Page);
   const k = p as unknown as K;
   const inp = (e: Event) => (e.target as HTMLInputElement).value;
-  const prev = useBlobUrl(async () => {
+  const prev = useBlobUrl(async (alive) => {
     await new Promise((r) => setTimeout(r, 300));
-    return validatePage(p) ? undefined : previewOf(p, 4);
+    return !alive() || validatePage(p) ? undefined : previewOf(p, 4);
   }, JSON.stringify(p));
   const text = (label: string, name: string, area = false) => (
     <Row label={label} name={name} err={err}>
@@ -54,10 +55,12 @@ function Editor({ init, isNew, rev, onDone }: { init: Page; isNew: boolean; rev:
     </Row>
   );
   const save = async () => {
-    const bad = validatePage(p);
+    const q = withPoints(p, pts);
+    if (isFieldError(q)) return setErr(q);
+    const bad = (isNew ? newIdError(q.id, taken) : null) ?? validatePage(q);
     if (bad) return setErr(bad);
-    const r = await client.PUT('/pages/{id}', { params: { path: { id: p.id } }, body: p });
-    setErr(r.response.ok ? undefined : r.error ?? { field: '', message: failMsg(r) });
+    const r = await client.PUT('/pages/{id}', { params: { path: { id: q.id } }, body: q });
+    setErr(r.response.ok ? undefined : r.error ?? { error: failMsg(r) });
     if (r.response.ok) onDone();
   };
   const names = ['id', 'name', 'duration_s', 'text', 'icon', 'label', 'value', 'unit', 'media', 'percent', 'color', 'bar', 'points', 'min', 'max', 'h24', 'seconds', 'date'];
@@ -139,7 +142,7 @@ export function Pages() {
     const r = await client.PUT('/panel', { body: { ...s.panel, content: { type: 'page', id: p.id } } });
     setMsg(r.response.ok ? `Showing ${p.name || p.id}.` : failMsg(r));
   };
-  if (edit) return <Editor init={edit.p} isNew={edit.isNew} rev={rev} onDone={() => { setEdit(null); load(); }} />;
+  if (edit) return <Editor init={edit.p} isNew={edit.isNew} rev={rev} taken={list.map((x) => x.id)} onDone={() => { setEdit(null); load(); }} />;
   return (
     <section>
       <h2>Pages ({list.length})</h2>

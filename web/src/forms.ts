@@ -91,3 +91,32 @@ export function validatePage(p: Page): FieldError | null {
 export function uploadError(size: number): string | null {
   return size > MAX_UPLOAD ? 'File is larger than 4 MiB.' : null;
 }
+
+/** Error if a NEW item's id is already taken (PUT is an upsert and would overwrite). */
+export function newIdError(id: string, existing: string[]): FieldError | null {
+  return existing.includes(id) ? { field: 'id', message: 'already used; choose another id' } : null;
+}
+
+/** For graph pages, re-parse the points text so stale points are never saved. */
+export function withPoints(p: Page, text: string): Page | FieldError {
+  if (p.type !== 'graph') return p;
+  const v = parsePoints(text);
+  return isFieldError(v) ? v : { ...p, points: v };
+}
+
+/** Runs async tasks with at most `n` in flight. */
+export function limiter(n: number): <T>(f: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const q: (() => void)[] = [];
+  const next = () => {
+    if (active < n && q.length) {
+      active++;
+      q.shift()!();
+    }
+  };
+  return <T,>(f: () => Promise<T>) =>
+    new Promise<T>((res, rej) => {
+      q.push(() => f().then(res, rej).finally(() => { active--; next(); }));
+      next();
+    });
+}
