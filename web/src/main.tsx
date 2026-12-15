@@ -5,28 +5,33 @@ import { connect } from './ws';
 import { getToken, getView, onUnauthorized, subscribe } from './auth';
 import { Pair } from './views/Pair';
 import { Setup } from './views/Setup';
+import { Control } from './views/Control';
+import { System } from './views/System';
+import { applyEvent, StateCtx, type FullState } from './store';
 import './app.css';
 
 const route = () => location.hash.replace(/^#\/?/, '') || 'home';
 
 function Home() {
-  const [rev, setRev] = useState(0);
+  const [st, setSt] = useState<FullState | null>(null);
   useEffect(() => {
     const t = getToken();
     if (!t) return;
-    return connect(t, () => setRev((n) => n + 1), {
+    return connect(t, (e) => setSt((s) => (e.type === 'full' || s ? applyEvent(s as FullState, e) : s)), {
       onAuthClose: onUnauthorized,
       probe: () => client.GET('/state').then((r) => r.response.status),
     });
   }, []);
   return (
-    <main>
-      <h1>pi-matrix</h1>
-      <p>Connected ({rev} events). <a href="#/setup">Network setup</a></p>
-    </main>
+    <StateCtx.Provider value={st}>
+      <main>
+        <h1>pi-matrix</h1>
+        <nav><a href="#/">Control</a> | <a href="#/system">System</a></nav>
+        {route() === 'system' ? <System /> : <Control />}
+      </main>
+    </StateCtx.Provider>
   );
 }
-
 function App() {
   const [, tick] = useState(0);
   useEffect(() => {
