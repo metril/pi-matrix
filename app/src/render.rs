@@ -89,6 +89,7 @@ fn pixel(scene: Scene, x: usize, y: usize, t: u32) -> [u8; 3] {
             [r, (y * 255 / (PANEL_H - 1)) as u8, 255 - r]
         }
         Scene::Moving => {
+            let t = t % 256; // periods divide 256; avoids overflow
             let h = (x as u32 * 2 + y as u32 * 2 + t * 3) % 256;
             let bar = (x as u32 + t * 2) % PANEL_W as u32;
             if bar < 3 {
@@ -156,7 +157,7 @@ pub fn strip_pixels(s: &StripSettings, t_ms: u64, out: &mut [[u8; 3]; STRIP_LEDS
     match s.effect {
         StripEffect::Solid => out.fill(c),
         StripEffect::Rainbow => {
-            let t = (t_ms / 16) as u32;
+            let t = ((t_ms / 16) % 256) as u32;
             for (i, px) in out.iter_mut().enumerate() {
                 *px = wheel(((i * 256 / STRIP_LEDS) as u32 + t) as u8);
             }
@@ -236,6 +237,30 @@ mod tests {
         assert_eq!(f.px[64], [255, 160, 0]);
         render_content(&Content::TestPattern, 3000, &mut f);
         assert_eq!(f.px[0], [0, 0, 255]); // gradient
+    }
+
+    #[test]
+    fn huge_time_does_not_panic() {
+        let t = u64::MAX / 2;
+        let mut f = Frame::blank();
+        for k in 0..3 {
+            render_content(
+                &Content::TestPattern,
+                t - t % 9000 + k * 3000 + 6000,
+                &mut f,
+            );
+        }
+        render_content(&Content::TestPattern, t, &mut f);
+        let mut s = StripSettings {
+            on: true,
+            effect: StripEffect::Rainbow,
+            ..StripSettings::default()
+        };
+        let mut o = [[0; 3]; STRIP_LEDS];
+        strip_pixels(&s, t, &mut o);
+        s.effect = StripEffect::Breathe;
+        strip_pixels(&s, t, &mut o);
+        render_content(&text("long long long long long long"), t, &mut f);
     }
 
     #[test]
