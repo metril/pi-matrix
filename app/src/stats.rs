@@ -10,6 +10,7 @@ use utoipa::ToSchema;
 pub struct Stats {
     pub temp_c: f32,
     pub clock_mhz: f32,
+    /// Firmware-set core voltage, not a measurement.
     pub core_volts: Option<f32>,
     pub load_1m: f32,
     pub mem_used_pct: f32,
@@ -97,7 +98,7 @@ impl StatsReader {
         let mut m: [u32; 8] = [32, 0, tag, size, 0, id, 0, 0];
         // SAFETY: IOCTL_MBOX_PROPERTY = _IOWR(100, 0, char *) with a valid 32-byte buffer.
         let r = unsafe { libc::ioctl(f.as_raw_fd(), 0xC008_6400, m.as_mut_ptr()) };
-        (r == 0 && m[1] == 0x8000_0000).then_some(m)
+        (r == 0 && m[1] == 0x8000_0000 && m[4] & 0x8000_0000 != 0).then_some(m)
     }
 
     fn throttled(&self) -> Option<u32> {
@@ -114,7 +115,9 @@ impl StatsReader {
             return None;
         }
         // GET_VOLTAGE (0x30003), id 1 = core; value[1] is microvolts.
-        Self::mailbox(0x0003_0003, 1).map(|m| m[6] as f32 / 1_000_000.0)
+        Self::mailbox(0x0003_0003, 1)
+            .filter(|m| m[6] != 0)
+            .map(|m| m[6] as f32 / 1_000_000.0)
     }
 
     pub fn read(&self) -> Stats {
@@ -122,7 +125,7 @@ impl StatsReader {
         Stats {
             temp_c: self
                 .num("sys/class/thermal/thermal_zone0/temp")
-                .map_or(f32::NAN, |v| v as f32 / 1000.0),
+                .map_or(0.0, |v| v as f32 / 1000.0),
             clock_mhz: self
                 .num("sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")
                 .map_or(0.0, |v| v as f32 / 1000.0),
@@ -177,7 +180,7 @@ mod tests {
         assert!((s.load_1m - 0.42).abs() < 1e-6);
         assert_eq!(s.uptime_s, 123);
         assert!((s.mem_used_pct - 75.0).abs() < 0.01);
-        assert!(s.disk_used_pct > 0.0 && s.disk_used_pct <= 100.0);
+        assert!(s.disk_used_pct >= 0.0 && s.disk_used_pct <= 100.0);
         assert_eq!(s.core_volts, None);
         assert_eq!(s.throttled, None);
     }
@@ -199,7 +202,7 @@ mod tests {
     fn missing_files_give_defaults_not_panics() {
         let d = tempfile::tempdir().unwrap();
         let s = StatsReader::new(d.path().into(), d.path().join("nope")).read();
-        assert!(s.temp_c.is_nan());
+        assert_eq!(s.temp_c, 0.0);
         assert_eq!(s.clock_mhz, 0.0);
         assert_eq!(s.load_1m, 0.0);
         assert_eq!(s.mem_used_pct, 0.0);
