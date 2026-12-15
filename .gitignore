@@ -8,3 +8,4 @@ os/dl/
 os/ccache/
 os/keys/
 *.raucb
+node_modules/

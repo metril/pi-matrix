@@ -639,7 +639,7 @@ async fn setup_page_served() {
         .unwrap();
     assert_eq!(r.status(), 200);
     let t = r.text().await.unwrap();
-    assert!(t.contains("/api/v1/setup") && t.contains("name=\"code\""));
+    assert!(t.contains("<div id=\"app\">"));
 }
 
 struct SlowOps(std::sync::Arc<FakeOps>);

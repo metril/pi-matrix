@@ -11,3 +11,16 @@ Status: hardware bench check passed. The app, OS image and Home Assistant integr
 The case, wiring and 3D-printed parts live in a separate hardware project.
 
 Licence: GPL-2.0 (the panel library it links, rpi-rgb-led-matrix, is GPL-2.0).
+
+## Web app
+
+Source in `web/` (Preact + TypeScript, esbuild). The built files in `app/assets/web` are committed and embedded in the binary.
+
+```
+cd web
+npm ci
+npm run gen     # regenerate src/schema.d.ts from app/openapi.json
+npm run check   # tsc
+npm test        # vitest
+npm run build   # writes app/assets/web (commit the result)
+```

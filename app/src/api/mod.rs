@@ -9,6 +9,7 @@ mod notify;
 mod preview;
 mod routes;
 mod setup;
+mod web;
 
 pub use setup::SetupWatcher;
 
@@ -283,7 +284,9 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         .route("/setup", post(setup::post_setup));
     let app = Router::new()
         .nest("/api/v1", open.merge(protected))
-        .route("/setup", get(setup::page))
+        .route("/", get(web::index))
+        .route("/setup", get(web::index))
+        .route("/assets/{name}", get(web::asset))
         .fallback(setup::fallback)
         .with_state(ctx.clone());
     (app, SetupWatcher(ctx))
