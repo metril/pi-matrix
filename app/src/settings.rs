@@ -4,13 +4,28 @@ use crate::models::{FieldError, Settings, Validate};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use thiserror::Error;
 
 const FILE: &str = "settings.json";
+
+#[derive(Debug, Clone, PartialEq, Error)]
+pub enum SettingsError {
+    #[error("{0}")]
+    Invalid(FieldError),
+    #[error("cannot persist settings: {0}")]
+    Io(String),
+}
 
 pub struct SettingsStore {
     dir: PathBuf,
     current: Mutex<Settings>,
+    /// Serialises updates; `current` is held only to read or swap.
+    write: Mutex<()>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl SettingsStore {
@@ -42,25 +57,26 @@ impl SettingsStore {
         SettingsStore {
             dir: dir.to_path_buf(),
             current: Mutex::new(current),
+            write: Mutex::new(()),
         }
     }
 
     pub fn get(&self) -> Settings {
-        self.current.lock().unwrap().clone()
+        lock(&self.current).clone()
     }
 
     /// Apply `f` to a copy, validate, persist atomically, then publish.
-    pub fn update(&self, f: impl FnOnce(&mut Settings)) -> Result<Settings, FieldError> {
-        let mut guard = self.current.lock().unwrap();
-        let mut next = guard.clone();
+    pub fn update(&self, f: impl FnOnce(&mut Settings)) -> Result<Settings, SettingsError> {
+        let _w = lock(&self.write);
+        let mut next = self.get();
         f(&mut next);
-        next.validate()?;
+        next.validate().map_err(SettingsError::Invalid)?;
         next.normalize();
         write_atomic(&self.dir, &next).map_err(|e| {
             eprintln!("settings: write failed: {e}");
-            FieldError::new("", &format!("cannot persist settings: {e}"))
+            SettingsError::Io(e.to_string())
         })?;
-        *guard = next.clone();
+        *lock(&self.current) = next.clone();
         Ok(next)
     }
 }
@@ -81,6 +97,7 @@ mod tests {
     use crate::models::*;
     use crate::settings::*;
     use std::fs;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
 
     fn pt(t: f32, p: u8) -> CurvePoint {
         CurvePoint {
@@ -164,6 +181,59 @@ mod tests {
             .update(|s| s.fans[1].mode = FanMode::Manual { percent: 100 })
             .unwrap();
         assert_eq!(s.fans[1].mode, FanMode::Manual { percent: 100 });
+    }
+
+    #[test]
+    fn nan_rejected() {
+        let mut s = Settings::default();
+        s.panel.white_balance = [1.0, f32::NAN, 1.0];
+        assert!(s.validate().is_err());
+        let mut s = Settings::default();
+        s.fans[1].curve[1].temp_c = f32::NAN;
+        assert!(s.validate().is_err());
+        let mut s = Settings::default();
+        s.power.j1_budget_a = f32::NAN;
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn panicking_closure_leaves_store_usable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::open(dir.path());
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            let _ = store.update(|_| panic!("boom"));
+        }));
+        assert!(r.is_err());
+        assert_eq!(store.get(), Settings::default());
+        assert_eq!(
+            store
+                .update(|s| s.panel.brightness = 7)
+                .unwrap()
+                .panel
+                .brightness,
+            7
+        );
+    }
+
+    #[test]
+    fn missing_field_loads_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = serde_json::to_value(Settings::default()).unwrap();
+        v["panel"].as_object_mut().unwrap().remove("white_balance");
+        v["panel"]["brightness"] = 30.into();
+        fs::write(dir.path().join("settings.json"), v.to_string()).unwrap();
+        let s = SettingsStore::open(dir.path()).get();
+        assert_eq!(s.panel.white_balance, [1.0, 1.0, 1.0]);
+        assert_eq!(s.panel.brightness, 30);
+        assert!(!dir.path().join("settings.json.bad").exists());
+    }
+
+    #[test]
+    fn invalid_error_variant() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::open(dir.path());
+        let e = store.update(|s| s.panel.brightness = 0).unwrap_err();
+        assert!(matches!(e, SettingsError::Invalid(ref f) if f.field == "panel.brightness"));
     }
 
     #[test]
