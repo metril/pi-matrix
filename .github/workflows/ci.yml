@@ -58,7 +58,7 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
-      - run: git diff --exit-code -- src/schema.d.ts ../app/assets/web
+      - run: test -z "$(git status --porcelain -- src/schema.d.ts ../app/assets/web)"
       - run: |
           size=$(cat ../app/assets/web/app.js ../app/assets/web/app.css | gzip -c | wc -c)
           echo "gzip bytes: $size"

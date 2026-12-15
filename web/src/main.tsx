@@ -1,5 +1,6 @@
 import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
+import { client } from './api';
 import { connect } from './ws';
 import { getToken, getView, onUnauthorized, subscribe } from './auth';
 import { Pair } from './views/Pair';
@@ -13,7 +14,10 @@ function Home() {
   useEffect(() => {
     const t = getToken();
     if (!t) return;
-    return connect(t, () => setRev((n) => n + 1), { onAuthClose: onUnauthorized });
+    return connect(t, () => setRev((n) => n + 1), {
+      onAuthClose: onUnauthorized,
+      probe: () => client.GET('/state').then((r) => r.response.status),
+    });
   }, []);
   return (
     <main>

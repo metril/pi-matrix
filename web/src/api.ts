@@ -4,14 +4,17 @@ import { getToken, onUnauthorized } from './auth';
 
 export const client = createClient<paths>({ baseUrl: '/api/v1' });
 
+/** Unauthenticated endpoints: a 401 there is not a token failure. */
+const OPEN = /\/(setup|pair|pair\/start)$/;
+
 export const authMiddleware: Middleware = {
   onRequest({ request }) {
     const t = getToken();
     if (t) request.headers.set('Authorization', `Bearer ${t}`);
     return request;
   },
-  onResponse({ response }) {
-    if (response.status === 401) onUnauthorized();
+  onResponse({ request, response }) {
+    if (response.status === 401 && !OPEN.test(new URL(request.url).pathname)) onUnauthorized();
     return response;
   },
 };
