@@ -1202,14 +1202,14 @@ export interface operations {
     };
     upload_media: {
         parameters: {
-            query?: never;
-            header?: never;
-            path: {
+            query?: {
                 /** @description Display name, at most 64 characters. */
-                name: string;
+                name?: string;
                 /** @description Temporary media is kept in memory only (at most 8 items). */
-                temporary: boolean;
+                temporary?: boolean;
             };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         /** @description PNG, JPEG or GIF bytes, at most 4 MiB */

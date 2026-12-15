@@ -138,16 +138,27 @@ function FanCard({ n, reading }: { n: 1 | 2; reading?: components['schemas']['Fa
   const [cfg, setCfg] = useState<Fan | null>(null);
   const [auto, setAuto] = useState(true);
   const [pct, setPct] = useState(50);
-  const [msg, setMsg] = useState('');
+  const [loadErr, setLoadErr] = useState('');
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    setLoadErr('');
     client.GET('/fans/{n}', { params: { path: { n } } }).then((r) => {
-      if (!r.data) return;
+      if (!r.data) return setLoadErr(`Could not load fan settings (${r.response.status}).`);
       setCfg(r.data);
       setAuto(r.data.mode.mode === 'auto');
       if (r.data.mode.mode === 'manual') setPct(r.data.mode.percent);
-    }, () => setMsg('Could not load fan settings.'));
-  }, [n]);
-  if (!cfg) return <section><h2>Fan {n}</h2><p>{msg || 'Loading'}</p></section>;
+    }, () => setLoadErr('Could not load fan settings.'));
+  }, [n, attempt]);
+  if (!cfg) {
+    return (
+      <section>
+        <h2>Fan {n}</h2>
+        {loadErr
+          ? <p class="err" role="alert">{loadErr} <button onClick={() => setAttempt(attempt + 1)}>Retry</button></p>
+          : <p>Loading</p>}
+      </section>
+    );
+  }
   const curve: Curve = cfg.curve;
   const save = async () => {
     const r = await client.PUT('/fans/{n}', { params: { path: { n } }, body: { curve, mode: buildFanMode(auto, pct) } });
