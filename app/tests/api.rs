@@ -14,7 +14,17 @@ async fn health_without_token() {
     let r = s.http.get(s.url("/health")).send().await.unwrap();
     assert_eq!(r.status(), 200);
     let v: Value = r.json().await.unwrap();
-    assert_eq!(v, json!({"ok": true, "version": env!("CARGO_PKG_VERSION")}));
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+}
+
+#[tokio::test]
+async fn health_reports_unit_id() {
+    let s = start().await;
+    let r = s.http.get(s.url("/health")).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["unit_id"], "unit-test");
 }
 
 #[tokio::test]

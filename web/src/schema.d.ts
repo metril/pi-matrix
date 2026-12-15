@@ -605,6 +605,7 @@ export interface components {
         };
         Health: {
             ok: boolean;
+            unit_id: string;
             version: string;
         };
         /** @description 409 body: ids of what still uses the thing being deleted (`panel` when the panel shows it). */
@@ -946,8 +947,11 @@ export interface components {
             load_1m: number;
             /** Format: float */
             mem_used_pct: number;
-            /** Format: float */
-            temp_c: number;
+            /**
+             * Format: float
+             * @description None when the thermal zone is unreadable.
+             */
+            temp_c?: number | null;
             /**
              * Format: int32
              * @description Raw get_throttled bits.

@@ -128,8 +128,11 @@ fn stats_changed(old: &Stats, new: &Stats) -> bool {
     let far = |a: f32, b: f32, tol: f32| (a - b).abs() >= tol;
     let mut o = old.clone();
     o.uptime_s = new.uptime_s;
+    match (o.temp_c, new.temp_c) {
+        (Some(a), Some(b)) if !far(a, b, 0.5) => o.temp_c = new.temp_c,
+        _ => {}
+    }
     for (a, b, tol) in [
-        (&mut o.temp_c, new.temp_c, 0.5),
         (&mut o.mem_used_pct, new.mem_used_pct, 0.5),
         (&mut o.disk_used_pct, new.disk_used_pct, 0.5),
         (&mut o.load_1m, new.load_1m, 0.05),
@@ -609,6 +612,18 @@ impl EngineInputs for AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stats_changed_handles_nullable_temp() {
+        let mut a =
+            crate::stats::StatsReader::new("/nonexistent".into(), "/nonexistent".into()).read();
+        a.temp_c = Some(50.0);
+        let mut b = a.clone();
+        b.temp_c = None;
+        assert!(stats_changed(&a, &b));
+        b.temp_c = Some(50.3);
+        assert!(!stats_changed(&a, &b));
+    }
     use crate::display::Source;
     use crate::library::{Page, PageKind};
     use crate::models::Rgb;

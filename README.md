@@ -24,3 +24,7 @@ npm run check   # tsc
 npm test        # vitest
 npm run build   # writes app/assets/web (commit the result)
 ```
+
+## Security
+
+Pairing on the LAN is open to denial of service: anyone on the LAN can show a pairing code for 120 s at a time and burn the 20-wrong-codes/hour budget, blocking pairing for up to an hour. Tokens already issued are unaffected. The existing limits stay.
