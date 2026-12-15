@@ -18,6 +18,7 @@ RUN set -e; \
     mkdir -p /libs; \
     make -C /src/matrix/lib librgbmatrix.a CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ AR=aarch64-linux-gnu-ar -j"$(nproc)"; \
     cp /src/matrix/lib/librgbmatrix.a /libs/; \
+    cp -r /src/matrix/include /libs/include; \
     cd /src/ws281x; \
     for f in ws2811 pwm pcm dma rpihw mailbox; do aarch64-linux-gnu-gcc -O2 -c $f.c -o $f.o; done; \
     aarch64-linux-gnu-ar rcs /libs/libws2811.a ws2811.o pwm.o pcm.o dma.o rpihw.o mailbox.o

@@ -21,6 +21,7 @@ extern "C" {
     fn led_matrix_delete(m: *mut c_void);
     fn led_matrix_get_brightness(m: *mut c_void) -> u8;
     fn led_matrix_set_brightness(m: *mut c_void, b: u8);
+    fn bench_set_luminance_correct(m: *mut c_void, on: bool);
     fn led_matrix_get_canvas(m: *mut c_void) -> *mut c_void;
     fn led_matrix_create_offscreen_canvas(m: *mut c_void) -> *mut c_void;
     fn led_matrix_swap_on_vsync(m: *mut c_void, c: *mut c_void) -> *mut c_void;
@@ -93,6 +94,10 @@ pub fn start_panels(
             let b = led_matrix_get_brightness(m);
             if u32::from(b) > logic::brightness_max() {
                 led_matrix_set_brightness(m, logic::brightness_max() as u8);
+            }
+            if std::env::var("BENCH_LINEAR").is_ok_and(|v| v == "1") {
+                bench_set_luminance_correct(m, false);
+                println!("panels: luminance correction off (linear)");
             }
             let (mut w, mut h) = (0, 0);
             let mut cv = led_matrix_create_offscreen_canvas(m);

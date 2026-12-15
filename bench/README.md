@@ -19,7 +19,7 @@ scp dist/pi-matrix-bench <user>@<pi>:
 sudo ./pi-matrix-bench check
 ```
 
-All commands need root. Extra `--led-*` flags go to the panel library (brightness is capped at 50). Ctrl-C or SIGTERM blanks panels and strip and leaves both fans at 100 %.
+All commands need root. Extra `--led-*` flags go to the panel library (brightness is capped at 50; `BENCH_BRIGHTNESS_MAX=1..100` changes the cap; `BENCH_LINEAR=1` turns off the panel library's CIE1931 luminance correction for linear output, brighter mid-tones). Ctrl-C or SIGTERM blanks panels and strip and leaves both fans at 100 %.
 
 ## Order
 
