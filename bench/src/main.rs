@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 #[derive(Parser)]
 #[command(
     about = "Pi 4 bench test: HUB75 panels, WS2812B strip, UART-PWM fans. Needs root.\n\
-Extra --led-* flags are passed to the panel library (brightness is capped at 50)."
+Extra --led-* flags are passed to the panel library (brightness defaults to 100; output is linear unless BENCH_CIE=1)."
 )]
 struct Cli {
     #[command(subcommand)]

@@ -37,7 +37,7 @@ Hardware: Raspberry Pi 4, RGB Matrix Adapter V3.8 (HUB75), two 64x64 HUB75 panel
 
 ## Panels
 
-Flags: gpio mapping `regular`, rows 64, cols 64, chain 2, slowdown 5 (4 or 3 shows moving blocks and lines on the bench), panel type `FM6126A`, brightness cap 50 (percent).
+Flags: gpio mapping `regular`, rows 64, cols 64, chain 2, slowdown 5 (4 or 3 shows moving blocks and lines on the bench), panel type `FM6126A`, brightness 100 with linear output (CIE curve off: it crushes colour mixes). At 100 the panels are fully lit (130 ns LSB, about 120 Hz); longer LSB only lowers refresh. Full white at 100 may exceed the J1 8 A rating: the app needs a current limit before release.
 
 ## Strip
 

@@ -3,9 +3,9 @@ use std::path::Path;
 
 pub const PANEL_W: usize = 128;
 pub const PANEL_H: usize = 64;
-pub const BRIGHTNESS_MAX: u32 = 50;
+pub const BRIGHTNESS_MAX: u32 = 100;
 
-/// Panel brightness cap: 50, or BENCH_BRIGHTNESS_MAX (1-100) for bench trials.
+/// Panel brightness cap: 100, or BENCH_BRIGHTNESS_MAX (1-100) to test lower.
 pub fn brightness_max() -> u32 {
     std::env::var("BENCH_BRIGHTNESS_MAX")
         .ok()
@@ -57,7 +57,7 @@ pub fn panel_flags(extra: &[String]) -> Result<Vec<String>, String> {
         "--led-chain=2",
         "--led-slowdown-gpio=5",
         "--led-panel-type=FM6126A",
-        "--led-brightness=50",
+        "--led-brightness=100",
         "--led-no-drop-privs",
     ]
     .iter()
@@ -336,10 +336,10 @@ mod tests {
     #[test]
     fn brightness_clamped() {
         let last = |v: Vec<String>| v.last().unwrap().clone();
-        assert_eq!(last(panel_flags(&[]).unwrap()), "--led-brightness=50");
+        assert_eq!(last(panel_flags(&[]).unwrap()), "--led-brightness=100");
         assert_eq!(
-            last(panel_flags(&["--led-brightness=100".into()]).unwrap()),
-            "--led-brightness=50"
+            last(panel_flags(&["--led-brightness=150".into()]).unwrap()),
+            "--led-brightness=100"
         );
         assert_eq!(
             last(panel_flags(&["--led-brightness=20".into()]).unwrap()),
