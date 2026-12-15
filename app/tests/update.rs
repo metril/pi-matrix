@@ -77,7 +77,7 @@ fn installs(s: &Srv) -> usize {
         .lock()
         .unwrap()
         .iter()
-        .filter(|c| c.get(2).is_some_and(|a| a == "pi-matrix-update"))
+        .filter(|c| c[0] == "pi-matrix-update")
         .count()
 }
 
@@ -172,7 +172,7 @@ async fn failed_install_sets_error_and_idles() {
         .outputs
         .lock()
         .unwrap()
-        .push(("timeout".into(), Err("timed out".into())));
+        .push(("pi-matrix-update".into(), Err("timed out".into())));
     let t = s.token().await;
     let r = s
         .http
@@ -200,7 +200,7 @@ async fn failed_install_can_be_retried() {
         .outputs
         .lock()
         .unwrap()
-        .push(("timeout".into(), Err("timed out".into())));
+        .push(("pi-matrix-update".into(), Err("timed out".into())));
     let t = s.token().await;
     let post = || s.http.post(s.url("/system/update")).bearer_auth(&t).send();
     assert_eq!(post().await.unwrap().status(), 202);

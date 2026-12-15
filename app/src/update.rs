@@ -15,7 +15,7 @@ const LATEST_URL: &str = "https://github.com/metril/pi-matrix/releases/latest";
 const CHECK_EVERY: Duration = Duration::from_secs(3600);
 const NIGHT_HOUR: u8 = 3;
 const REUSE_CHECK: Duration = Duration::from_secs(300);
-const INSTALL_DEADLINE: &str = "1800";
+const INSTALL_DEADLINE: Duration = Duration::from_secs(1800);
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -282,7 +282,7 @@ impl Inner {
         });
         if let Err(e) = self
             .ops
-            .run(&["timeout", INSTALL_DEADLINE, "pi-matrix-update"])
+            .run_deadline(&["pi-matrix-update"], INSTALL_DEADLINE)
         {
             self.installing.store(false, SeqCst);
             self.state.modify_update(|u| {

@@ -737,3 +737,20 @@ async fn setup_edge_cases() {
     })
     .await;
 }
+
+#[test]
+fn run_deadline_kills_overlong_command() {
+    use std::time::{Duration, Instant};
+    let t = Instant::now();
+    let e = CommandOps
+        .run_deadline(&["sleep", "30"], Duration::from_millis(200))
+        .unwrap_err();
+    assert!(e.contains("timed out"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(5));
+    assert!(CommandOps
+        .run_deadline(&["true"], Duration::from_secs(5))
+        .is_ok());
+    assert!(CommandOps
+        .run_deadline(&["false"], Duration::from_secs(5))
+        .is_err());
+}
