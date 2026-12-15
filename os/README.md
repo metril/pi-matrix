@@ -66,5 +66,24 @@ bootloader state is the `bootstate` partition, read by `fw_printenv`/`fw_setenv`
 
 ```
 bats --jobs "$(nproc)" os/tests     # needs bats and GNU parallel
-shellcheck -x os/build.sh os/board/*.sh os/tests/uboot-sim.bash os/board/uboot/boot.ush
+shellcheck -x os/build.sh os/board/*.sh os/scripts/*.sh os/board/rootfs-overlay/usr/libexec/pi-matrix/* os/board/rootfs-overlay/usr/bin/pi-matrix-update os/tests/uboot-sim.bash os/board/uboot/boot.ush
 ```
+
+## CI (`.github/workflows/os.yml`)
+
+Runs on pushes to `main`, PRs, `v*` tags and manual dispatch, only when `os/**`, `app/**` or the
+workflow change. Jobs: `os-test` (shellcheck, bats, `mkimage`, no private keys), `image` (full build,
+uploads artifact `pi-matrix-rpi4`), `release` (tags only; uploads `pi-matrix-rpi4.img.xz` and
+`pi-matrix-rpi4.raucb` to the GitHub release), and the `os` aggregator.
+
+- `os` is path-filtered, so do not add it to required checks (it would never report on PRs that
+  skip it). `ci.yml` is unaffected.
+- A cold image build took about 1h45 locally; the job limit is 340 min. `os/dl` and `os/ccache` are
+  cached (ccache capped at 2G) so later runs are much faster.
+- Non-tag builds sign with a throwaway key; tags build `--release` with the repo secrets.
+
+### Release setup (one-time, user step)
+
+1. On an offline machine: `os/scripts/gen-key.sh <dir> pi-matrix-release`. Keep `key.pem` offline.
+2. Add repo secrets `RAUC_KEY_PEM` (contents of `key.pem`) and `RAUC_CERT_PEM` (contents of `cert.pem`).
+3. Commit only the cert, as `os/board/rauc/release-cert.pem`. Then push a `v*` tag.
