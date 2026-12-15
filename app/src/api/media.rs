@@ -18,6 +18,7 @@ pub async fn list_media(State(c): State<Shared>) -> Json<Vec<MediaInfo>> {
 }
 
 #[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct UploadQuery {
     /// Display name, at most 64 characters.
     #[serde(default)]

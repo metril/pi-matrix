@@ -7,10 +7,27 @@ import { Pair } from './views/Pair';
 import { Setup } from './views/Setup';
 import { Control } from './views/Control';
 import { System } from './views/System';
+import { Pages } from './views/Pages';
+import { Playlists } from './views/Playlists';
+import { Media } from './views/Media';
+import { Notify } from './views/Notify';
 import { applyEvent, StateCtx, type FullState } from './store';
 import './app.css';
 
 const route = () => location.hash.replace(/^#\/?/, '') || 'home';
+
+const TABS = [['', 'Control'], ['pages', 'Pages'], ['playlists', 'Playlists'], ['media', 'Media'], ['notify', 'Notify'], ['system', 'System']];
+
+function Route() {
+  switch (route()) {
+    case 'pages': return <Pages />;
+    case 'playlists': return <Playlists />;
+    case 'media': return <Media />;
+    case 'notify': return <Notify />;
+    case 'system': return <System />;
+    default: return <Control />;
+  }
+}
 
 function Home() {
   const [st, setSt] = useState<FullState | null>(null);
@@ -26,8 +43,10 @@ function Home() {
     <StateCtx.Provider value={st}>
       <main>
         <h1>pi-matrix</h1>
-        <nav><a href="#/">Control</a> | <a href="#/system">System</a></nav>
-        {route() === 'system' ? <System /> : <Control />}
+        <nav>
+          {TABS.map(([h, n], i) => <span key={h}>{i > 0 && ' | '}<a href={`#/${h}`}>{n}</a></span>)}
+        </nav>
+        <Route />
       </main>
     </StateCtx.Provider>
   );
