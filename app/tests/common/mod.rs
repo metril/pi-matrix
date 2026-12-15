@@ -1,7 +1,10 @@
 #![allow(dead_code)]
 use pi_matrix::api::{router_and_watcher, ApiConfig};
+use pi_matrix::display::Drawable;
 use pi_matrix::engine::EngineInputs as _;
 use pi_matrix::fanlink::FanClient;
+use pi_matrix::library::LibraryStore;
+use pi_matrix::media::MediaStore;
 use pi_matrix::models::Content;
 use pi_matrix::settings::SettingsStore;
 use pi_matrix::state::AppState;
@@ -36,6 +39,8 @@ pub async fn start_with(wrap: impl FnOnce(Arc<FakeOps>) -> Arc<dyn SystemOps>) -
         SettingsStore::open(&data),
         FanClient::connect(&dir.path().join("none.sock"), Duration::from_millis(20)),
         StatsReader::new(root, data.clone()),
+        LibraryStore::open(&data),
+        MediaStore::open(&data),
     );
     let os = OsPaths {
         state: dir.path().join("os-state"),
@@ -84,8 +89,10 @@ impl Srv {
         self.shown_code()
     }
     pub fn shown_code(&self) -> String {
-        match self.state.frame_inputs().0.content {
-            Content::Text { text, .. } => text.strip_prefix("PAIR ").unwrap().to_string(),
+        match self.state.frame_inputs().shown {
+            Drawable::Content(Content::Text { text, .. }) => {
+                text.strip_prefix("PAIR ").unwrap().to_string()
+            }
             c => panic!("no pairing text: {c:?}"),
         }
     }
