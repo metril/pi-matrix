@@ -1,0 +1,16 @@
+[Unit]
+Description=pi-matrix fans daemon
+
+[Service]
+Type=simple
+User=root
+Environment=PI_MATRIX_DATA=/var/lib/pi-matrix
+Environment=PI_MATRIX_RUN=/run/pi-matrix
+ExecStart=/usr/local/bin/pi-matrix-fans
+RuntimeDirectory=pi-matrix
+RuntimeDirectoryPreserve=yes
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

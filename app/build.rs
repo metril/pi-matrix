@@ -11,8 +11,8 @@ fn main() {
             .file(shim)
             .include(format!("{dir}/include"))
             .compile("pimshim");
-        println!("cargo:rustc-link-lib=static=rgbmatrix");
-        println!("cargo:rustc-link-lib=static=ws2811");
+        println!("cargo:rustc-link-lib=static:-bundle=rgbmatrix");
+        println!("cargo:rustc-link-lib=static:-bundle=ws2811");
         // Not bundled into the rlib: libstdc++.a is found by the cross linker.
         println!("cargo:rustc-link-lib=static:-bundle=stdc++");
     }

@@ -1,3 +1,135 @@
+//! Controller: settings, fans link, render engine and the HTTP API on :8080.
+
+use pi_matrix::api::{router, ApiConfig};
+use pi_matrix::engine::Engine;
+use pi_matrix::fanlink::FanClient;
+use pi_matrix::hw::{Panel, Strip};
+use pi_matrix::settings::SettingsStore;
+use pi_matrix::state::AppState;
+use pi_matrix::stats::StatsReader;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
+use std::time::Duration;
+
+type Outputs = (Box<dyn Panel>, Box<dyn Strip>);
+
+static SIGNALLED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    SIGNALLED.store(true, Relaxed);
+}
+
+/// Board serial from `/proc/device-tree/serial-number` (NUL-terminated), else "unknown".
+fn parse_unit_id(raw: &[u8]) -> String {
+    let s = String::from_utf8_lossy(raw);
+    let s = s.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    if s.is_empty() {
+        "unknown".into()
+    } else {
+        s.to_string()
+    }
+}
+
+#[cfg(feature = "hw")]
+fn panels_off() {
+    if let Err(e) = pi_matrix::hw::panel::panels_off() {
+        eprintln!("pi-matrix: panels-off: {e}");
+    }
+}
+
+#[cfg(not(feature = "hw"))]
+fn panels_off() {}
+
+#[cfg(feature = "hw")]
+fn outputs() -> Result<Outputs, String> {
+    use pi_matrix::hw::{default_panel_flags, panel::HzellerPanel, strip::Ws281xStrip};
+    Ok((
+        Box::new(HzellerPanel::new(default_panel_flags())?),
+        Box::new(Ws281xStrip::new()?),
+    ))
+}
+
+#[cfg(not(feature = "hw"))]
+fn outputs() -> Result<Outputs, String> {
+    eprintln!("pi-matrix: built without `hw`, using fake outputs");
+    Ok((
+        Box::new(pi_matrix::hw::FakePanel::default()),
+        Box::new(pi_matrix::hw::FakeStrip::default()),
+    ))
+}
+
 fn main() {
-    println!("{}", env!("CARGO_PKG_VERSION"));
+    if std::env::args().any(|a| a == "--panels-off") {
+        panels_off();
+        return;
+    }
+    let env = |k: &str, d: &str| PathBuf::from(std::env::var(k).unwrap_or_else(|_| d.into()));
+    let (run, data) = (
+        env("PI_MATRIX_RUN", "/run/pi-matrix"),
+        env("PI_MATRIX_DATA", "/var/lib/pi-matrix"),
+    );
+    let unit_id =
+        parse_unit_id(&std::fs::read("/proc/device-tree/serial-number").unwrap_or_default());
+
+    let settings = SettingsStore::open(&data);
+    let fans = FanClient::connect(&run.join("fans.sock"), Duration::from_secs(1));
+    let state = AppState::new(settings, fans, StatsReader::new("/".into(), data.clone()));
+    state.start_pollers(Duration::from_secs(1));
+
+    let (panel, strip) = match outputs() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("pi-matrix: {e}");
+            std::process::exit(1);
+        }
+    };
+    let mut engine = Engine::spawn(state.clone(), panel, strip);
+
+    // SAFETY: the handler only stores to an atomic.
+    unsafe {
+        libc::signal(libc::SIGTERM, on_signal as usize);
+        libc::signal(libc::SIGINT, on_signal as usize);
+    }
+    let cfg = ApiConfig {
+        data_dir: data,
+        unit_id,
+        reboot: Arc::new(|| {
+            let _ = std::process::Command::new("systemctl")
+                .arg("reboot")
+                .status();
+        }),
+    };
+    let app = router(state.clone(), cfg);
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let res = rt.block_on(async {
+        let l = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
+        axum::serve(l, app)
+            .with_graceful_shutdown(async {
+                while !SIGNALLED.load(Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+    });
+    state.shutdown();
+    engine.stop();
+    panels_off();
+    if let Err(e) = res {
+        eprintln!("pi-matrix: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_unit_id;
+
+    #[test]
+    fn unit_id_trims_nuls_and_whitespace() {
+        assert_eq!(parse_unit_id(b"10000000abcd1234\0"), "10000000abcd1234");
+        assert_eq!(parse_unit_id(b" ab12\0\n"), "ab12");
+        assert_eq!(parse_unit_id(b"\0"), "unknown");
+        assert_eq!(parse_unit_id(b""), "unknown");
+    }
 }
