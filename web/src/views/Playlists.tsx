@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'preact/hooks';
 import { client } from '../api';
-import { slugify, type Page } from '../forms';
+import { newIdError, slugify, type Page } from '../forms';
 import { useFullState } from '../store';
 import type { components } from '../schema.d.ts';
 import { Row, Unmatched, failMsg } from './ui';
 
 type Playlist = components['schemas']['Playlist'];
 
-function Editor({ init, isNew, pages, onDone }: { init: Playlist; isNew: boolean; pages: Page[]; onDone: () => void }) {
+function Editor({ init, isNew, pages, taken, onDone }: { init: Playlist; isNew: boolean; pages: Page[]; taken: string[]; onDone: () => void }) {
   const [l, setL] = useState<Playlist>(init);
   const [err, setErr] = useState<unknown>();
   const [idTouched, setIdTouched] = useState(!isNew);
@@ -22,8 +22,10 @@ function Editor({ init, isNew, pages, onDone }: { init: Playlist; isNew: boolean
     setItems(n);
   };
   const save = async () => {
+    const bad = isNew ? newIdError(l.id, taken) : null;
+    if (bad) return setErr(bad);
     const r = await client.PUT('/playlists/{id}', { params: { path: { id: l.id } }, body: l });
-    setErr(r.response.ok ? undefined : r.error ?? { field: '', message: failMsg(r) });
+    setErr(r.response.ok ? undefined : r.error ?? { error: failMsg(r) });
     if (r.response.ok) onDone();
   };
   return (
@@ -35,10 +37,10 @@ function Editor({ init, isNew, pages, onDone }: { init: Playlist; isNew: boolean
       <Row label="Id" name="id" err={err}>
         <input value={l.id} disabled={!isNew} onInput={(e) => { setIdTouched(true); setL({ ...l, id: inp(e) }); }} />
       </Row>
-      <Row label="Items (1-64)" name="items" err={err}><span /></Row>
+      <Row label="Items (1-64)" name="items" err={(err as { field?: string } | undefined)?.field === 'items' ? err : undefined}><span /></Row>
       <ol>
         {items.map((it, i) => (
-          <li key={i}>
+          <li key={`${it.page}-${i}`}>
             <Row label={pages.find((p) => p.id === it.page)?.name || it.page} name={`items.${i}`} err={err}>
               <input type="number" min={1} max={3600} placeholder="page default" style="width:8em" value={it.duration_s ?? ''}
                 onInput={(e) => setItems(items.map((x, j) => (j === i ? { ...x, duration_s: inp(e) === '' ? null : +inp(e) } : x)))} />
@@ -83,7 +85,7 @@ export function Playlists() {
     const r = await client.PUT('/panel', { body: { ...s.panel, content: { type: 'playlist', id: l.id } } });
     setMsg(r.response.ok ? `Showing ${l.name || l.id}.` : failMsg(r));
   };
-  if (edit) return <Editor init={edit.l} isNew={edit.isNew} pages={pages} onDone={() => { setEdit(null); load(); }} />;
+  if (edit) return <Editor init={edit.l} isNew={edit.isNew} pages={pages} taken={list.map((x) => x.id)} onDone={() => { setEdit(null); load(); }} />;
   return (
     <section>
       <h2>Playlists ({list.length})</h2>

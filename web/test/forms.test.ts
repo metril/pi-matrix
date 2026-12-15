@@ -46,3 +46,29 @@ test('upload_size_limit', () => {
   expect(uploadError(4 * 1024 * 1024)).toBeNull();
   expect(uploadError(4 * 1024 * 1024 + 1)).not.toBeNull();
 });
+
+import { limiter, newIdError, withPoints } from '../src/forms';
+
+test('new_id_collision_rejected', () => {
+  expect(newIdError('a', ['a', 'b'])).toMatchObject({ field: 'id' });
+  expect(newIdError('c', ['a', 'b'])).toBeNull();
+});
+
+test('graph_save_reparses_points', () => {
+  const g = { ...(emptyPage('graph') as any), points: [1, 2] };
+  expect(withPoints(g, '1, x')).toMatchObject({ field: 'points' });
+  expect((withPoints(g, '3 4') as any).points).toEqual([3, 4]);
+  const c = emptyPage('clock');
+  expect(withPoints(c, 'junk')).toBe(c);
+});
+
+test('limiter_caps_concurrency', async () => {
+  const run = limiter(4);
+  let cur = 0, max = 0;
+  await Promise.all(Array.from({ length: 20 }, () => run(async () => {
+    max = Math.max(max, ++cur);
+    await new Promise((r) => setTimeout(r, 2));
+    cur--;
+  })));
+  expect(max).toBe(4);
+});
