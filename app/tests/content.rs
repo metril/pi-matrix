@@ -1,6 +1,7 @@
 use futures_util::StreamExt;
 mod common;
 use common::{start, Srv};
+use reqwest::StatusCode;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -334,6 +335,14 @@ async fn library_routes_need_token() {
         ("POST", "/media"),
         ("GET", "/media/a"),
         ("DELETE", "/media/a"),
+        ("GET", "/notifications"),
+        ("POST", "/notifications"),
+        ("DELETE", "/notifications"),
+        ("DELETE", "/notifications/1"),
+        ("GET", "/preview"),
+        ("POST", "/preview"),
+        ("GET", "/system/backup"),
+        ("POST", "/system/restore"),
     ] {
         let r = s
             .http
@@ -398,4 +407,404 @@ async fn panel_vs_delete_race_is_atomic() {
         let exists = !s.state.library.get().playlists.is_empty();
         assert!(!on || exists);
     }
+}
+
+async fn post_json(s: &Srv, t: &str, path: &str, body: &Value) -> reqwest::Response {
+    s.http
+        .post(s.url(path))
+        .bearer_auth(t)
+        .json(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn source(s: &Srv, t: &str) -> String {
+    pi_matrix::engine::EngineInputs::frame_inputs(&*s.state);
+    get_json(s, t, "/state").await["display"]["source"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn notify_shows_then_expires() {
+    let s = start().await;
+    let t = s.token().await;
+    let r = post_json(
+        &s,
+        &t,
+        "/notifications",
+        &json!({"text": "hi", "duration_s": 1}),
+    )
+    .await;
+    assert_eq!(r.status(), 202);
+    let id = r.json::<Value>().await.unwrap()["id"].as_u64().unwrap();
+    assert_eq!(source(&s, &t).await, "notification");
+    let list = get_json(&s, &t, "/notifications").await;
+    assert_eq!(list[0]["id"], id);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(source(&s, &t).await, "content");
+    assert_eq!(get_json(&s, &t, "/notifications").await, json!([]));
+}
+
+#[tokio::test]
+async fn notify_17th_429() {
+    let s = start().await;
+    let t = s.token().await;
+    for i in 0..16 {
+        let r = post_json(&s, &t, "/notifications", &json!({"text": format!("n{i}")})).await;
+        assert_eq!(r.status(), 202, "{i}");
+    }
+    let r = post_json(&s, &t, "/notifications", &json!({"text": "x"})).await;
+    assert_eq!(r.status(), 429);
+    assert!(r.json::<Value>().await.unwrap()["error"].is_string());
+    assert_eq!(
+        get_json(&s, &t, "/notifications")
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        16
+    );
+    let r = delete(&s, &t, "/notifications").await;
+    assert_eq!(r.status(), 204);
+    assert_eq!(get_json(&s, &t, "/notifications").await, json!([]));
+}
+
+#[tokio::test]
+async fn notify_unknown_icon_422() {
+    let s = start().await;
+    let t = s.token().await;
+    for (k, f) in [("icon", "icon"), ("image", "image")] {
+        let r = post_json(
+            &s,
+            &t,
+            "/notifications",
+            &json!({"text": "a", k: "0".repeat(32)}),
+        )
+        .await;
+        assert_eq!(r.status(), 422);
+        assert_eq!(r.json::<Value>().await.unwrap()["field"], f);
+    }
+    let r = post_json(&s, &t, "/notifications", &json!({"duration_s": 0})).await;
+    assert_eq!(r.status(), 422);
+    assert_eq!(get_json(&s, &t, "/notifications").await, json!([]));
+    let m = upload(&s, &t, png()).await.json::<Value>().await.unwrap();
+    let r = post_json(&s, &t, "/notifications", &json!({"image": m["id"]})).await;
+    assert_eq!(r.status(), 202);
+}
+
+#[tokio::test]
+async fn dismiss_unknown_404() {
+    let s = start().await;
+    let t = s.token().await;
+    assert_eq!(delete(&s, &t, "/notifications/99").await.status(), 404);
+    assert_eq!(delete(&s, &t, "/notifications/abc").await.status(), 404);
+    let id = post_json(&s, &t, "/notifications", &json!({"text": "a"}))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        delete(&s, &t, &format!("/notifications/{id}"))
+            .await
+            .status(),
+        204
+    );
+}
+
+fn decode_png(b: &[u8]) -> image::RgbImage {
+    image::load_from_memory_with_format(b, image::ImageFormat::Png)
+        .unwrap()
+        .to_rgb8()
+}
+
+async fn get_png(s: &Srv, t: &str, q: &str) -> reqwest::Response {
+    s.http
+        .get(s.url(&format!("/preview{q}")))
+        .bearer_auth(t)
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn preview_png_is_128x64_times_scale() {
+    let s = start().await;
+    let t = s.token().await;
+    let r = get_png(&s, &t, "").await;
+    assert_eq!(r.headers()["content-type"], "image/png");
+    assert_eq!(
+        decode_png(&r.bytes().await.unwrap()).dimensions(),
+        (512, 256)
+    );
+    let r = get_png(&s, &t, "?scale=1").await;
+    assert_eq!(
+        decode_png(&r.bytes().await.unwrap()).dimensions(),
+        (128, 64)
+    );
+    let r = get_png(&s, &t, "?scale=8").await;
+    assert_eq!(
+        decode_png(&r.bytes().await.unwrap()).dimensions(),
+        (1024, 512)
+    );
+}
+
+#[tokio::test]
+async fn preview_scale_9_422() {
+    let s = start().await;
+    let t = s.token().await;
+    for q in ["?scale=9", "?scale=0", "?scale=x"] {
+        let r = get_png(&s, &t, q).await;
+        assert_eq!(r.status(), 422, "{q}");
+        assert_eq!(r.json::<Value>().await.unwrap()["field"], "scale");
+    }
+    let r = s
+        .http
+        .post(s.url("/preview?scale=9"))
+        .bearer_auth(&t)
+        .json(&page("a"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 422);
+}
+
+#[tokio::test]
+async fn post_preview_renders_page() {
+    let s = start().await;
+    let t = s.token().await;
+    let clock = json!({"id": "c", "name": "C", "duration_s": 5, "type": "clock",
+        "h24": true, "seconds": true, "date": true, "color": {"r": 255, "g": 255, "b": 255}});
+    let r = post_json(&s, &t, "/preview?scale=1", &clock).await;
+    let st = r.status();
+    let b = r.bytes().await.unwrap();
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    let img = decode_png(&b);
+    assert_eq!(img.dimensions(), (128, 64));
+    assert!(img.pixels().any(|p| p.0 != [0, 0, 0]));
+    // Not shown and not stored.
+    assert_eq!(get_json(&s, &t, "/pages").await, json!([]));
+    // Invalid page and unknown media/icon.
+    let r = post_json(
+        &s,
+        &t,
+        "/preview",
+        &json!({"id": "i", "name": "I", "duration_s": 5,
+        "type": "image", "media": "0".repeat(32)}),
+    )
+    .await;
+    assert_eq!(
+        (
+            r.status(),
+            r.json::<Value>().await.unwrap()["field"].clone()
+        ),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!("media"))
+    );
+    let r = post_json(
+        &s,
+        &t,
+        "/preview",
+        &json!({"id": "i", "name": "I", "duration_s": 5,
+        "type": "text", "text": "x", "color": {"r": 1, "g": 1, "b": 1}, "icon": "0".repeat(32)}),
+    )
+    .await;
+    assert_eq!(
+        (
+            r.status(),
+            r.json::<Value>().await.unwrap()["field"].clone()
+        ),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!("icon"))
+    );
+    let r = post_json(&s, &t, "/preview", &json!({"nope": 1})).await;
+    assert_eq!(r.status(), 422);
+}
+
+#[tokio::test]
+async fn preview_image_page_draws_media() {
+    let s = start().await;
+    let t = s.token().await;
+    let m = upload(&s, &t, png()).await.json::<Value>().await.unwrap();
+    let r = post_json(
+        &s,
+        &t,
+        "/preview?scale=1",
+        &json!({"id": "i", "name": "I", "duration_s": 5,
+        "type": "image", "media": m["id"]}),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let img = decode_png(&r.bytes().await.unwrap());
+    assert!(img.pixels().any(|p| p.0[0] > 200));
+}
+
+#[tokio::test]
+async fn too_large_bodies_are_json_413() {
+    let s = start().await;
+    let t = s.token().await;
+    let r = s
+        .http
+        .post(s.url("/media"))
+        .bearer_auth(&t)
+        .body(vec![0u8; 5 << 20])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 413);
+    assert!(r.json::<Value>().await.unwrap()["error"].is_string());
+    // The default 2 MiB limit applies to other JSON routes.
+    let big = json!({"id": "a", "name": "x".repeat(3 << 20)});
+    let r = put(&s, &t, "/pages/a", &big).await;
+    assert_eq!(r.status(), 413);
+    assert!(r.json::<Value>().await.unwrap()["error"].is_string());
+}
+
+async fn backup_of(s: &Srv, t: &str) -> reqwest::Response {
+    s.http
+        .get(s.url("/system/backup"))
+        .bearer_auth(t)
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn backup_restore_roundtrip() {
+    let a = start().await;
+    let ta = a.token().await;
+    let m = upload(&a, &ta, png()).await.json::<Value>().await.unwrap();
+    put(&a, &ta, "/pages/a", &page("a")).await;
+    let img = json!({"id": "pic", "name": "P", "duration_s": 5, "type": "image", "media": m["id"]});
+    assert_eq!(put(&a, &ta, "/pages/pic", &img).await.status(), 201);
+    put(&a, &ta, "/playlists/l", &playlist("l", &["a", "pic"])).await;
+    let mut fan = serde_json::to_value(a.state.settings.get().fans[0].clone()).unwrap();
+    fan["curve"][0]["percent"] = json!(55);
+    assert_eq!(put(&a, &ta, "/fans/1", &fan).await.status(), 200);
+    let panel = json!({"on": true, "brightness": 40, "white_balance": [1.0, 0.5, 0.5],
+        "content": {"type": "playlist", "id": "l"}});
+    assert_eq!(put(&a, &ta, "/panel", &panel).await.status(), 200);
+
+    let r = backup_of(&a, &ta).await;
+    assert_eq!(
+        r.headers()["content-disposition"],
+        "attachment; filename=\"pi-matrix-backup.json\""
+    );
+    let text = r.text().await.unwrap();
+    assert!(!text.contains("token") && !text.contains("wifi") && !text.contains("ssh"));
+    let backup: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(backup["format"], 1);
+
+    let b = start().await;
+    let tb = b.token().await;
+    put(&b, &tb, "/pages/old", &page("old")).await;
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("ws://{}/api/v1/events?token={tb}", b.addr))
+            .await
+            .unwrap();
+    ws.next().await.unwrap().unwrap();
+    let r = post_json(&b, &tb, "/system/restore", &backup).await;
+    assert_eq!(r.status(), 204);
+    for path in ["/pages", "/playlists"] {
+        assert_eq!(
+            get_json(&a, &ta, path).await,
+            get_json(&b, &tb, path).await,
+            "{path}"
+        );
+    }
+    let (sa, sb) = (
+        get_json(&a, &ta, "/state").await,
+        get_json(&b, &tb, "/state").await,
+    );
+    assert_eq!(sa["panel"], sb["panel"]);
+    assert_eq!(a.state.settings.get(), b.state.settings.get());
+    let ml = get_json(&b, &tb, "/media").await;
+    assert_eq!(ml, get_json(&a, &ta, "/media").await);
+    let fa = a
+        .http
+        .get(a.url(&format!("/media/{}", m["id"].as_str().unwrap())))
+        .bearer_auth(&ta)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let fb = b
+        .http
+        .get(b.url(&format!("/media/{}", m["id"].as_str().unwrap())))
+        .bearer_auth(&tb)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(fa, fb);
+    // The pairing token of B survived; a full state event was published.
+    let seen = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if ws
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .to_string()
+                .contains("\"full\"")
+            {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(seen.is_ok());
+}
+
+type Before = (Value, Value, pi_matrix::models::Settings);
+
+async fn check(b: &Srv, tb: &str, before: &Before, field: &str, bad: Value) {
+    let r = post_json(b, tb, "/system/restore", &bad).await;
+    assert_eq!(r.status(), 422, "{field}");
+    assert_eq!(r.json::<Value>().await.unwrap()["field"], field);
+    assert_eq!(get_json(b, tb, "/pages").await, before.0);
+    assert_eq!(get_json(b, tb, "/media").await, before.1);
+    assert_eq!(b.state.settings.get(), before.2);
+}
+
+#[tokio::test]
+async fn restore_invalid_changes_nothing() {
+    let a = start().await;
+    let ta = a.token().await;
+    put(&a, &ta, "/pages/a", &page("a")).await;
+    let mut backup: Value = backup_of(&a, &ta).await.json().await.unwrap();
+
+    let b = start().await;
+    let tb = b.token().await;
+    put(&b, &tb, "/pages/keep", &page("keep")).await;
+    let before = (
+        get_json(&b, &tb, "/pages").await,
+        get_json(&b, &tb, "/media").await,
+        b.state.settings.get(),
+    );
+    let mut v = backup.clone();
+    v["library"]["pages"][0]["duration_s"] = json!(0);
+    check(&b, &tb, &before, "library.duration_s", v).await;
+    let mut v = backup.clone();
+    v["format"] = json!(2);
+    check(&b, &tb, &before, "format", v).await;
+    let mut v = backup.clone();
+    v["settings"]["panel"]["brightness"] = json!(0);
+    check(&b, &tb, &before, "settings.panel.brightness", v).await;
+    let mut v = backup.clone();
+    v["media"] = json!([{"info": {"id": "0".repeat(32), "name": "x", "width": 1, "height": 1,
+        "frames": 1, "bytes": 1, "animated": false, "temporary": false}, "data_b64": "AAAA"}]);
+    check(&b, &tb, &before, "media.0", v).await;
+    backup["settings"]["panel"]["content"] = json!({"type": "page", "id": "gone"});
+    check(&b, &tb, &before, "settings.panel.content.id", backup).await;
+    // Image page whose media is missing from the backup.
+    let mut v: Value = backup_of(&a, &ta).await.json().await.unwrap();
+    v["library"]["pages"] = json!([{"id": "i", "name": "I", "duration_s": 5, "type": "image", "media": "0".repeat(32)}]);
+    check(&b, &tb, &before, "library.media", v).await;
 }

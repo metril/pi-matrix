@@ -1,9 +1,12 @@
 //! HTTP API under `/api/v1`: routes, auth, pairing, events and the OpenAPI document.
 
 mod auth;
+mod backup;
 mod events;
 mod library;
 mod media;
+mod notify;
+mod preview;
 mod routes;
 mod setup;
 
@@ -19,7 +22,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{middleware, Json, Router};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -125,7 +128,7 @@ impl IntoResponse for ApiError {
             ApiError::TooLarge => (
                 StatusCode::PAYLOAD_TOO_LARGE,
                 Json(ErrorBody {
-                    error: "upload too large".into(),
+                    error: "body too large".into(),
                 }),
             )
                 .into_response(),
@@ -148,6 +151,7 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Body<T> {
     async fn from_request(req: Request, state: &S) -> Result<Self, ApiError> {
         match Json::<T>::from_request(req, state).await {
             Ok(Json(v)) => Ok(Body(v)),
+            Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(ApiError::TooLarge),
             Err(e) => Err(ApiError::Field(FieldError::new("body", &e.body_text()))),
         }
     }
@@ -175,7 +179,10 @@ impl Modify for Security {
         setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key,
         library::list_pages, library::put_page, library::patch_page_data, library::delete_page,
         library::list_playlists, library::put_playlist, library::delete_playlist,
-        media::list_media, media::upload_media, media::get_media, media::delete_media
+        media::list_media, media::upload_media, media::get_media, media::delete_media,
+        notify::list, notify::post, notify::dismiss, notify::clear,
+        preview::get_preview, preview::post_preview,
+        backup::get_backup, backup::restore
     ),
     components(schemas(
         crate::state::Event, crate::state::FullState, FieldError, ErrorBody,
@@ -184,6 +191,8 @@ impl Modify for Security {
         InUse, routes::Limits, routes::MediaUsage,
         crate::library::Page, crate::library::PageKind, crate::library::PageData,
         crate::library::Playlist, crate::library::PlaylistItem, crate::media::MediaInfo,
+        crate::display::Notification, crate::display::NotificationInfo, notify::Queued,
+        crate::backup::Backup, crate::backup::BackupMedia, crate::models::Settings,
         crate::system::SetupRequest, crate::system::WifiCreds, setup::SshKeys
     )),
     modifiers(&Security),
@@ -243,6 +252,20 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         .route(
             "/media/{id}",
             get(media::get_media).delete(media::delete_media),
+        )
+        .route(
+            "/notifications",
+            get(notify::list).post(notify::post).delete(notify::clear),
+        )
+        .route("/notifications/{id}", delete(notify::dismiss))
+        .route(
+            "/preview",
+            get(preview::get_preview).post(preview::post_preview),
+        )
+        .route("/system/backup", get(backup::get_backup))
+        .route(
+            "/system/restore",
+            post(backup::restore).layer(DefaultBodyLimit::max(backup::MAX_RESTORE)),
         )
         .route("/system/reboot", post(routes::reboot))
         .route(

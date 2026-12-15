@@ -341,6 +341,15 @@ impl Shared {
     }
 }
 
+/// Media checked by `MediaStore::prepare`, ready for `replace`.
+pub struct Prepared(Vec<(MediaInfo, Vec<u8>)>);
+
+impl Prepared {
+    pub fn ids(&self) -> HashSet<String> {
+        self.0.iter().map(|(i, _)| i.id.clone()).collect()
+    }
+}
+
 pub struct MediaStore {
     shared: Arc<Shared>,
     quota: Quota,
@@ -597,6 +606,109 @@ impl MediaStore {
         }
         lock(&self.shared.cache).remove(id);
         Ok(())
+    }
+
+    /// Validated media for `replace`: decoded and re-encoded, ids kept.
+    pub fn prepare(&self, items: Vec<(MediaInfo, Vec<u8>)>) -> Result<Prepared, MediaError> {
+        if items.len() > self.quota.items {
+            return Err(MediaError::Full);
+        }
+        let mut seen = HashSet::new();
+        let mut total = 0u64;
+        let mut out = Vec::new();
+        for (n, (info, bytes)) in items.into_iter().enumerate() {
+            let at = |m: &str| MediaError::Invalid(FieldError::new(&format!("media.{n}"), m));
+            let id_ok = info.id.len() == 32
+                && info
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            if !id_ok {
+                return Err(at("id must be 32 lowercase hex characters"));
+            }
+            if !seen.insert(info.id.clone()) {
+                return Err(at("duplicate id"));
+            }
+            if bytes.len() > MAX_UPLOAD {
+                return Err(at("file too large"));
+            }
+            let stored = {
+                let _d = lock(&self.decode);
+                let frames = decode(&bytes).map_err(|e| match e {
+                    MediaError::Invalid(f) => at(&f.message),
+                    e => e,
+                })?;
+                let stored = encode(&frames)?;
+                let i = MediaInfo {
+                    id: info.id,
+                    name: info
+                        .name
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(64)
+                        .collect(),
+                    width: frames[0].0.width(),
+                    height: frames[0].0.height(),
+                    frames: frames.len() as u32,
+                    bytes: stored.len() as u64,
+                    animated: frames.len() > 1,
+                    temporary: false,
+                };
+                (i, stored)
+            };
+            total += stored.0.bytes;
+            if total > self.quota.bytes {
+                return Err(MediaError::Full);
+            }
+            out.push(stored);
+        }
+        Ok(Prepared(out))
+    }
+
+    /// Replace all persistent media; on error nothing changes and no new file is left.
+    pub fn replace(&self, p: Prepared) -> Result<(), MediaError> {
+        let _w = lock(&self.write);
+        let old = lock(&self.shared.inner).items.clone();
+        let file = |i: &MediaInfo| format!("{}.{}", i.id, i.ext());
+        let new_files: HashSet<String> = p.0.iter().map(|(i, _)| file(i)).collect();
+        let old_files: HashSet<String> = old.iter().map(file).collect();
+        let cleanup = |names: &[String]| {
+            for n in names {
+                if !old_files.contains(n) {
+                    let _ = fs::remove_file(self.shared.dir.join(n));
+                }
+            }
+        };
+        let mut done = Vec::new();
+        for (i, b) in &p.0 {
+            let name = file(i);
+            if let Err(e) = self.write_file(&name, b) {
+                cleanup(&done);
+                return Err(e);
+            }
+            done.push(name);
+        }
+        let items: Vec<MediaInfo> = p.0.iter().map(|(i, _)| i.clone()).collect();
+        if let Err(e) = self.write_index(&items) {
+            cleanup(&done);
+            return Err(io_err(e));
+        }
+        lock(&self.shared.inner).items = items;
+        for n in old_files.difference(&new_files) {
+            let _ = fs::remove_file(self.shared.dir.join(n));
+        }
+        let mut c = lock(&self.shared.cache);
+        for i in old.iter().chain(p.0.iter().map(|(i, _)| i)) {
+            c.remove(&i.id);
+        }
+        Ok(())
+    }
+
+    /// Decode now (bypassing the background queue and the cache), for one-off previews.
+    pub fn get_blocking(&self, id: &str) -> Option<Arc<Decoded>> {
+        let (bytes, _) = self.shared.read(id)?;
+        let _d = lock(&self.decode);
+        decode(&bytes).ok().map(|f| Arc::new(Decoded::new(f)))
     }
 
     /// Cached decode, or `None` while a background decode is queued.

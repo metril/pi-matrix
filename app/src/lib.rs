@@ -1,6 +1,7 @@
 //! pi-matrix controller library.
 
 pub mod api;
+pub mod backup;
 pub mod display;
 pub mod engine;
 pub mod fanlink;

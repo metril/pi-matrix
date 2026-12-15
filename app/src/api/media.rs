@@ -3,6 +3,7 @@ use crate::media::MediaInfo;
 use crate::models::FieldError;
 use crate::state::MediaDelete;
 use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -37,8 +38,15 @@ pub struct UploadQuery {
 pub async fn upload_media(
     State(c): State<Shared>,
     Query(q): Query<UploadQuery>,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Result<(StatusCode, Json<MediaInfo>), ApiError> {
+    let body = body.map_err(|e| {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            ApiError::TooLarge
+        } else {
+            ApiError::Field(FieldError::new("body", &e.body_text()))
+        }
+    })?;
     let info = tokio::task::spawn_blocking(move || c.state.add_media(&body, &q.name, q.temporary))
         .await
         .map_err(|e| ApiError::Server(e.to_string()))??;
@@ -51,7 +59,12 @@ pub async fn upload_media(
             description = "The stored file with its own content type; immutable"),
         (status = 401, body = ErrorBody), (status = 404, body = ErrorBody)))]
 pub async fn get_media(State(c): State<Shared>, Path(id): Path<String>) -> Response {
-    match c.state.media.file(&id) {
+    // The file read is blocking disk I/O.
+    let file = tokio::task::spawn_blocking(move || c.state.media.file(&id))
+        .await
+        .ok()
+        .flatten();
+    match file {
         Some((bytes, mime)) => (
             [
                 (header::CONTENT_TYPE, mime),

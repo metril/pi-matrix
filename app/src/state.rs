@@ -1,12 +1,13 @@
 //! Shared application state and the event bus feeding WebSocket clients.
 
+use crate::backup::BackupError;
 use crate::display::{
     Display, DisplayStatus, Drawable, Notification, NotificationInfo, NotifyError, Source,
 };
 use crate::engine::{EngineInputs, FrameInputs};
 use crate::fanlink::{FanClient, FanStatus};
 use crate::library::{LibError, Library, LibraryStore, Page, Playlist, Ref};
-use crate::media::{MediaError, MediaInfo, MediaStore};
+use crate::media::{MediaError, MediaInfo, MediaStore, Prepared};
 use crate::models::{
     Content, FanSettings, FieldError, PanelSettings, PowerSettings, StripSettings,
 };
@@ -369,8 +370,36 @@ impl AppState {
         *lock(&self.over) = None;
     }
 
+    /// Replace settings, library and persistent media with validated backup content.
+    pub(crate) fn restore(
+        &self,
+        settings: crate::models::Settings,
+        lib: Library,
+        media: Prepared,
+    ) -> Result<(), BackupError> {
+        let _o = lock(&self.order);
+        self.media.replace(media)?;
+        self.library.replace(lib)?;
+        let s = self.settings.update(|s| *s = settings)?;
+        let _ = self.fans.set(s.fans.clone());
+        self.refresh_fans();
+        let mut l = lock(&self.live);
+        l.lib_rev = self.library.revision();
+        let full = Event::Full(self.snap(&l));
+        self.publish(full);
+        Ok(())
+    }
+
     pub fn notify(&self, n: Notification) -> Result<u64, NotifyError> {
         n.validate().map_err(NotifyError::Invalid)?;
+        for (field, id) in [("icon", &n.icon), ("image", &n.image)] {
+            if id.as_deref().is_some_and(|m| !self.media.exists(m)) {
+                return Err(NotifyError::Invalid(FieldError::new(
+                    field,
+                    "unknown media",
+                )));
+            }
+        }
         Ok(lock(&self.display).notify(n)?)
     }
 

@@ -221,7 +221,7 @@ fn check_duration(field: &str, d: u16) -> Result<(), LibError> {
     Ok(())
 }
 
-fn validate_page(p: &Page, media_exists: &dyn Fn(&str) -> bool) -> Result<(), LibError> {
+pub fn validate_page(p: &Page, media_exists: &dyn Fn(&str) -> bool) -> Result<(), LibError> {
     check_id(&p.id)?;
     if p.name.chars().count() > 64 || p.name.chars().any(char::is_control) {
         return Err(bad("name", "at most 64 characters, no control characters"));
@@ -303,12 +303,12 @@ fn validate_playlist(l: &Playlist, lib: &Library) -> Result<(), LibError> {
     Ok(())
 }
 
-fn validate_library(l: &Library) -> Result<(), LibError> {
+pub fn validate_library(l: &Library, media_exists: &dyn Fn(&str) -> bool) -> Result<(), LibError> {
     if l.pages.len() > MAX_PAGES || l.playlists.len() > MAX_PLAYLISTS {
         return Err(LibError::Full);
     }
     for p in &l.pages {
-        validate_page(p, &|_| true)?;
+        validate_page(p, media_exists)?;
     }
     for pl in &l.playlists {
         validate_playlist(pl, l)?;
@@ -339,7 +339,7 @@ impl LibraryStore {
         let lib = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice::<Library>(&bytes)
                 .ok()
-                .filter(|l| validate_library(l).is_ok())
+                .filter(|l| validate_library(l, &|_| true).is_ok())
                 .unwrap_or_else(|| {
                     eprintln!("library: invalid {}, moving to .bad", path.display());
                     if let Err(e) = fs::rename(&path, dir.join("library.json.bad")) {
@@ -426,6 +426,14 @@ impl LibraryStore {
                 None if lib.pages.len() >= MAX_PAGES => return Err(LibError::Full),
                 None => lib.pages.push(page),
             }
+            Ok(())
+        })
+    }
+
+    /// Replace everything with an already validated library.
+    pub fn replace(&self, lib: Library) -> Result<(), LibError> {
+        self.commit(|l| {
+            *l = lib;
             Ok(())
         })
     }
