@@ -64,6 +64,9 @@ impl Validate for Content {
             if text.chars().count() > MAX_TEXT_CHARS {
                 return Err(FieldError::new("text", "at most 200 characters"));
             }
+            if text.chars().any(char::is_control) {
+                return Err(FieldError::new("text", "control characters not allowed"));
+            }
         }
         Ok(())
     }
@@ -278,6 +281,21 @@ impl Validate for PowerSettings {
                 return Err(FieldError::new(name, "must be a non-negative number"));
             }
         }
+        if self.full_white_a_per_panel <= 0.0 {
+            return Err(FieldError::new(
+                "full_white_a_per_panel",
+                "must be positive",
+            ));
+        }
+        if self.lead_budget_a <= 0.0 {
+            return Err(FieldError::new("lead_budget_a", "must be positive"));
+        }
+        if self.j1_budget_a - self.pi_reserve_a <= 0.0 {
+            return Err(FieldError::new(
+                "pi_reserve_a",
+                "must be less than j1_budget_a",
+            ));
+        }
         Ok(())
     }
 }
@@ -305,5 +323,64 @@ impl Validate for Settings {
             f.validate().map_err(|e| e.under(&format!("fans[{i}]")))?;
         }
         self.power.validate().map_err(|e| e.under("power"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn power_rejects_no_budget() {
+        let d = PowerSettings::default;
+        assert!(d().validate().is_ok());
+        for (p, f) in [
+            (
+                PowerSettings {
+                    pi_reserve_a: 7.0,
+                    ..d()
+                },
+                "pi_reserve_a",
+            ),
+            (
+                PowerSettings {
+                    pi_reserve_a: 8.0,
+                    ..d()
+                },
+                "pi_reserve_a",
+            ),
+            (
+                PowerSettings {
+                    lead_budget_a: 0.0,
+                    ..d()
+                },
+                "lead_budget_a",
+            ),
+            (
+                PowerSettings {
+                    full_white_a_per_panel: 0.0,
+                    ..d()
+                },
+                "full_white_a_per_panel",
+            ),
+        ] {
+            assert_eq!(p.validate().unwrap_err().field, f);
+        }
+    }
+
+    #[test]
+    fn text_rejects_control_chars() {
+        for t in ["a\nb", "a\tb", "a\u{7}"] {
+            let c = Content::Text {
+                text: t.into(),
+                color: Rgb { r: 1, g: 2, b: 3 },
+            };
+            assert_eq!(c.validate().unwrap_err().field, "text");
+        }
+        let ok = Content::Text {
+            text: "plain é".into(),
+            color: Rgb { r: 1, g: 2, b: 3 },
+        };
+        assert!(ok.validate().is_ok());
     }
 }
