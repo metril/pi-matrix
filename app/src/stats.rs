@@ -9,6 +9,7 @@ use utoipa::ToSchema;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Stats {
     /// None when the thermal zone is unreadable.
+    #[schema(required = true)]
     pub temp_c: Option<f32>,
     pub clock_mhz: f32,
     /// Firmware-set core voltage, not a measurement.

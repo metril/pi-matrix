@@ -951,7 +951,7 @@ export interface components {
              * Format: float
              * @description None when the thermal zone is unreadable.
              */
-            temp_c?: number | null;
+            temp_c: number | null;
             /**
              * Format: int32
              * @description Raw get_throttled bits.

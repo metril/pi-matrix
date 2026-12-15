@@ -613,6 +613,12 @@ impl EngineInputs for AppState {
 mod tests {
     use super::*;
 
+    use crate::display::Source;
+    use crate::library::{Page, PageKind};
+    use crate::models::Rgb;
+    use std::fs;
+    use std::path::Path;
+
     #[test]
     fn stats_changed_handles_nullable_temp() {
         let mut a =
@@ -624,11 +630,6 @@ mod tests {
         b.temp_c = Some(50.3);
         assert!(!stats_changed(&a, &b));
     }
-    use crate::display::Source;
-    use crate::library::{Page, PageKind};
-    use crate::models::Rgb;
-    use std::fs;
-    use std::path::Path;
 
     fn put(root: &Path, rel: &str, s: &str) {
         let p = root.join(rel);
