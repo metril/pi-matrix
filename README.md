@@ -6,6 +6,7 @@ Status: hardware bench check passed. The app, OS image and Home Assistant integr
 
 - [docs/hardware.md](docs/hardware.md): pins, boot settings and panel flags the software relies on.
 - [bench/](bench/): hardware test program (panels, strip, fans).
+- [app/](app/): the controller (Rust crate, cross-built for the Pi with Docker).
 
 The case, wiring and 3D-printed parts live in a separate hardware project.
 
