@@ -1,0 +1,51 @@
+//! `/system/update`: status, trigger and the auto setting.
+
+use super::{ApiError, Body, ErrorBody, Shared};
+use crate::models::{FieldError, UpdateSettings};
+use crate::update::{UpdateError, UpdateStatus};
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::Json;
+
+#[utoipa::path(get, path = "/system/update", tag = "system", security(("bearer" = [])),
+    responses((status = 200, body = UpdateStatus), (status = 401, body = ErrorBody)))]
+pub async fn get_update(State(c): State<Shared>) -> Json<UpdateStatus> {
+    Json(c.cfg.updater.status())
+}
+
+#[utoipa::path(post, path = "/system/update", tag = "system", security(("bearer" = [])),
+    responses((status = 202, description = "Installing; the Pi reboots when done"),
+        (status = 401, body = ErrorBody),
+        (status = 409, body = ErrorBody, description = "Already installing or nothing newer"),
+        (status = 503, body = ErrorBody, description = "Not a real OS image")))]
+pub async fn post_update(State(c): State<Shared>) -> Result<StatusCode, ApiError> {
+    let u = c.cfg.updater.clone();
+    let r = tokio::task::spawn_blocking(move || u.install())
+        .await
+        .map_err(|e| ApiError::Server(e.to_string()))?;
+    let err = |s, m: &str| ApiError::StatusMsg(s, m.into());
+    match r {
+        Ok(()) => Ok(StatusCode::ACCEPTED),
+        Err(UpdateError::Busy) => Err(err(StatusCode::CONFLICT, "already installing")),
+        Err(UpdateError::NothingNewer) => Err(err(StatusCode::CONFLICT, "nothing newer")),
+        Err(UpdateError::Unsupported) => {
+            Err(err(StatusCode::SERVICE_UNAVAILABLE, "updates unsupported"))
+        }
+    }
+}
+
+#[utoipa::path(put, path = "/system/update", tag = "system", security(("bearer" = [])),
+    request_body = UpdateSettings,
+    responses((status = 200, body = UpdateStatus), (status = 401, body = ErrorBody),
+        (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
+pub async fn put_update(
+    State(c): State<Shared>,
+    Body(s): Body<UpdateSettings>,
+) -> Result<Json<UpdateStatus>, ApiError> {
+    let u = c.cfg.updater.clone();
+    tokio::task::spawn_blocking(move || u.set_settings(s))
+        .await
+        .map_err(|e| ApiError::Server(e.to_string()))?
+        .map(Json)
+        .map_err(Into::into)
+}

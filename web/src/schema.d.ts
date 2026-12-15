@@ -421,6 +421,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_update"];
+        put: operations["put_update"];
+        post: operations["post_update"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -539,6 +555,10 @@ export interface components {
             };
             /** @enum {string} */
             type: "library";
+        } | {
+            data: components["schemas"]["UpdateStatus"];
+            /** @enum {string} */
+            type: "update";
         };
         FanMode: {
             /** @enum {string} */
@@ -602,6 +622,7 @@ export interface components {
             power_settings: components["schemas"]["PowerSettings"];
             stats: components["schemas"]["Stats"];
             strip: components["schemas"]["StripSettings"];
+            update: components["schemas"]["UpdateStatus"];
         };
         Health: {
             ok: boolean;
@@ -918,6 +939,12 @@ export interface components {
              *     }
              */
             strip: components["schemas"]["StripSettings"];
+            /**
+             * @default {
+             *       "auto": true
+             *     }
+             */
+            update: components["schemas"]["UpdateSettings"];
         };
         SetupRequest: {
             code?: string | null;
@@ -983,6 +1010,24 @@ export interface components {
             effect: components["schemas"]["StripEffect"];
             /** @default false */
             on: boolean;
+        };
+        /** @description Nightly (03:xx) automatic OS update. */
+        UpdateSettings: {
+            auto: boolean;
+        };
+        /** @enum {string} */
+        UpdateState: "idle" | "installing" | "unsupported";
+        UpdateStatus: {
+            auto: boolean;
+            /** @description Why the last install failed. */
+            error?: string | null;
+            /** @description Version that was installed but rolled back; not retried automatically. */
+            failed?: string | null;
+            /** @description Running OS version (no leading `v`). */
+            installed?: string | null;
+            /** @description Newest release found, if the last check worked. */
+            latest?: string | null;
+            state: components["schemas"]["UpdateState"];
         };
         /** @description Not `Serialize`: the psk must never be echoed back. */
         WifiCreds: {
@@ -2413,6 +2458,124 @@ export interface operations {
                 content?: never;
             };
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStatus"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSettings"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStatus"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldError"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    post_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Installing; the Pi reboots when done */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Already installing or nothing newer */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not a real OS image */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -16,6 +16,7 @@ pub struct OsPaths {
     pub state: PathBuf,
     pub run: PathBuf,
     pub zoneinfo: PathBuf,
+    pub os_release: PathBuf,
 }
 
 impl OsPaths {
@@ -25,6 +26,7 @@ impl OsPaths {
             state: var("PI_MATRIX_OS_STATE", "/var/lib/pi-matrix-os"),
             run: var("PI_MATRIX_OS_RUN", "/run/pi-matrix-os"),
             zoneinfo: PathBuf::from("/usr/share/zoneinfo"),
+            os_release: var("PI_MATRIX_OS_RELEASE", "/etc/os-release"),
         }
     }
 }
@@ -69,6 +71,17 @@ pub struct FakeOps {
     pub calls: Mutex<Vec<Vec<String>>>,
     /// Connection names reported as activated by `nmcli ... connection show NAME`.
     pub active: Mutex<Vec<String>>,
+    /// Scripted results by `argv[0]` for `output` and `run`; the first match is returned every time.
+    pub outputs: Mutex<Vec<(String, Result<String, String>)>>,
+}
+
+impl FakeOps {
+    fn scripted(&self, argv: &[&str]) -> Option<Result<String, String>> {
+        let o = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
+        o.iter()
+            .find(|(c, _)| Some(c.as_str()) == argv.first().copied())
+            .map(|(_, r)| r.clone())
+    }
 }
 
 impl SystemOps for FakeOps {
@@ -77,11 +90,14 @@ impl SystemOps for FakeOps {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(argv.iter().map(|s| s.to_string()).collect());
-        Ok(())
+        self.scripted(argv).map_or(Ok(()), |r| r.map(|_| ()))
     }
 
     fn output(&self, argv: &[&str]) -> Result<String, String> {
         self.run(argv)?;
+        if let Some(r) = self.scripted(argv) {
+            return r;
+        }
         let on = argv.last().is_some_and(|n| {
             self.active
                 .lock()
