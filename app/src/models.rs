@@ -50,7 +50,7 @@ impl Validate for Rgb {
 pub const MAX_TEXT_CHARS: usize = 200;
 
 /// Serialized `type` tags of `Content`, in declaration order (checked by a unit test).
-pub const CONTENT_TYPES: [&str; 4] = ["blank", "solid", "text", "test_pattern"];
+pub const CONTENT_TYPES: [&str; 6] = ["blank", "solid", "text", "test_pattern", "page", "playlist"];
 /// Serialized names of `StripEffect`, in declaration order (checked by a unit test).
 pub const STRIP_EFFECTS: [&str; 3] = ["solid", "rainbow", "breathe"];
 
@@ -61,6 +61,8 @@ pub enum Content {
     Solid { color: Rgb },
     Text { text: String, color: Rgb },
     TestPattern,
+    Page { id: String },
+    Playlist { id: String },
 }
 
 impl Validate for Content {
@@ -403,6 +405,8 @@ mod name_tests {
                 Content::Solid { .. } => 1,
                 Content::Text { .. } => 2,
                 Content::TestPattern => 3,
+                Content::Page { .. } => 4,
+                Content::Playlist { .. } => 5,
             }
         }
         fn e_idx(e: StripEffect) -> usize {
@@ -421,6 +425,8 @@ mod name_tests {
                 color: rgb,
             },
             Content::TestPattern,
+            Content::Page { id: String::new() },
+            Content::Playlist { id: String::new() },
         ];
         assert_eq!(cs.len(), CONTENT_TYPES.len());
         for c in &cs {
