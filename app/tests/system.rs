@@ -130,15 +130,17 @@ fn apply_runs_commands_in_order() {
         vec![
             v(&["iw", "reg", "set", "DE"]),
             v(&["hostnamectl", "set-hostname", "--transient", "pm"]),
-            v(&["nmcli", "connection", "delete", "wifi"]),
+            v(&["nmcli", "connection", "delete", "wifi-new"]),
             v(&[
                 "nmcli",
+                "--wait",
+                "30",
                 "connection",
                 "add",
                 "type",
                 "wifi",
                 "con-name",
-                "wifi",
+                "wifi-new",
                 "ifname",
                 "wlan0",
                 "ssid",
@@ -150,8 +152,17 @@ fn apply_runs_commands_in_order() {
                 "connection.autoconnect-priority",
                 "10"
             ]),
-            v(&["nmcli", "connection", "down", "setup-ap"]),
-            v(&["nmcli", "connection", "up", "wifi"]),
+            v(&["nmcli", "--wait", "30", "connection", "down", "setup-ap"]),
+            v(&["nmcli", "--wait", "30", "connection", "up", "wifi-new"]),
+            v(&["nmcli", "connection", "delete", "wifi"]),
+            v(&[
+                "nmcli",
+                "connection",
+                "modify",
+                "wifi-new",
+                "connection.id",
+                "wifi"
+            ]),
         ]
     );
     assert_eq!(fs::read_to_string(p.state.join("country")).unwrap(), "DE\n");
@@ -170,7 +181,7 @@ fn apply_wifi_only_touches_nothing_else() {
         ..Default::default()
     };
     apply_setup(&r, &p, &ops).unwrap();
-    assert_eq!(calls(&ops).len(), 4);
+    assert_eq!(calls(&ops).len(), 6);
     assert!(calls(&ops).iter().all(|c| c[0] == "nmcli"));
     assert_eq!(fs::read_dir(&p.state).unwrap().count(), 0);
 }
@@ -264,4 +275,54 @@ fn setup_ap_file_parsed_and_garbage_is_none() {
     assert!(read_setup_ap(&p).is_none());
     fs::write(&f, r#"{"ssid":"x"}"#).unwrap();
     assert!(read_setup_ap(&p).is_none());
+}
+
+#[test]
+fn debug_hides_code_and_psk() {
+    let r = SetupRequest {
+        code: Some("123456".into()),
+        wifi: wifi("home", "password1"),
+        ..Default::default()
+    };
+    let d = format!("{r:?}");
+    assert!(!d.contains("123456") && !d.contains("password1"));
+}
+
+#[test]
+fn apply_and_ssh_revalidate() {
+    let (_d, p) = paths();
+    let ops = FakeOps::default();
+    let r = SetupRequest {
+        hostname: Some("../x".into()),
+        ..Default::default()
+    };
+    assert!(apply_setup(&r, &p, &ops).is_err());
+    assert!(set_ssh_keys(Some("command=x ssh-rsa AAAB"), &p, &ops).is_err());
+    assert!(calls(&ops).is_empty());
+}
+
+#[test]
+fn failed_up_keeps_old_profile() {
+    struct Fail(FakeOps);
+    impl SystemOps for Fail {
+        fn run(&self, a: &[&str]) -> Result<(), String> {
+            self.0.run(a)?;
+            if a.contains(&"up") {
+                Err("boom".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+    let (_d, p) = paths();
+    let ops = Fail(FakeOps::default());
+    let r = SetupRequest {
+        wifi: wifi("home", "password1"),
+        ..Default::default()
+    };
+    assert!(apply_setup(&r, &p, &ops).is_err());
+    let c = calls(&ops.0);
+    assert!(!c
+        .iter()
+        .any(|x| x == &["nmcli", "connection", "delete", "wifi"]));
 }
