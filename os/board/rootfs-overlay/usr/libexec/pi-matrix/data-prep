@@ -35,13 +35,6 @@ writemarker() {
   umount "$tmp" 2>/dev/null
   return 0
 }
-clearmarker() {
-  mkdir -p "$tmp"
-  mount -o rw "$data" "$tmp" 2>/dev/null || return 0
-  rm -f "$marker"
-  umount "$tmp" 2>/dev/null
-  return 0
-}
 
 # Safe only if data and boot sit on the same disk as the device mounted at / (not the PARTUUID:
 # cloned cards share them).
@@ -74,8 +67,6 @@ if [ "$safe" = 1 ]; then
       else
         log "mkfs failed, keeping factory-reset flag"
       fi
-    else
-      clearmarker
     fi
     umount "$boot" || log "umount boot failed"
   else

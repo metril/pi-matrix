@@ -158,9 +158,7 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
   [ -s "$PIM_ROOT/run/pi-matrix-os/data-tmp/.factory-reset-done" ]
   prep
   [ "$(logged mkfs.ext4)" -eq 1 ]
-  chmod 755 "$b"; rm "$b/factory-reset"
-  prep
-  [ ! -e "$PIM_ROOT/run/pi-matrix-os/data-tmp/.factory-reset-done" ]
+  chmod 755 "$b"
 }
 
 @test "unrepairable_fs_is_reformatted" {
