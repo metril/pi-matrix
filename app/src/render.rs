@@ -5,6 +5,7 @@ use embedded_graphics::{
     mono_font::{ascii::FONT_9X15, MonoTextStyle},
     pixelcolor::Rgb888,
     prelude::*,
+    primitives::Rectangle,
     text::{Baseline, Text},
 };
 
@@ -103,6 +104,22 @@ fn pixel(scene: Scene, x: usize, y: usize, t: u32) -> [u8; 3] {
 
 /// Draws `text` as lines split on '\n', centred vertically; a line wider than the panel scrolls.
 fn draw_text(text: &str, color: Rgb, t_ms: u64, out: &mut Frame) {
+    draw_text_in(text, color, t_ms, out, 0, PANEL_W as i32);
+}
+
+/// As `draw_text`, confined to the columns `x0..x0 + w` (centred and scrolled within them).
+pub(crate) fn draw_text_in(
+    text: &str,
+    color: Rgb,
+    t_ms: u64,
+    out: &mut Frame,
+    x0: i32,
+    w_area: i32,
+) {
+    let mut out = out.clipped(&Rectangle::new(
+        Point::new(x0, 0),
+        Size::new(w_area.max(0) as u32, PANEL_H as u32),
+    ));
     let style = MonoTextStyle::new(&FONT_9X15, Rgb888::new(color.r, color.g, color.b));
     let lines: Vec<&str> = text.split('\n').collect();
     let y0 = (PANEL_H as i32 - CHAR_H * lines.len() as i32) / 2;
@@ -110,15 +127,16 @@ fn draw_text(text: &str, color: Rgb, t_ms: u64, out: &mut Frame) {
         let y = y0 + CHAR_H * i as i32;
         let w = line.chars().count() as i32 * CHAR_W;
         let mut put = |x: i32| {
-            let _ = Text::with_baseline(line, Point::new(x, y), style, Baseline::Top).draw(out);
+            let _ =
+                Text::with_baseline(line, Point::new(x, y), style, Baseline::Top).draw(&mut out);
         };
-        if w <= PANEL_W as i32 {
-            put((PANEL_W as i32 - w) / 2);
+        if w <= w_area {
+            put(x0 + (w_area - w) / 2);
         } else {
             let period = w + SCROLL_GAP;
             let off = ((t_ms / SCROLL_MS_PER_PX) % period as u64) as i32;
-            put(-off);
-            put(period - off);
+            put(x0 - off);
+            put(x0 + period - off);
         }
     }
 }
