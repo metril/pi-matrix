@@ -1,0 +1,138 @@
+use super::{ApiError, Body, ErrorBody, Shared};
+use crate::models::{FanSettings, FieldError, PanelSettings, PowerSettings, StripSettings};
+use crate::settings::SettingsError;
+use crate::state::FullState;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::Json;
+use serde::Serialize;
+use std::time::Duration;
+use utoipa::ToSchema;
+
+#[derive(Serialize, ToSchema)]
+pub struct Health {
+    pub ok: bool,
+    pub version: String,
+}
+
+#[utoipa::path(get, path = "/health", tag = "system", security(()),
+    responses((status = 200, body = Health)))]
+pub async fn health() -> Json<Health> {
+    Json(Health {
+        ok: true,
+        version: env!("CARGO_PKG_VERSION").into(),
+    })
+}
+
+#[utoipa::path(get, path = "/state", tag = "state", security(("bearer" = [])),
+    responses((status = 200, body = FullState), (status = 401, body = ErrorBody)))]
+pub async fn state(State(c): State<Shared>) -> Json<FullState> {
+    Json(c.state.snapshot())
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PanelSize {
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Capabilities {
+    pub content_types: Vec<String>,
+    pub strip_effects: Vec<String>,
+    pub panel: PanelSize,
+    pub strip_leds: u32,
+    pub fans: u32,
+    pub api_version: u32,
+    pub unit_id: String,
+}
+
+#[utoipa::path(get, path = "/capabilities", tag = "state", security(("bearer" = [])),
+    responses((status = 200, body = Capabilities), (status = 401, body = ErrorBody)))]
+pub async fn capabilities(State(c): State<Shared>) -> Json<Capabilities> {
+    Json(Capabilities {
+        content_types: ["blank", "solid", "text", "test_pattern"]
+            .map(String::from)
+            .into(),
+        strip_effects: ["solid", "rainbow", "breathe"].map(String::from).into(),
+        panel: PanelSize {
+            width: 128,
+            height: 64,
+        },
+        strip_leds: 46,
+        fans: 2,
+        api_version: 1,
+        unit_id: c.cfg.unit_id.clone(),
+    })
+}
+
+/// Run a blocking setter off the async runtime.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, SettingsError> + Send + 'static,
+) -> Result<Json<T>, ApiError> {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(r) => Ok(Json(r?)),
+        Err(e) => Err(ApiError::Server(e.to_string())),
+    }
+}
+
+#[utoipa::path(put, path = "/panel", tag = "settings", security(("bearer" = [])),
+    request_body = PanelSettings,
+    responses((status = 200, body = PanelSettings), (status = 401, body = ErrorBody),
+        (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
+pub async fn put_panel(
+    State(c): State<Shared>,
+    Body(p): Body<PanelSettings>,
+) -> Result<Json<PanelSettings>, ApiError> {
+    blocking(move || c.state.set_panel(p)).await
+}
+
+#[utoipa::path(put, path = "/strip", tag = "settings", security(("bearer" = [])),
+    request_body = StripSettings,
+    responses((status = 200, body = StripSettings), (status = 401, body = ErrorBody),
+        (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
+pub async fn put_strip(
+    State(c): State<Shared>,
+    Body(p): Body<StripSettings>,
+) -> Result<Json<StripSettings>, ApiError> {
+    blocking(move || c.state.set_strip(p)).await
+}
+
+#[utoipa::path(put, path = "/power", tag = "settings", security(("bearer" = [])),
+    request_body = PowerSettings,
+    responses((status = 200, body = PowerSettings), (status = 401, body = ErrorBody),
+        (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
+pub async fn put_power(
+    State(c): State<Shared>,
+    Body(p): Body<PowerSettings>,
+) -> Result<Json<PowerSettings>, ApiError> {
+    blocking(move || c.state.set_power(p)).await
+}
+
+#[utoipa::path(put, path = "/fans/{n}", tag = "settings", security(("bearer" = [])),
+    params(("n" = u32, Path, description = "Fan number, 1 or 2")),
+    request_body = FanSettings,
+    responses((status = 200, body = FanSettings), (status = 401, body = ErrorBody),
+        (status = 404, body = ErrorBody, description = "n is not 1 or 2"),
+        (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
+pub async fn put_fan(
+    State(c): State<Shared>,
+    Path(n): Path<u32>,
+    Body(f): Body<FanSettings>,
+) -> Result<Json<FanSettings>, ApiError> {
+    if !(1..=2).contains(&n) {
+        return Err(ApiError::Status(StatusCode::NOT_FOUND));
+    }
+    blocking(move || c.state.set_fan(n as usize - 1, f)).await
+}
+
+#[utoipa::path(post, path = "/system/reboot", tag = "system", security(("bearer" = [])),
+    responses((status = 202, description = "Rebooting in about 1 s"), (status = 401, body = ErrorBody)))]
+pub async fn reboot(State(c): State<Shared>) -> StatusCode {
+    let f = c.cfg.reboot.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        f();
+    });
+    StatusCode::ACCEPTED
+}

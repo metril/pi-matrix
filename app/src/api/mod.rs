@@ -1,0 +1,153 @@
+//! HTTP API under `/api/v1`: routes, auth, pairing, events and the OpenAPI document.
+
+mod auth;
+mod events;
+mod routes;
+
+use crate::models::FieldError;
+use crate::settings::SettingsError;
+use crate::state::AppState;
+use axum::extract::{FromRequest, Request};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{middleware, Json, Router};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::Arc;
+use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::{Modify, OpenApi, ToSchema};
+
+#[derive(Clone)]
+pub struct ApiConfig {
+    pub data_dir: PathBuf,
+    pub unit_id: String,
+    /// Called (after 1 s) by `POST /system/reboot`.
+    pub reboot: Arc<dyn Fn() + Send + Sync>,
+}
+
+pub(crate) struct Ctx {
+    pub state: Arc<AppState>,
+    pub cfg: ApiConfig,
+    pub tokens: auth::Tokens,
+    pub pairing: auth::Pairing,
+}
+
+pub(crate) type Shared = Arc<Ctx>;
+
+#[derive(Serialize, ToSchema)]
+pub struct ErrorBody {
+    pub error: String,
+}
+
+/// Error mapped to a status and JSON body.
+pub(crate) enum ApiError {
+    Field(FieldError),
+    Server(String),
+    Status(StatusCode),
+}
+
+impl From<SettingsError> for ApiError {
+    fn from(e: SettingsError) -> Self {
+        match e {
+            SettingsError::Invalid(f) => ApiError::Field(f),
+            SettingsError::Io(m) => ApiError::Server(m),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        match self {
+            ApiError::Field(f) => (StatusCode::UNPROCESSABLE_ENTITY, Json(f)).into_response(),
+            ApiError::Server(error) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, Json(ErrorBody { error })).into_response()
+            }
+            ApiError::Status(s) => (
+                s,
+                Json(ErrorBody {
+                    error: s.canonical_reason().unwrap_or("error").to_string(),
+                }),
+            )
+                .into_response(),
+        }
+    }
+}
+
+/// JSON body extractor; any malformed body is a 422 `FieldError` with field `body`.
+pub(crate) struct Body<T>(pub T);
+
+impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Body<T> {
+    type Rejection = ApiError;
+    async fn from_request(req: Request, state: &S) -> Result<Self, ApiError> {
+        match Json::<T>::from_request(req, state).await {
+            Ok(Json(v)) => Ok(Body(v)),
+            Err(e) => Err(ApiError::Field(FieldError::new("body", &e.body_text()))),
+        }
+    }
+}
+
+struct Security;
+
+impl Modify for Security {
+    fn modify(&self, o: &mut utoipa::openapi::OpenApi) {
+        let c = o.components.get_or_insert_with(Default::default);
+        c.add_security_scheme(
+            "bearer",
+            SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
+        );
+    }
+}
+
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "pi-matrix", description = "Control API for the pi-matrix LED case. Malformed or invalid request bodies are answered with 422 and a FieldError."),
+    paths(
+        routes::health, auth::pair_start, auth::pair, routes::state, routes::capabilities,
+        routes::put_panel, routes::put_strip, routes::put_fan, routes::put_power,
+        events::events, routes::reboot
+    ),
+    components(schemas(
+        crate::state::Event, crate::state::FullState, FieldError, ErrorBody,
+        routes::Health, routes::Capabilities, routes::PanelSize,
+        auth::PairRequest, auth::PairResponse
+    )),
+    modifiers(&Security),
+    servers((url = "/api/v1"))
+)]
+struct ApiDoc;
+
+/// The OpenAPI document as pretty JSON (no trailing newline).
+pub fn openapi_json() -> String {
+    let mut doc = ApiDoc::openapi();
+    doc.info.version = env!("CARGO_PKG_VERSION").to_string();
+    serde_json::to_string_pretty(&doc).expect("openapi serializes")
+}
+
+pub fn router(state: Arc<AppState>, cfg: ApiConfig) -> Router {
+    let tokens = auth::Tokens::load(&cfg.data_dir);
+    let ctx: Shared = Arc::new(Ctx {
+        state,
+        cfg,
+        tokens,
+        pairing: auth::Pairing::default(),
+    });
+    let protected = Router::new()
+        .route("/state", get(routes::state))
+        .route("/capabilities", get(routes::capabilities))
+        .route("/panel", put(routes::put_panel))
+        .route("/strip", put(routes::put_strip))
+        .route("/fans/{n}", put(routes::put_fan))
+        .route("/power", put(routes::put_power))
+        .route("/events", get(events::events))
+        .route("/system/reboot", post(routes::reboot))
+        .route_layer(middleware::from_fn_with_state(ctx.clone(), auth::require));
+    let open = Router::new()
+        .route("/health", get(routes::health))
+        .route("/pair/start", post(auth::pair_start))
+        .route("/pair", post(auth::pair));
+    Router::new()
+        .nest("/api/v1", open.merge(protected))
+        .with_state(ctx)
+}
