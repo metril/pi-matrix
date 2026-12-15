@@ -1,0 +1,308 @@
+//! Settings models and validation.
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use utoipa::ToSchema;
+
+/// A validation failure naming the offending field.
+#[derive(Debug, Clone, PartialEq, Error, Serialize, Deserialize, ToSchema)]
+#[error("{field}: {message}")]
+pub struct FieldError {
+    pub field: String,
+    pub message: String,
+}
+
+impl FieldError {
+    pub fn new(field: &str, message: &str) -> Self {
+        Self {
+            field: field.into(),
+            message: message.into(),
+        }
+    }
+
+    fn under(mut self, prefix: &str) -> Self {
+        self.field = if self.field.is_empty() {
+            prefix.into()
+        } else {
+            format!("{prefix}.{}", self.field)
+        };
+        self
+    }
+}
+
+pub trait Validate {
+    fn validate(&self) -> Result<(), FieldError>;
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Validate for Rgb {
+    fn validate(&self) -> Result<(), FieldError> {
+        Ok(())
+    }
+}
+
+pub const MAX_TEXT_CHARS: usize = 200;
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Content {
+    Blank,
+    Solid { color: Rgb },
+    Text { text: String, color: Rgb },
+    TestPattern,
+}
+
+impl Validate for Content {
+    fn validate(&self) -> Result<(), FieldError> {
+        if let Content::Text { text, .. } = self {
+            if text.chars().count() > MAX_TEXT_CHARS {
+                return Err(FieldError::new("text", "at most 200 characters"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub struct PanelSettings {
+    pub on: bool,
+    /// 1-100
+    pub brightness: u8,
+    /// Per-channel gain, 0.0-1.0
+    pub white_balance: [f32; 3],
+    pub content: Content,
+}
+
+impl Validate for PanelSettings {
+    fn validate(&self) -> Result<(), FieldError> {
+        if !(1..=100).contains(&self.brightness) {
+            return Err(FieldError::new("brightness", "must be 1-100"));
+        }
+        if self
+            .white_balance
+            .iter()
+            .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+        {
+            return Err(FieldError::new(
+                "white_balance",
+                "each channel must be 0.0-1.0",
+            ));
+        }
+        self.content.validate().map_err(|e| e.under("content"))
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum StripEffect {
+    Solid,
+    Rainbow,
+    Breathe,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub struct StripSettings {
+    pub on: bool,
+    /// 1-255
+    pub brightness: u8,
+    pub color: Rgb,
+    pub effect: StripEffect,
+}
+
+impl Validate for StripSettings {
+    fn validate(&self) -> Result<(), FieldError> {
+        if self.brightness == 0 {
+            return Err(FieldError::new("brightness", "must be 1-255"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum FanMode {
+    Auto,
+    /// `percent` is 0-100; the store rounds it to the nearest 10.
+    Manual {
+        percent: u8,
+    },
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub struct CurvePoint {
+    pub temp_c: f32,
+    pub percent: u8,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub struct FanSettings {
+    pub mode: FanMode,
+    /// 2-8 points, temperatures strictly increasing.
+    pub curve: Vec<CurvePoint>,
+}
+
+impl FanSettings {
+    fn default_curve() -> Vec<CurvePoint> {
+        vec![
+            CurvePoint {
+                temp_c: 40.0,
+                percent: 30,
+            },
+            CurvePoint {
+                temp_c: 55.0,
+                percent: 50,
+            },
+            CurvePoint {
+                temp_c: 70.0,
+                percent: 100,
+            },
+        ]
+    }
+
+    /// Round a manual percent to the nearest 10.
+    pub(crate) fn normalize(&mut self) {
+        if let FanMode::Manual { percent } = &mut self.mode {
+            *percent = ((u16::from(*percent) + 5) / 10 * 10) as u8;
+        }
+    }
+}
+
+impl Default for FanSettings {
+    fn default() -> Self {
+        Self {
+            mode: FanMode::Auto,
+            curve: Self::default_curve(),
+        }
+    }
+}
+
+impl Validate for FanSettings {
+    fn validate(&self) -> Result<(), FieldError> {
+        if let FanMode::Manual { percent } = self.mode {
+            if percent > 100 {
+                return Err(FieldError::new("mode.percent", "must be 0-100"));
+            }
+        }
+        if !(2..=8).contains(&self.curve.len()) {
+            return Err(FieldError::new("curve", "must have 2-8 points"));
+        }
+        if self
+            .curve
+            .iter()
+            .any(|p| !p.temp_c.is_finite() || p.percent > 100)
+        {
+            return Err(FieldError::new(
+                "curve",
+                "temp must be finite, percent 0-100",
+            ));
+        }
+        if self.curve.windows(2).any(|w| w[1].temp_c <= w[0].temp_c) {
+            return Err(FieldError::new(
+                "curve",
+                "temperatures must strictly increase",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub struct PowerSettings {
+    pub full_white_a_per_panel: f32,
+    pub strip_ma_per_led: f32,
+    pub j1_budget_a: f32,
+    pub pi_reserve_a: f32,
+    pub lead_budget_a: f32,
+}
+
+impl Default for PowerSettings {
+    fn default() -> Self {
+        Self {
+            full_white_a_per_panel: 4.0,
+            strip_ma_per_led: 60.0,
+            j1_budget_a: 7.0,
+            pi_reserve_a: 1.5,
+            lead_budget_a: 3.8,
+        }
+    }
+}
+
+impl Validate for PowerSettings {
+    fn validate(&self) -> Result<(), FieldError> {
+        let fields = [
+            ("full_white_a_per_panel", self.full_white_a_per_panel),
+            ("strip_ma_per_led", self.strip_ma_per_led),
+            ("j1_budget_a", self.j1_budget_a),
+            ("pi_reserve_a", self.pi_reserve_a),
+            ("lead_budget_a", self.lead_budget_a),
+        ];
+        for (name, v) in fields {
+            if !v.is_finite() || v < 0.0 {
+                return Err(FieldError::new(name, "must be a non-negative number"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub struct Settings {
+    pub panel: PanelSettings,
+    pub strip: StripSettings,
+    pub fans: [FanSettings; 2],
+    pub power: PowerSettings,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            panel: PanelSettings {
+                on: true,
+                brightness: 100,
+                white_balance: [1.0, 1.0, 1.0],
+                content: Content::Blank,
+            },
+            strip: StripSettings {
+                on: false,
+                brightness: 128,
+                color: Rgb {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                },
+                effect: StripEffect::Solid,
+            },
+            fans: [FanSettings::default(), FanSettings::default()],
+            power: PowerSettings::default(),
+        }
+    }
+}
+
+impl Settings {
+    pub(crate) fn normalize(&mut self) {
+        self.fans.iter_mut().for_each(FanSettings::normalize);
+    }
+}
+
+impl Validate for Settings {
+    fn validate(&self) -> Result<(), FieldError> {
+        self.panel.validate().map_err(|e| e.under("panel"))?;
+        self.strip.validate().map_err(|e| e.under("strip"))?;
+        for (i, f) in self.fans.iter().enumerate() {
+            f.validate().map_err(|e| e.under(&format!("fans[{i}]")))?;
+        }
+        self.power.validate().map_err(|e| e.under("power"))
+    }
+}
