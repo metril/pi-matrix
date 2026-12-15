@@ -34,7 +34,7 @@ Pairing on the LAN is open to denial of service: anyone on the LAN can show a pa
 The `custom_components/pi_matrix` integration controls a unit from Home Assistant (local push over the Pi's WebSocket).
 
 - Install: HACS > Custom repositories > add this repository as an Integration, then install "pi-matrix".
-- Pairing: start pairing on the unit, then add the "pi-matrix" integration in Home Assistant (discovered via `_pi-matrix._tcp`) and enter the code shown.
+- Pairing: add the "pi-matrix" integration in Home Assistant (discovered via `_pi-matrix._tcp`, or enter the host) and enter the code shown on the unit.
 - Develop: `uv sync --frozen`, `uv run pytest`, `uv run ruff check .`.
 - Models in `api_models.py` are generated from `app/openapi.json`; regenerate with `scripts/gen-py-models.sh` and commit the result.
 - Releases: the `manifest.json` version must equal the release tag without the leading `v`.
