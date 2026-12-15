@@ -28,3 +28,13 @@ npm run build   # writes app/assets/web (commit the result)
 ## Security
 
 Pairing on the LAN is open to denial of service: anyone on the LAN can show a pairing code for 120 s at a time and burn the 20-wrong-codes/hour budget, blocking pairing for up to an hour. Tokens already issued are unaffected. The existing limits stay.
+
+## Home Assistant
+
+The `custom_components/pi_matrix` integration controls a unit from Home Assistant (local push over the Pi's WebSocket).
+
+- Install: HACS > Custom repositories > add this repository as an Integration, then install "pi-matrix".
+- Pairing: start pairing on the unit, then add the "pi-matrix" integration in Home Assistant (discovered via `_pi-matrix._tcp`) and enter the code shown.
+- Develop: `uv sync --frozen`, `uv run pytest`, `uv run ruff check .`.
+- Models in `api_models.py` are generated from `app/openapi.json`; regenerate with `scripts/gen-py-models.sh` and commit the result.
+- Releases: the `manifest.json` version must equal the release tag without the leading `v`.
