@@ -1,0 +1,109 @@
+name: os
+on:
+  push:
+    branches: [main]
+    paths: ['os/**', 'app/**', '.github/workflows/os.yml']
+    tags: ['v*']
+  pull_request:
+    paths: ['os/**', 'app/**', '.github/workflows/os.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  os-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck bats parallel u-boot-tools
+      - name: shellcheck
+        run: |
+          git ls-files os | grep -v '^os/tests/stubs/' | while read -r f; do
+            head -c 20 "$f" | grep -q '^#!.*sh' && echo "$f"
+          done | xargs shellcheck -x
+          shellcheck -x os/tests/uboot-sim.bash os/board/uboot/boot.ush
+      - run: bats --jobs "$(nproc)" os/tests
+      - name: boot script compiles
+        run: mkimage -T script -d os/board/uboot/boot.ush "$RUNNER_TEMP/boot.scr"
+      - name: no private keys committed
+        run: "! git grep -l 'PRIVATE KEY'"
+
+  image:
+    needs: os-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
+          docker system prune -af || true
+          df -h /
+      - uses: docker/setup-buildx-action@v3
+      - run: docker build --target out -o app/dist app
+      - uses: actions/cache@v4
+        with:
+          path: os/dl
+          key: os-dl-${{ hashFiles('os/configs/**', 'os/package/**', 'os/Dockerfile') }}
+          restore-keys: os-dl-
+      - uses: actions/cache@v4
+        with:
+          path: os/ccache
+          key: os-ccache-${{ github.run_id }}
+          restore-keys: os-ccache-
+      - name: build
+        env:
+          RAUC_KEY_PEM: ${{ secrets.RAUC_KEY_PEM }}
+          RAUC_CERT_PEM: ${{ secrets.RAUC_CERT_PEM }}
+        run: |
+          umask 077
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            printf '%s\n' "$RAUC_KEY_PEM" >"$RUNNER_TEMP/key.pem"
+            printf '%s\n' "$RAUC_CERT_PEM" >"$RUNNER_TEMP/cert.pem"
+            RAUC_KEY="$RUNNER_TEMP/key.pem" RAUC_CERT="$RUNNER_TEMP/cert.pem" os/build.sh --app app/dist --release
+          else
+            os/build.sh --app app/dist
+          fi
+      - name: cleanup keys and trim ccache
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/key.pem" "$RUNNER_TEMP/cert.pem"
+          sudo apt-get install -y --no-install-recommends ccache >/dev/null
+          CCACHE_DIR="$PWD/os/ccache" ccache -M 2G || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi-matrix-rpi4
+          path: |
+            os/output/images/*.img.xz
+            os/output/images/pi-matrix-rpi4.raucb
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: pi-matrix-rpi4, path: out }
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cp out/pi-matrix-rpi4-*.img.xz out/pi-matrix-rpi4.img.xz 2>/dev/null || true
+          ls out
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" --clobber out/pi-matrix-rpi4.img.xz out/pi-matrix-rpi4.raucb
+
+  os:
+    if: always()
+    needs: [os-test, image]
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo '${{ toJSON(needs) }}'
+          test "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = false
