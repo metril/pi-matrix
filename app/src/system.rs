@@ -31,6 +31,11 @@ impl OsPaths {
 
 pub trait SystemOps: Send + Sync {
     fn run(&self, argv: &[&str]) -> Result<(), String>;
+
+    /// Run and return stdout. Defaults to `run` with empty output.
+    fn output(&self, argv: &[&str]) -> Result<String, String> {
+        self.run(argv).map(|()| String::new())
+    }
 }
 
 /// Runs real commands; a non-zero exit is an error carrying stderr.
@@ -38,13 +43,17 @@ pub struct CommandOps;
 
 impl SystemOps for CommandOps {
     fn run(&self, argv: &[&str]) -> Result<(), String> {
+        self.output(argv).map(|_| ())
+    }
+
+    fn output(&self, argv: &[&str]) -> Result<String, String> {
         let (cmd, args) = argv.split_first().ok_or("empty command")?;
         let out = Command::new(cmd)
             .args(args)
             .output()
             .map_err(|e| format!("{cmd}: {e}"))?;
         if out.status.success() {
-            Ok(())
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
             Err(format!(
                 "{cmd}: {}",
@@ -58,6 +67,8 @@ impl SystemOps for CommandOps {
 #[derive(Default)]
 pub struct FakeOps {
     pub calls: Mutex<Vec<Vec<String>>>,
+    /// Connection names reported as activated by `nmcli ... connection show NAME`.
+    pub active: Mutex<Vec<String>>,
 }
 
 impl SystemOps for FakeOps {
@@ -67,6 +78,22 @@ impl SystemOps for FakeOps {
             .unwrap_or_else(|e| e.into_inner())
             .push(argv.iter().map(|s| s.to_string()).collect());
         Ok(())
+    }
+
+    fn output(&self, argv: &[&str]) -> Result<String, String> {
+        self.run(argv)?;
+        let on = argv.last().is_some_and(|n| {
+            self.active
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|a| a == n)
+        });
+        Ok(if on {
+            "activated\n".into()
+        } else {
+            String::new()
+        })
     }
 }
 
@@ -199,6 +226,7 @@ fn io_err(what: &str, e: io::Error) -> String {
 }
 
 const NEW: &str = "wifi-new";
+const NEW2: &str = "wifi-new2";
 
 pub fn apply_setup(r: &SetupRequest, p: &OsPaths, ops: &dyn SystemOps) -> Result<(), String> {
     r.validate(p)
@@ -226,7 +254,13 @@ pub fn apply_setup(r: &SetupRequest, p: &OsPaths, ops: &dyn SystemOps) -> Result
     }
     if let Some(w) = &r.wifi {
         // Build the new profile beside the old one; only replace it once it works.
-        let _ = ops.run(&["nmcli", "connection", "delete", NEW]);
+        // A live `wifi-new` (a rename that failed earlier) is the old profile: keep it
+        // until the new one is up, and build under another name.
+        let live_new = ops
+            .output(&["nmcli", "-g", "GENERAL.STATE", "connection", "show", NEW])
+            .is_ok_and(|o| o.contains("activated"));
+        let tmp = if live_new { NEW2 } else { NEW };
+        let _ = ops.run(&["nmcli", "connection", "delete", tmp]);
         ops.run(&[
             "nmcli",
             "--wait",
@@ -236,7 +270,7 @@ pub fn apply_setup(r: &SetupRequest, p: &OsPaths, ops: &dyn SystemOps) -> Result
             "type",
             "wifi",
             "con-name",
-            NEW,
+            tmp,
             "ifname",
             "wlan0",
             "ssid",
@@ -249,19 +283,26 @@ pub fn apply_setup(r: &SetupRequest, p: &OsPaths, ops: &dyn SystemOps) -> Result
             "10",
         ])?;
         let _ = ops.run(&["nmcli", "--wait", "30", "connection", "down", "setup-ap"]);
-        if let Err(e) = ops.run(&["nmcli", "--wait", "30", "connection", "up", NEW]) {
-            let _ = ops.run(&["nmcli", "connection", "delete", NEW]);
+        if let Err(e) = ops.run(&["nmcli", "--wait", "30", "connection", "up", tmp]) {
+            let _ = ops.run(&["nmcli", "connection", "delete", tmp]);
+            // Bring the hotspot back at once; the setup watcher is the backstop.
+            let _ = ops.run(&["nmcli", "--wait", "30", "connection", "up", "setup-ap"]);
             return Err(e);
         }
         let _ = ops.run(&["nmcli", "connection", "delete", "wifi"]);
-        ops.run(&[
+        if live_new {
+            let _ = ops.run(&["nmcli", "connection", "delete", NEW]);
+        }
+        let rename = [
             "nmcli",
             "connection",
             "modify",
-            NEW,
+            tmp,
             "connection.id",
             "wifi",
-        ])?;
+        ];
+        // On a second failure the new profile stays active under its temporary name.
+        ops.run(&rename).or_else(|_| ops.run(&rename))?;
     }
     Ok(())
 }
