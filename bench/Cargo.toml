@@ -11,7 +11,7 @@ hw = []
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-gpiocdev = "0.7"
+gpiocdev = "0.8"
 libc = "0.2"
 signal-hook = "0.3"
 

@@ -80,16 +80,24 @@ impl Fans {
             let s = me.stop.clone();
             me.threads.push(spawn(move || {
                 let mut filt = crate::logic::EdgeFilter::default();
+                let mut warned = false;
+                let mut warn = |e: &dyn std::fmt::Display| {
+                    if !std::mem::replace(&mut warned, true) {
+                        eprintln!("tach {}: {e}", FANS[i].1);
+                    }
+                };
                 while !s.load(Relaxed) {
-                    if req
-                        .wait_edge_event(Duration::from_millis(100))
-                        .unwrap_or(false)
-                    {
-                        if let Ok(e) = req.read_edge_event() {
-                            if filt.accept(e.timestamp_ns) {
-                                c.fetch_add(1, Relaxed);
+                    match req.wait_edge_event(Duration::from_millis(100)) {
+                        Ok(true) => match req.read_edge_event() {
+                            Ok(e) => {
+                                if filt.accept(e.timestamp_ns) {
+                                    c.fetch_add(1, Relaxed);
+                                }
                             }
-                        }
+                            Err(e) => warn(&e),
+                        },
+                        Ok(false) => {}
+                        Err(e) => warn(&e),
                     }
                 }
             }));

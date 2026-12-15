@@ -107,8 +107,10 @@ fn main() {
         hook(i);
         emergency(1);
     }));
+    // Panels and strip need /dev/mem; fans need only the dialout and gpio groups.
+    let needs_root = matches!(cli.cmd, Cmd::Panels | Cmd::Strip { .. } | Cmd::All { .. });
     // SAFETY: geteuid has no preconditions.
-    if unsafe { libc::geteuid() } != 0 {
+    if needs_root && unsafe { libc::geteuid() } != 0 {
         eprintln!("must run as root");
         std::process::exit(2);
     }

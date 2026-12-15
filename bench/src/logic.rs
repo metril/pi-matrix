@@ -55,13 +55,15 @@ pub fn panel_flags(extra: &[String]) -> Result<Vec<String>, String> {
     Ok(f)
 }
 
-/// Drops falling edges closer than 1.5 ms to the previous one (bounce), by event timestamp.
+/// Drops falling edges closer than 4 ms to the last accepted one, by event timestamp.
+/// Removes bounce and the 0-4 ms crosstalk glitches seen on the bench when both fans
+/// run at the same speed. Real periods are >= 6 ms up to 5000 rpm; ceiling 7500 rpm.
 #[derive(Default)]
 pub struct EdgeFilter(Option<u64>);
 
 impl EdgeFilter {
     pub fn accept(&mut self, ts_ns: u64) -> bool {
-        let ok = self.0.is_none_or(|l| ts_ns.saturating_sub(l) >= 1_500_000);
+        let ok = self.0.is_none_or(|l| ts_ns.saturating_sub(l) >= 4_000_000);
         if ok {
             self.0 = Some(ts_ns);
         }
@@ -350,6 +352,21 @@ mod tests {
         }
         let rpm = rpm_from(n, 1.0);
         assert!((4990..=5030).contains(&rpm), "{rpm}");
+    }
+
+    #[test]
+    fn tach_crosstalk_glitches_dropped() {
+        // Bench capture: 7.06 ms periods, a glitch 0.5-3.9 ms after every 5th edge.
+        let (mut f, mut n) = (EdgeFilter::default(), 0u64);
+        for k in 0..142u64 {
+            let t = k * 7_060_000;
+            n += u64::from(f.accept(t));
+            if k % 5 == 0 {
+                n += u64::from(f.accept(t + 500_000 + (k % 7) * 490_000));
+            }
+        }
+        let rpm = rpm_from(n, 142.0 * 0.00706);
+        assert!((4230..=4260).contains(&rpm), "{rpm}");
     }
 
     #[test]
