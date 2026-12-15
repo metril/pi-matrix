@@ -247,7 +247,7 @@ async fn capabilities_lists_content_types() {
     assert_eq!(
         v,
         json!({
-            "content_types": ["blank", "solid", "text", "test_pattern"],
+            "content_types": ["blank", "solid", "text", "test_pattern", "page", "playlist"],
             "strip_effects": ["solid", "rainbow", "breathe"],
             "panel": {"width": 128, "height": 64},
             "strip_leds": 46,

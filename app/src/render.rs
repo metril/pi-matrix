@@ -125,7 +125,8 @@ fn draw_text(text: &str, color: Rgb, t_ms: u64, out: &mut Frame) {
 
 pub fn render_content(c: &Content, t_ms: u64, out: &mut Frame) {
     match c {
-        Content::Blank => out.px.fill([0; 3]),
+        // Pages and playlists are resolved by the engine (later task); blank until then.
+        Content::Blank | Content::Page { .. } | Content::Playlist { .. } => out.px.fill([0; 3]),
         Content::Solid { color } => out.px.fill([color.r, color.g, color.b]),
         Content::Text { text, color } => {
             out.px.fill([0; 3]);

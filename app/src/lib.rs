@@ -5,6 +5,7 @@ pub mod engine;
 pub mod fanlink;
 pub mod fanlogic;
 pub mod hw;
+pub mod library;
 pub mod models;
 pub mod power;
 pub mod render;
