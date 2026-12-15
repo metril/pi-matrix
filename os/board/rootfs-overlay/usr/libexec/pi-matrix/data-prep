@@ -1,0 +1,36 @@
+#!/bin/sh
+# Before data.mount: honour a factory-reset flag on boot, grow data to the end of the disk, fsck.
+set -eu
+# shellcheck source=lib.sh source-path=SCRIPTDIR
+. "$(dirname "$0")/lib.sh"
+
+boot=$PIM_ROOT/run/pi-matrix-os/boot
+data=$PIM_ROOT/dev/disk/by-partlabel/data
+
+mkdir -p "$boot"
+mount -o rw "$PIM_ROOT/dev/disk/by-partlabel/boot" "$boot"
+
+if [ -e "$boot/factory-reset" ]; then
+  mkfs.ext4 -F -L data "$data"
+  rm -f "$boot/factory-reset"
+  sync
+fi
+
+part=$(basename "$(readlink -f "$data")")
+sys=$(readlink -f "$PIM_ROOT/sys/class/block/$part")
+disk=$(basename "$(dirname "$sys")")
+start=$(cat "$sys/start")
+size=$(cat "$sys/size")
+disk_size=$(cat "$(dirname "$sys")/size")
+# Sectors are 512 bytes; 2048 sectors = 1 MiB.
+if [ $((disk_size - start - size)) -gt 2048 ]; then
+  sfdisk --relocate gpt-bak-std "$PIM_ROOT/dev/$disk"
+  echo ', +' | sfdisk --no-reread -N 5 "$PIM_ROOT/dev/$disk"
+  partx -u "$PIM_ROOT/dev/$disk"
+  rc=0; e2fsck -fy "$data" || rc=$?
+  [ "$rc" -le 1 ] || exit "$rc"
+  resize2fs "$data"
+fi
+
+rc=0; e2fsck -p "$data" || rc=$?
+[ "$rc" -le 1 ] || exit "$rc"

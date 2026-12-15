@@ -1,0 +1,7 @@
+enable pi-matrix-data-prep.service
+enable pi-matrix-var-seed.service
+enable pi-matrix-os-init.service
+enable pi-matrix-ssh.service
+enable NetworkManager.service
+enable systemd-resolved.service
+enable systemd-timesyncd.service
