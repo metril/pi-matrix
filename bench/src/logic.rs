@@ -39,7 +39,11 @@ pub fn rpm_from(pulses: u64, secs: f64) -> u32 {
 /// Extra args must look like `--led-name=value`: a bare flag could swallow our brightness.
 /// Exception: known switches that take no value.
 pub fn panel_flags(extra: &[String]) -> Result<Vec<String>, String> {
-    const SWITCHES: [&str; 2] = ["--led-show-refresh", "--led-inverse"];
+    const SWITCHES: [&str; 3] = [
+        "--led-show-refresh",
+        "--led-inverse",
+        "--led-no-hardware-pulse",
+    ];
     if let Some(a) = extra
         .iter()
         .find(|a| !a.contains('=') && !SWITCHES.contains(&a.as_str()))
