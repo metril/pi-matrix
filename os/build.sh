@@ -40,6 +40,10 @@ if [ -z "$keys" ]; then
 fi
 keys=$(cd "$keys" && pwd)
 [ -s "$keys/key.pem" ] && [ -s "$keys/cert.pem" ] || { echo "build: $keys needs key.pem and cert.pem" >&2; exit 1; }
+if [ "$release" = 1 ] && { [ ! -s "$rel_cert" ] || ! cmp -s "$keys/cert.pem" "$rel_cert"; }; then
+  echo "build: --release needs the signing cert to equal $rel_cert (commit the release cert first)" >&2
+  exit 1
+fi
 keyring=$(mktemp -d)
 chmod 755 "$keyring"
 if [ "$release" = 1 ]; then
