@@ -10,7 +10,7 @@ setenv have_env 0
 if part start mmc 0 bootstate bs_start; then
   mmc dev 0
   if mmc read ${addr} ${bs_start} 0x20; then
-    if env import -c ${addr} 0x4000; then
+    if env import -c ${addr} 0x4000 BOOT_ORDER BOOT_A_LEFT BOOT_B_LEFT; then
       setenv have_env 1
     fi
   fi
@@ -71,3 +71,5 @@ fdt addr ${fdt_addr}
 fdt get value fw_args /chosen bootargs
 setenv bootargs "${fw_args} root=PARTUUID=${slot_uuid} rootfstype=erofs ro rootwait rauc.slot=${slot} systemd.machine_id=0000000000000000${serial#}"
 booti ${kernel_addr_r} - ${fdt_addr}
+echo "booti failed"
+reset

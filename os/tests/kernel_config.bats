@@ -44,3 +44,16 @@ CFG
   run "$CHECK" "$BATS_TEST_TMPDIR/nope"
   [ "$status" -ne 0 ]
 }
+
+@test "nonempty_cmdline_fails" {
+  { good; echo 'CONFIG_CMDLINE="console=ttyAMA0"'; } >"$BATS_TEST_TMPDIR/.config"
+  run "$CHECK" "$BATS_TEST_TMPDIR/.config"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *CMDLINE* ]]
+}
+
+@test "empty_cmdline_passes" {
+  { good; echo 'CONFIG_CMDLINE=""'; } >"$BATS_TEST_TMPDIR/.config"
+  run "$CHECK" "$BATS_TEST_TMPDIR/.config"
+  [ "$status" -eq 0 ]
+}
