@@ -396,10 +396,10 @@ async fn wrong_budget_survives_restarts() {
             assert_eq!(post_pair(&s, wrong).await, 403);
         }
     }
-    let code = s.code().await;
-    assert_eq!(post_pair(&s, &code).await, 429);
-    // code was cancelled by the exhausted budget
-    assert_eq!(post_pair(&s, &code).await, 429);
+    // no code is shown while the budget is used up
+    let r = s.http.post(s.url("/pair/start")).send().await.unwrap();
+    assert_eq!(r.status(), 429);
+    assert_eq!(post_pair(&s, "123456").await, 429);
 }
 
 #[tokio::test]
@@ -553,4 +553,23 @@ async fn pairing_end_clears_code_from_panel() {
         post(wrong.into()).await.unwrap();
     }
     assert_eq!(s.state.frame_inputs().0.content, stored);
+}
+
+#[test]
+fn corrupt_tokens_file_moved_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("tokens.json"), "{nope").unwrap();
+    let cfg = ApiConfig {
+        data_dir: dir.path().to_path_buf(),
+        unit_id: "u".into(),
+        reboot: Arc::new(|| {}),
+    };
+    let st = AppState::new(
+        SettingsStore::open(dir.path()),
+        FanClient::connect(&dir.path().join("none.sock"), Duration::from_millis(20)),
+        StatsReader::new(dir.path().to_path_buf(), dir.path().to_path_buf()),
+    );
+    let _ = router(st, cfg);
+    assert!(dir.path().join("tokens.json.bad").exists());
+    assert!(!dir.path().join("tokens.json").exists());
 }

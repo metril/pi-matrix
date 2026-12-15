@@ -10,6 +10,8 @@ Environment=PI_MATRIX_RUN=/run/pi-matrix
 ExecStart=/usr/local/bin/pi-matrix-fans
 RuntimeDirectory=pi-matrix
 RuntimeDirectoryPreserve=yes
+StateDirectory=pi-matrix
+StateDirectoryMode=0700
 Restart=always
 RestartSec=1
 

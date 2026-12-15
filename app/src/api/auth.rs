@@ -51,10 +51,17 @@ fn random_bytes<const N: usize>() -> [u8; N] {
 
 impl Tokens {
     pub fn load(dir: &Path) -> Tokens {
-        let list = std::fs::read(dir.join(FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let path = dir.join(FILE);
+        let list = match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| {
+                eprintln!("tokens: invalid {}, moving to .bad", path.display());
+                if let Err(e) = std::fs::rename(&path, dir.join("tokens.json.bad")) {
+                    eprintln!("tokens: cannot move bad file: {e}");
+                }
+                Vec::new()
+            }),
+            Err(_) => Vec::new(),
+        };
         Tokens {
             dir: dir.to_path_buf(),
             list: Mutex::new(list),
@@ -131,11 +138,17 @@ pub(crate) async fn require(State(c): State<Shared>, req: Request, next: Next) -
 #[utoipa::path(post, path = "/pair/start", tag = "pairing",
     responses((status = 204, description = "Code is shown on the panels"),
         (status = 409, body = ErrorBody, description = "A code is already live"),
-        (status = 429, body = ErrorBody, description = "More than 5 starts in a minute")))]
+        (status = 429, body = ErrorBody, description = "More than 5 starts in a minute, or the wrong-code budget is used up")))]
 pub async fn pair_start(State(c): State<Shared>) -> Result<StatusCode, ApiError> {
-    let code = {
+    {
         let mut p = lock(&c.pairing.0);
         let now = Instant::now();
+        while p.wrongs.front().is_some_and(|t| now - *t >= WRONG_WINDOW) {
+            p.wrongs.pop_front();
+        }
+        if p.wrongs.len() >= WRONG_BUDGET {
+            return Err(ApiError::Status(StatusCode::TOO_MANY_REQUESTS));
+        }
         if matches!(&p.code, Some((_, until)) if now < *until) {
             return Err(ApiError::Status(StatusCode::CONFLICT));
         }
@@ -150,19 +163,18 @@ pub async fn pair_start(State(c): State<Shared>) -> Result<StatusCode, ApiError>
         let code = format!("{n:06}");
         p.code = Some((code.clone(), now + CODE_TTL));
         p.wrong = 0;
-        code
-    };
-    c.state.set_panel_override(
-        Content::Text {
-            text: format!("PAIR {code}"),
-            color: Rgb {
-                r: 255,
-                g: 255,
-                b: 255,
+        c.state.set_panel_override(
+            Content::Text {
+                text: format!("PAIR {code}"),
+                color: Rgb {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                },
             },
-        },
-        CODE_TTL,
-    );
+            CODE_TTL,
+        );
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
