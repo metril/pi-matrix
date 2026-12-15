@@ -9,7 +9,7 @@ use crate::models::{FanMode, FanSettings, Validate};
 use crate::settings::write_json_atomic;
 use crate::stats::StatsReader;
 use serde::{Deserialize, Serialize};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use utoipa::ToSchema;
 
+/// Longest request line accepted; longer ones drop the connection.
+const MAX_LINE: usize = 64 * 1024;
 const FANS_FILE: &str = "fans.json";
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
@@ -68,6 +70,12 @@ pub struct DaemonConfig {
     pub fault_after: Duration,
 }
 
+struct Hub {
+    state: Mutex<Shared>,
+    /// Serialises persisting writers; `state` is held only to read or swap.
+    write: Mutex<()>,
+}
+
 struct Shared {
     settings: [FanSettings; 2],
     status: FanStatus,
@@ -95,7 +103,7 @@ fn load_settings(dir: &Path) -> [FanSettings; 2] {
     }
 }
 
-fn reply(shared: &Mutex<Shared>, dir: &Path, line: &str) -> String {
+fn reply(shared: &Hub, dir: &Path, line: &str) -> String {
     let err = |m: String| serde_json::json!({ "error": m }).to_string();
     match serde_json::from_str::<Request>(line) {
         Ok(Request::Get(_)) => {}
@@ -104,23 +112,26 @@ fn reply(shared: &Mutex<Shared>, dir: &Path, line: &str) -> String {
                 return err(e.to_string());
             }
             s.iter_mut().for_each(FanSettings::normalize);
-            let mut g = lock(shared);
-            if g.settings != s {
+            let _w = lock(&shared.write);
+            if lock(&shared.state).settings != s {
                 if let Err(e) = write_json_atomic(dir, FANS_FILE, &s) {
                     return err(format!("cannot persist fan settings: {e}"));
                 }
-                g.settings = s;
+                lock(&shared.state).settings = s;
             }
         }
         Err(e) => return err(format!("bad request: {e}")),
     }
-    serde_json::to_string(&lock(shared).status).unwrap_or_default()
+    serde_json::to_string(&lock(&shared.state).status).unwrap_or_default()
 }
 
-fn serve(stream: UnixStream, shared: &Mutex<Shared>, dir: &Path, stop: &AtomicBool) {
+fn serve(stream: UnixStream, shared: &Hub, dir: &Path, stop: &AtomicBool) {
     if stream.set_nonblocking(false).is_err()
         || stream
             .set_read_timeout(Some(Duration::from_millis(100)))
+            .is_err()
+        || stream
+            .set_write_timeout(Some(Duration::from_secs(1)))
             .is_err()
     {
         return;
@@ -131,8 +142,10 @@ fn serve(stream: UnixStream, shared: &Mutex<Shared>, dir: &Path, stop: &AtomicBo
     let mut r = BufReader::new(stream);
     let mut line = String::new();
     while !stop.load(Relaxed) {
-        match r.read_line(&mut line) {
+        let room = (MAX_LINE + 1 - line.len()) as u64;
+        match r.by_ref().take(room).read_line(&mut line) {
             Ok(0) => return,
+            Ok(_) if line.len() > MAX_LINE && !line.ends_with('\n') => return,
             Ok(_) if line.ends_with('\n') => {
                 let out = reply(shared, dir, line.trim());
                 line.clear();
@@ -151,14 +164,13 @@ fn serve(stream: UnixStream, shared: &Mutex<Shared>, dir: &Path, stop: &AtomicBo
     }
 }
 
-fn accept_loop(l: UnixListener, shared: Arc<Mutex<Shared>>, dir: PathBuf, stop: Arc<AtomicBool>) {
-    let mut conns: Vec<JoinHandle<()>> = Vec::new();
+fn accept_loop(l: UnixListener, shared: Arc<Hub>, dir: PathBuf, stop: Arc<AtomicBool>) {
     while !stop.load(Relaxed) {
         match l.accept() {
             Ok((s, _)) => {
                 let (sh, d, st) = (shared.clone(), dir.clone(), stop.clone());
-                conns.push(spawn(move || serve(s, &sh, &d, &st)));
-                conns.retain(|h| !h.is_finished());
+                // Detached: serve() ends within its read/write timeouts once `stop` is set.
+                spawn(move || serve(s, &sh, &d, &st));
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => sleep(Duration::from_millis(10)),
             Err(e) => {
@@ -167,9 +179,6 @@ fn accept_loop(l: UnixListener, shared: Arc<Mutex<Shared>>, dir: PathBuf, stop: 
             }
         }
     }
-    conns.into_iter().for_each(|h| {
-        let _ = h.join();
-    });
 }
 
 /// Run the fans daemon until `stop` is set; then set both fans to 100 % and clean up.
@@ -189,12 +198,15 @@ pub fn run_daemon(
         rpm: 0,
         fault: false,
     };
-    let shared = Arc::new(Mutex::new(Shared {
-        status: FanStatus {
-            fans: [reading(&settings[0]), reading(&settings[1])],
-        },
-        settings,
-    }));
+    let shared = Arc::new(Hub {
+        state: Mutex::new(Shared {
+            status: FanStatus {
+                fans: [reading(&settings[0]), reading(&settings[1])],
+            },
+            settings,
+        }),
+        write: Mutex::new(()),
+    });
     let _ = std::fs::remove_file(&cfg.socket);
     let listener = UnixListener::bind(&cfg.socket)?;
     listener.set_nonblocking(true)?;
@@ -208,15 +220,17 @@ pub fn run_daemon(
     let mut zero_since: [Option<Instant>; 2] = [None, None];
     let slice = cfg.tick.min(Duration::from_millis(10));
     while !stop.load(Relaxed) {
-        let temp = cfg.stats.read().temp_c;
+        io.beat();
+        // Unreadable sensor: Auto runs at full speed.
+        let temp = cfg.stats.temp_c();
         let now = Instant::now();
         let dt = now.duration_since(last_t).as_secs_f64();
         last_t = now;
-        let mut g = lock(&shared);
+        let mut g = lock(&shared.state);
         for i in 0..2 {
             let s = &g.settings[i];
             let percent = match s.mode {
-                FanMode::Auto => curve_percent(&s.curve, temp),
+                FanMode::Auto => temp.map_or(100, |t| curve_percent(&s.curve, t)),
                 FanMode::Manual { percent } => percent,
             };
             let mode = s.mode;

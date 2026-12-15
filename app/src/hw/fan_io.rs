@@ -1,13 +1,16 @@
 //! Real fans: PWM from UART bytes (250000 baud 8N1), tach from falling edges.
 use super::FanIo;
-use crate::fanlogic::{find_tty, frame_byte, EdgeFilter};
+use crate::fanlogic::{effective_tenths, find_tty, frame_byte, EdgeFilter};
 use gpiocdev::line::EdgeDetection;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{sleep, spawn, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Control loop heartbeats older than this force 100 % (3 production ticks).
+const BEAT_MAX_AGE: Duration = Duration::from_secs(3);
 
 /// (UART address, tach GPIO) per fan.
 const FANS: [(&str, u32); 2] = [("fe201a00", 16), ("fe201400", 20)];
@@ -49,6 +52,7 @@ pub struct RealFanIo {
     duty: [Arc<AtomicU8>; 2],
     count: [Arc<AtomicU64>; 2],
     stop: Arc<AtomicBool>,
+    beat: Arc<Mutex<Instant>>,
     threads: Vec<JoinHandle<()>>,
 }
 
@@ -60,6 +64,7 @@ impl RealFanIo {
             duty: [Arc::new(10.into()), Arc::new(10.into())],
             count: [Arc::new(0.into()), Arc::new(0.into())],
             stop: Arc::new(false.into()),
+            beat: Arc::new(Mutex::new(Instant::now())),
             threads: vec![],
         };
         for (i, (addr, gpio)) in FANS.into_iter().enumerate() {
@@ -74,7 +79,8 @@ impl RealFanIo {
                 .request()
                 .map_err(|e| format!("tach gpio {gpio}: {e}"))?;
             let (d, s, c) = (me.duty[i].clone(), me.stop.clone(), me.count[i].clone());
-            me.threads.push(spawn(move || pwm_loop(file, &d, &s)));
+            let b = me.beat.clone();
+            me.threads.push(spawn(move || pwm_loop(file, &d, &s, &b)));
             let s = me.stop.clone();
             me.threads.push(spawn(move || {
                 let mut filt = EdgeFilter::default();
@@ -112,6 +118,10 @@ impl FanIo for RealFanIo {
     fn pulses(&self, fan: usize) -> u64 {
         self.count[fan].load(Relaxed)
     }
+
+    fn beat(&mut self) {
+        *self.beat.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
 }
 
 impl Drop for RealFanIo {
@@ -126,12 +136,13 @@ impl Drop for RealFanIo {
 
 /// Keeps ~4 KiB (about 160 ms) queued in the kernel TX buffer: the blocking write only
 /// returns when everything fits, so short scheduling delays never let the line idle.
-fn pwm_loop(file: std::fs::File, duty: &AtomicU8, stop: &AtomicBool) {
+fn pwm_loop(file: std::fs::File, duty: &AtomicU8, stop: &AtomicBool, beat: &Mutex<Instant>) {
     use std::io::Write;
     let mut f = &file;
     let mut idle = true;
     while !stop.load(Relaxed) {
-        let d = duty.load(Relaxed);
+        let last = *beat.lock().unwrap_or_else(PoisonError::into_inner);
+        let d = effective_tenths(duty.load(Relaxed), last, Instant::now(), BEAT_MAX_AGE);
         if d >= 10 {
             if !idle {
                 // SAFETY: drop queued bytes so the line goes high (100 %) at once.

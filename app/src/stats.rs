@@ -120,6 +120,13 @@ impl StatsReader {
             .map(|m| m[6] as f32 / 1_000_000.0)
     }
 
+    /// CPU temperature only; None if missing, unparsable or non-finite.
+    pub fn temp_c(&self) -> Option<f32> {
+        self.num("sys/class/thermal/thermal_zone0/temp")
+            .map(|v| v as f32 / 1000.0)
+            .filter(|t| t.is_finite())
+    }
+
     pub fn read(&self) -> Stats {
         let throttled = self.throttled();
         Stats {

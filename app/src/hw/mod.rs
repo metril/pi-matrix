@@ -11,6 +11,8 @@ pub trait FanIo: Send {
     fn set_tenths(&mut self, fan: usize, tenths: u8);
     /// Accepted tach pulses since start (two per revolution).
     fn pulses(&self, fan: usize) -> u64;
+    /// Control loop liveness; implementations fall back to 100 % when it stops.
+    fn beat(&mut self) {}
 }
 
 #[derive(Default)]
