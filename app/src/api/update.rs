@@ -16,7 +16,7 @@ pub async fn get_update(State(c): State<Shared>) -> Json<UpdateStatus> {
 #[utoipa::path(post, path = "/system/update", tag = "system", security(("bearer" = [])),
     responses((status = 202, description = "Installing; the Pi reboots when done"),
         (status = 401, body = ErrorBody),
-        (status = 409, body = ErrorBody, description = "Already installing or nothing newer"),
+        (status = 409, body = ErrorBody, description = "Already installing, previous update not yet confirmed, or nothing newer"),
         (status = 503, body = ErrorBody, description = "Not a real OS image")))]
 pub async fn post_update(State(c): State<Shared>) -> Result<StatusCode, ApiError> {
     let u = c.cfg.updater.clone();
@@ -27,6 +27,10 @@ pub async fn post_update(State(c): State<Shared>) -> Result<StatusCode, ApiError
     match r {
         Ok(()) => Ok(StatusCode::ACCEPTED),
         Err(UpdateError::Busy) => Err(err(StatusCode::CONFLICT, "already installing")),
+        Err(UpdateError::Unconfirmed) => Err(err(
+            StatusCode::CONFLICT,
+            "previous update not yet confirmed",
+        )),
         Err(UpdateError::NothingNewer) => Err(err(StatusCode::CONFLICT, "nothing newer")),
         Err(UpdateError::Unsupported) => {
             Err(err(StatusCode::SERVICE_UNAVAILABLE, "updates unsupported"))
