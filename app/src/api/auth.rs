@@ -202,6 +202,7 @@ pub async fn pair(
         }
         if p.wrongs.len() >= WRONG_BUDGET {
             p.code = None;
+            c.state.clear_panel_override();
             return Err(ApiError::Status(StatusCode::TOO_MANY_REQUESTS));
         }
         let live = match &p.code {
@@ -210,6 +211,7 @@ pub async fn pair(
         };
         let Some(code) = live else {
             p.code = None;
+            c.state.clear_panel_override();
             return Err(ApiError::Status(StatusCode::FORBIDDEN));
         };
         if !bool::from(code.as_bytes().ct_eq(r.code.as_bytes())) {
@@ -217,10 +219,12 @@ pub async fn pair(
             p.wrongs.push_back(now);
             if p.wrong >= MAX_WRONG || p.wrongs.len() >= WRONG_BUDGET {
                 p.code = None;
+                c.state.clear_panel_override();
             }
             return Err(ApiError::Status(StatusCode::FORBIDDEN));
         }
         p.code = None;
+        c.state.clear_panel_override();
     }
     let (c2, name) = (c.clone(), name.to_string());
     match tokio::task::spawn_blocking(move || c2.tokens.issue(&name)).await {

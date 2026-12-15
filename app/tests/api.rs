@@ -532,3 +532,25 @@ async fn event_sockets_capped_at_8() {
     }
     assert!(ok);
 }
+
+#[tokio::test]
+async fn pairing_end_clears_code_from_panel() {
+    let s = start().await;
+    let stored = s.state.frame_inputs().0.content;
+    let code = s.code().await;
+    let post = |c: String| {
+        s.http
+            .post(s.url("/pair"))
+            .json(&json!({"code": c, "name": "x"}))
+            .send()
+    };
+    assert_eq!(post(code).await.unwrap().status(), 200);
+    assert_eq!(s.state.frame_inputs().0.content, stored);
+    // cancelled by too many wrong codes
+    let code = s.code().await;
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    for _ in 0..5 {
+        post(wrong.into()).await.unwrap();
+    }
+    assert_eq!(s.state.frame_inputs().0.content, stored);
+}
