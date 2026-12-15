@@ -67,6 +67,15 @@ pub enum Content {
 
 impl Validate for Content {
     fn validate(&self) -> Result<(), FieldError> {
+        if let Content::Page { id } | Content::Playlist { id } = self {
+            let ok = (1..=32).contains(&id.len())
+                && id.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
+                });
+            if !ok {
+                return Err(FieldError::new("id", "must match [a-z0-9_-]{1,32}"));
+            }
+        }
         if let Content::Text { text, .. } = self {
             if text.chars().count() > MAX_TEXT_CHARS {
                 return Err(FieldError::new("text", "at most 200 characters"));
@@ -429,6 +438,65 @@ mod name_tests {
             Content::Playlist { id: String::new() },
         ];
         assert_eq!(cs.len(), CONTENT_TYPES.len());
+        {
+            use crate::library::{PageKind as K, PAGE_TYPES};
+            fn k_idx(k: &K) -> usize {
+                match k {
+                    K::Text { .. } => 0,
+                    K::Value { .. } => 1,
+                    K::Icon { .. } => 2,
+                    K::Image { .. } => 3,
+                    K::Progress { .. } => 4,
+                    K::Graph { .. } => 5,
+                    K::Clock { .. } => 6,
+                }
+            }
+            let s = String::new;
+            let ks = [
+                K::Text {
+                    text: s(),
+                    color: rgb,
+                    icon: None,
+                },
+                K::Value {
+                    label: s(),
+                    value: s(),
+                    unit: s(),
+                    color: rgb,
+                    icon: None,
+                },
+                K::Icon {
+                    icon: s(),
+                    text: None,
+                    color: rgb,
+                },
+                K::Image { media: s() },
+                K::Progress {
+                    label: s(),
+                    percent: 0.0,
+                    color: rgb,
+                    bar: rgb,
+                },
+                K::Graph {
+                    label: s(),
+                    points: vec![],
+                    color: rgb,
+                    min: None,
+                    max: None,
+                },
+                K::Clock {
+                    h24: true,
+                    seconds: true,
+                    date: true,
+                    color: rgb,
+                },
+            ];
+            assert_eq!(ks.len(), PAGE_TYPES.len());
+            for k in &ks {
+                let v = serde_json::to_value(k).unwrap();
+                assert_eq!(v["type"], PAGE_TYPES[k_idx(k)]);
+            }
+        }
         for c in &cs {
             let v = serde_json::to_value(c).unwrap();
             assert_eq!(v["type"], CONTENT_TYPES[c_idx(c)]);

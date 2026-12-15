@@ -173,10 +173,14 @@ fn check_id(id: &str) -> Result<(), LibError> {
 }
 
 fn check_len(field: &str, s: &str, max: usize) -> Result<(), LibError> {
+    check_len_nl(field, s, max, false)
+}
+
+fn check_len_nl(field: &str, s: &str, max: usize, nl: bool) -> Result<(), LibError> {
     if s.chars().count() > max {
         return Err(bad(field, &format!("at most {max} characters")));
     }
-    if s.chars().any(|c| c.is_control() && c != '\n') {
+    if s.chars().any(|c| c.is_control() && !(nl && c == '\n')) {
         return Err(bad(field, "control characters not allowed"));
     }
     Ok(())
@@ -225,7 +229,7 @@ fn validate_page(p: &Page, media_exists: &dyn Fn(&str) -> bool) -> Result<(), Li
     check_duration("duration_s", p.duration_s)?;
     match &p.kind {
         PageKind::Text { text, icon, .. } => {
-            check_len("text", text, 200)?;
+            check_len_nl("text", text, 200, true)?;
             check_opt_icon(icon)
         }
         PageKind::Value {
@@ -242,7 +246,8 @@ fn validate_page(p: &Page, media_exists: &dyn Fn(&str) -> bool) -> Result<(), Li
         }
         PageKind::Icon { icon, text, .. } => {
             check_icon(icon)?;
-            text.as_deref().map_or(Ok(()), |t| check_len("text", t, 64))
+            text.as_deref()
+                .map_or(Ok(()), |t| check_len_nl("text", t, 64, true))
         }
         PageKind::Image { media } => {
             if media_exists(media) {
@@ -264,8 +269,14 @@ fn validate_page(p: &Page, media_exists: &dyn Fn(&str) -> bool) -> Result<(), Li
         } => {
             check_len("label", label, 32)?;
             check_points(points)?;
-            if min.iter().chain(max).any(|v| !v.is_finite()) {
-                return Err(bad("min", "min and max must be finite"));
+            if min.is_some_and(|v| !v.is_finite()) {
+                return Err(bad("min", "must be finite"));
+            }
+            if max.is_some_and(|v| !v.is_finite()) {
+                return Err(bad("max", "must be finite"));
+            }
+            if matches!((min, max), (Some(lo), Some(hi)) if lo >= hi) {
+                return Err(bad("max", "must be greater than min"));
             }
             Ok(())
         }
@@ -292,6 +303,19 @@ fn validate_playlist(l: &Playlist, lib: &Library) -> Result<(), LibError> {
     Ok(())
 }
 
+fn validate_library(l: &Library) -> Result<(), LibError> {
+    if l.pages.len() > MAX_PAGES || l.playlists.len() > MAX_PLAYLISTS {
+        return Err(LibError::Full);
+    }
+    for p in &l.pages {
+        validate_page(p, &|_| true)?;
+    }
+    for pl in &l.playlists {
+        validate_playlist(pl, l)?;
+    }
+    Ok(())
+}
+
 struct Inner {
     lib: Arc<Library>,
     revision: u64,
@@ -301,6 +325,8 @@ struct Inner {
 pub struct LibraryStore {
     dir: PathBuf,
     inner: Mutex<Inner>,
+    /// Serialises file writes; `inner` is held only to read or swap.
+    write: Mutex<()>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -311,13 +337,16 @@ impl LibraryStore {
     pub fn open(dir: &Path) -> Self {
         let path = dir.join(FILE);
         let lib = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice::<Library>(&bytes).unwrap_or_else(|_| {
-                eprintln!("library: invalid {}, moving to .bad", path.display());
-                if let Err(e) = fs::rename(&path, dir.join("library.json.bad")) {
-                    eprintln!("library: cannot move bad file: {e}");
-                }
-                Library::default()
-            }),
+            Ok(bytes) => serde_json::from_slice::<Library>(&bytes)
+                .ok()
+                .filter(|l| validate_library(l).is_ok())
+                .unwrap_or_else(|| {
+                    eprintln!("library: invalid {}, moving to .bad", path.display());
+                    if let Err(e) = fs::rename(&path, dir.join("library.json.bad")) {
+                        eprintln!("library: cannot move bad file: {e}");
+                    }
+                    Library::default()
+                }),
             Err(e) => {
                 if e.kind() != io::ErrorKind::NotFound {
                     eprintln!("library: cannot read {}: {e}", path.display());
@@ -327,6 +356,7 @@ impl LibraryStore {
         };
         Self {
             dir: dir.to_path_buf(),
+            write: Mutex::new(()),
             inner: Mutex::new(Inner {
                 lib: Arc::new(lib),
                 revision: 0,
@@ -343,18 +373,39 @@ impl LibraryStore {
         lock(&self.inner).revision
     }
 
-    /// Apply `f` to a copy, persist atomically, then publish.
+    /// Apply `f` to a copy, persist atomically, then publish. `inner` is not held
+    /// across the write; a `patch_data` landing meanwhile is carried over and stays dirty.
     fn commit(&self, f: impl FnOnce(&mut Library) -> Result<(), LibError>) -> Result<(), LibError> {
-        let mut g = lock(&self.inner);
-        let mut next = (*g.lib).clone();
+        let _w = lock(&self.write);
+        let (base, rev) = {
+            let g = lock(&self.inner);
+            (g.lib.clone(), g.revision)
+        };
+        let mut next = (*base).clone();
         f(&mut next)?;
         write_json_atomic(&self.dir, FILE, &next).map_err(|e| {
             eprintln!("library: write failed: {e}");
             LibError::Io(e.to_string())
         })?;
+        let mut g = lock(&self.inner);
+        let mut dirty = false;
+        if g.revision != rev {
+            // Keep pages patched during the write, unless this commit changed them too.
+            for cur in &g.lib.pages {
+                let old = base.pages.iter().find(|p| p.id == cur.id);
+                if old.is_some_and(|o| o != cur) {
+                    if let Some(slot) = next.pages.iter_mut().find(|p| p.id == cur.id) {
+                        if Some(&*slot) == old {
+                            *slot = cur.clone();
+                            dirty = true;
+                        }
+                    }
+                }
+            }
+        }
         g.lib = Arc::new(next);
         g.revision += 1;
-        g.dirty = false;
+        g.dirty = dirty;
         Ok(())
     }
 
@@ -420,6 +471,9 @@ impl LibraryStore {
             .find(|p| p.id == id)
             .cloned()
             .ok_or(LibError::NotFound)?;
+        if data == PageData::default() {
+            return Ok(page);
+        }
         let lacks = |f: &str| bad(f, "not applicable to this page type");
         if let Some(t) = data.text {
             match &mut page.kind {
@@ -459,12 +513,19 @@ impl LibraryStore {
 
     /// Persist pending `patch_data` changes.
     pub fn flush(&self) -> Result<(), LibError> {
+        let _w = lock(&self.write);
+        let (lib, rev) = {
+            let g = lock(&self.inner);
+            if !g.dirty {
+                return Ok(());
+            }
+            (g.lib.clone(), g.revision)
+        };
+        write_json_atomic(&self.dir, FILE, &*lib).map_err(|e| LibError::Io(e.to_string()))?;
         let mut g = lock(&self.inner);
-        if !g.dirty {
-            return Ok(());
+        if g.revision == rev {
+            g.dirty = false;
         }
-        write_json_atomic(&self.dir, FILE, &*g.lib).map_err(|e| LibError::Io(e.to_string()))?;
-        g.dirty = false;
         Ok(())
     }
 }
@@ -756,5 +817,64 @@ mod tests {
             s.put_playlist(pl(&format!("l{i}"), &["a"])).unwrap();
         }
         assert_eq!(s.put_playlist(pl("x", &["a"])).unwrap_err(), LibError::Full);
+    }
+
+    #[test]
+    fn patch_during_flush_stays_dirty_and_commit_keeps_patch() {
+        let (d, s) = store();
+        s.put_page(progress(1.0), &any).unwrap();
+        let pr = |v| PageData {
+            percent: Some(v),
+            ..Default::default()
+        };
+        s.patch_data("p", pr(2.0)).unwrap();
+        // Emulate a patch landing after flush took its snapshot.
+        let (lib, rev) = {
+            let g = lock(&s.inner);
+            (g.lib.clone(), g.revision)
+        };
+        s.patch_data("p", pr(3.0)).unwrap();
+        write_json_atomic(&s.dir, FILE, &*lib).unwrap();
+        let mut g = lock(&s.inner);
+        if g.revision == rev {
+            g.dirty = false;
+        }
+        assert!(g.dirty);
+        drop(g);
+        s.flush().unwrap();
+        assert!(!lock(&s.inner).dirty);
+        let again = LibraryStore::open(d.path());
+        assert!(
+            matches!(again.get().pages[0].kind, PageKind::Progress { percent, .. } if percent == 3.0)
+        );
+    }
+
+    #[test]
+    fn oversized_file_treated_as_corrupt() {
+        let d = tempfile::tempdir().unwrap();
+        let lib = Library {
+            pages: vec![text("A b")],
+            playlists: vec![],
+        };
+        fs::write(d.path().join(FILE), serde_json::to_vec(&lib).unwrap()).unwrap();
+        let s = LibraryStore::open(d.path());
+        assert!(s.get().pages.is_empty());
+        assert!(d.path().join("library.json.bad").exists());
+    }
+
+    #[test]
+    fn single_line_fields_and_graph_bounds() {
+        let (_d, s) = store();
+        let mut p = progress(1.0);
+        if let PageKind::Progress { label, .. } = &mut p.kind {
+            *label = "a\nb".into();
+        }
+        assert_eq!(field(s.put_page(p, &any).unwrap_err()), "label");
+        let mut g = graph(vec![]);
+        if let PageKind::Graph { min, max, .. } = &mut g.kind {
+            *min = Some(5.0);
+            *max = Some(5.0);
+        }
+        assert_eq!(field(s.put_page(g, &any).unwrap_err()), "max");
     }
 }
