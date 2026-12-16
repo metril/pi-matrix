@@ -2,10 +2,10 @@ name: os
 on:
   push:
     branches: [main]
-    paths: ['os/**', 'app/**', '.github/workflows/os.yml']
+    paths: ['os/**', '.github/workflows/os.yml']
     tags: ['v*']
   pull_request:
-    paths: ['os/**', 'app/**', '.github/workflows/os.yml']
+    paths: ['os/**', '.github/workflows/os.yml']
   workflow_dispatch:
 
 permissions:
