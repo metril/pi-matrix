@@ -33,3 +33,4 @@
 .nowl{position:sticky;top:0}
 .nowr>.group:first-child{margin-top:0}
 }
+.rowbtn{width:100%;border:0;background:none;font:inherit;text-align:left;cursor:pointer}

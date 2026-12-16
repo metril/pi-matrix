@@ -6,32 +6,85 @@ import type { components } from '../schema.d.ts';
 
 type Panel = components['schemas']['PanelSettings'];
 type Strip = components['schemas']['StripSettings'];
+type Res<T> = { data?: T; status: number | 'network' };
 
-const fail = (st: Store, status: number | 'network') =>
-  st.set({ toast: errorText('generic', status, unitName(st.get().health, globalThis.location?.host ?? '')) });
-
-async function send<T>(st: Store, call: () => Promise<{ data?: T; response: Response }>, ev: (d: T) => Parameters<Store['apply']>[0]): Promise<boolean> {
-  try {
-    const r = await call();
-    if (r.data) st.apply(ev(r.data));
-    else fail(st, r.response.status);
-    return !!r.data;
-  } catch {
-    fail(st, 'network');
-    return false;
+/**
+ * Coalescing writer: patches merge into an overlay; the body is `{...current, ...overlay}`;
+ * at most one request is in flight and the latest overlay is sent next. Sent keys leave the
+ * overlay once answered (or failed), unless a newer value arrived meanwhile.
+ */
+export function createWriter<T extends object>(
+  cur: () => T | undefined,
+  send: (body: T) => Promise<Res<T>>,
+  onOk: (d: T) => void,
+  onFail: (status: number | 'network') => void,
+) {
+  let overlay: Partial<T> = {};
+  let busy = false;
+  let waiters: ((ok: boolean) => void)[] = [];
+  const settle = (sent: Partial<T>) => {
+    for (const k of Object.keys(sent) as (keyof T)[]) if (overlay[k] === sent[k]) delete overlay[k];
+  };
+  async function flush() {
+    busy = true;
+    while (Object.keys(overlay).length) {
+      const sent = { ...overlay };
+      const w = waiters;
+      waiters = [];
+      const c = cur();
+      let ok = false;
+      if (c) {
+        let r: Res<T>;
+        try { r = await send({ ...c, ...sent }); } catch { r = { status: 'network' }; }
+        ok = !!r.data;
+        if (r.data) onOk(r.data); else onFail(r.status);
+      }
+      settle(sent);
+      w.forEach((f) => f(ok));
+    }
+    busy = false;
   }
+  return {
+    write(patch: Partial<T>): Promise<boolean> {
+      overlay = { ...overlay, ...patch };
+      const p = new Promise<boolean>((res) => waiters.push(res));
+      if (!busy) void flush();
+      return p;
+    },
+  };
 }
 
-/** PUT /panel with the full current settings (incl. brightness_cap) plus `patch`. */
-export function putPanel(st: Store, patch: Partial<Panel>): Promise<boolean> {
-  const cur = st.get().full?.panel;
-  if (!cur) return Promise.resolve(false);
-  return send(st, () => client.PUT('/panel', { body: { ...cur, ...patch } }), (data) => ({ type: 'panel', data }));
+type W = { panel: ReturnType<typeof createWriter<Panel>>; strip: ReturnType<typeof createWriter<Strip>> };
+const writers = new WeakMap<Store, W>();
+
+function of(st: Store): W {
+  let w = writers.get(st);
+  if (!w) {
+    const fail = (s: number | 'network') =>
+      st.set({ toast: errorText('generic', s, unitName(st.get().health, globalThis.location?.host ?? '')) });
+    const res = async <T,>(c: Promise<{ data?: T; response: Response }>): Promise<Res<T>> => {
+      const r = await c;
+      return { data: r.data, status: r.response.status };
+    };
+    w = {
+      panel: createWriter<Panel>(
+        () => st.get().full?.panel,
+        (body) => res(client.PUT('/panel', { body })),
+        (data) => st.apply({ type: 'panel', data }),
+        fail,
+      ),
+      strip: createWriter<Strip>(
+        () => st.get().full?.strip,
+        (body) => res(client.PUT('/strip', { body })),
+        (data) => st.apply({ type: 'strip', data }),
+        fail,
+      ),
+    };
+    writers.set(st, w);
+  }
+  return w;
 }
 
-export function putStrip(st: Store, patch: Partial<Strip>): Promise<boolean> {
-  const cur = st.get().full?.strip;
-  if (!cur) return Promise.resolve(false);
-  return send(st, () => client.PUT('/strip', { body: { ...cur, ...patch } }), (data) => ({ type: 'strip', data }));
-}
-
+/** PUT /panel with the full current settings (incl. brightness_cap) plus pending patches. */
+export const putPanel = (st: Store, patch: Partial<Panel>): Promise<boolean> => of(st).panel.write(patch);
+export const putStrip = (st: Store, patch: Partial<Strip>): Promise<boolean> => of(st).strip.write(patch);

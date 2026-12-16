@@ -9,12 +9,17 @@ export type MediaInfo = components['schemas']['MediaInfo'];
 export type LibKey = 'pages' | 'playlists' | 'media';
 
 type Data = { pages: Page[]; playlists: Playlist[]; media: MediaInfo[] };
-type Slot<K extends LibKey> = { rev: number; data: Data[K] | null; failed: boolean; inflight: boolean };
+type Slot<K extends LibKey> = { rev: number; want: number; data: Data[K] | null; failed: boolean; inflight: boolean };
 
-const slot = <K extends LibKey>(): Slot<K> => ({ rev: -1, data: null, failed: false, inflight: false });
+const slot = <K extends LibKey>(): Slot<K> => ({ rev: -1, want: -1, data: null, failed: false, inflight: false });
 const cache: { [K in LibKey]: Slot<K> } = { pages: slot(), playlists: slot(), media: slot() };
 const subs = new Set<() => void>();
 const notify = () => subs.forEach((f) => f());
+
+/** Test hook: forget everything. */
+export function resetLibrary(): void {
+  for (const k of Object.keys(cache) as LibKey[]) Object.assign(cache[k], slot());
+}
 
 const fetchers: { [K in LibKey]: () => Promise<Data[K] | undefined> } = {
   pages: async () => (await client.GET('/pages')).data,
@@ -22,17 +27,22 @@ const fetchers: { [K in LibKey]: () => Promise<Data[K] | undefined> } = {
   media: async () => (await client.GET('/media')).data,
 };
 
-/** One request per list per revision; concurrent callers share it. */
-async function load(k: LibKey, rev: number): Promise<void> {
+/** One request per list at a time; if the wanted revision moves while it runs, load again. */
+export async function load(k: LibKey, rev: number): Promise<void> {
   const s = cache[k] as Slot<LibKey>;
+  s.want = rev;
   if (s.inflight || (s.rev === rev && !s.failed)) return;
   s.inflight = true;
-  let data: Data[LibKey] | undefined;
-  try { data = await fetchers[k](); } catch { /* flagged below */ }
+  for (;;) {
+    const got = s.want;
+    let data: Data[LibKey] | undefined;
+    try { data = await fetchers[k](); } catch { /* flagged below */ }
+    s.rev = got;
+    s.failed = data === undefined;
+    if (data !== undefined) s.data = data as never;
+    if (s.want === got || s.failed) break;
+  }
   s.inflight = false;
-  s.rev = rev;
-  s.failed = data === undefined;
-  if (data !== undefined) s.data = data as never;
   notify();
 }
 
@@ -47,7 +57,7 @@ export function useLibrary(want: LibKey[] = ['pages', 'playlists', 'media']) {
   }, []);
   useEffect(() => {
     // a failed list is retried only by reload() or the next revision, never in a loop
-    for (const k of want) if (cache[k].rev !== rev && !cache[k].inflight) void load(k, rev);
+    for (const k of want) if (cache[k].rev !== rev || cache[k].want !== rev) void load(k, rev);
   }, [rev, key]);
   return {
     pages: cache.pages.data,
