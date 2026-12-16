@@ -29,3 +29,10 @@ test('disabled Slider shows reason', () => {
   const h = render(<Slider value={5} min={1} max={100} onInput={() => {}} onCommit={() => {}} disabled reason="Panels are off" label="Brightness" />);
   expect(h).toContain('Panels are off');
 });
+
+test('Toggle and Slider link reason via aria-describedby', () => {
+  const t = render(<Toggle checked={false} onChange={() => {}} label="Power" disabled reason="Why" />);
+  expect(t).toMatch(/aria-describedby="([^"]+)"[\s\S]*id="\1"/);
+  const s = render(<Slider value={5} min={1} max={100} onInput={() => {}} onCommit={() => {}} disabled reason="Why" label="B" />);
+  expect(s).toMatch(/aria-describedby="([^"]+)"[\s\S]*id="\1"/);
+});

@@ -16,6 +16,9 @@ export function Sheet({ open, onClose, title, children }: P) {
       d.close();
     }
   }, [open]);
+  useEffect(() => () => {
+    if (ref.current?.open) (opener.current as HTMLElement | null)?.focus?.();
+  }, []);
   const closed = () => {
     (opener.current as HTMLElement | null)?.focus?.();
     onClose();
@@ -29,14 +32,14 @@ export function Sheet({ open, onClose, title, children }: P) {
       onClick={(e) => { if (e.target === ref.current) ref.current?.close(); }}
     >
       {open && (
-        <>
+        <div class="sheet-in">
           <div class="handle" aria-hidden="true" />
           <div class="sheet-h">
             <h2>{title}</h2>
             <button type="button" class="iconbtn" aria-label="Close" title="Close" onClick={() => ref.current?.close()}><IconClose /></button>
           </div>
           {children}
-        </>
+        </div>
       )}
     </dialog>
   );
