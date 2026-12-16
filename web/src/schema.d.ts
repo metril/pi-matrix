@@ -625,7 +625,9 @@ export interface components {
             update: components["schemas"]["UpdateStatus"];
         };
         Health: {
+            hostname: string;
             ok: boolean;
+            setup_mode: boolean;
             unit_id: string;
             version: string;
         };

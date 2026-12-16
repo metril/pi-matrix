@@ -16,7 +16,7 @@ async fn health_without_token() {
     let v: Value = r.json().await.unwrap();
     let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
     keys.sort();
-    assert_eq!(keys, ["ok", "unit_id", "version"]);
+    assert_eq!(keys, ["hostname", "ok", "setup_mode", "unit_id", "version"]);
     assert_eq!(v["ok"], true);
     assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
 }
@@ -28,6 +28,32 @@ async fn health_reports_unit_id() {
     assert_eq!(r.status(), 200);
     let v: Value = r.json().await.unwrap();
     assert_eq!(v["unit_id"], "unit-test");
+}
+
+#[tokio::test]
+async fn health_has_hostname_and_setup_mode() {
+    let s = start().await;
+    let get = || async {
+        let r = s.http.get(s.url("/health")).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        r.json::<Value>().await.unwrap()
+    };
+    let v = get().await;
+    assert_eq!(v["setup_mode"], false);
+    assert!(!v["hostname"].as_str().unwrap().is_empty());
+    std::fs::write(
+        s.os.run.join("setup-ap.json"),
+        r#"{"ssid":"pm-setup-ab12","psk":"hotspotpw9"}"#,
+    )
+    .unwrap();
+    let t = std::time::Instant::now();
+    while get().await["setup_mode"] != true {
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "setup_mode never true"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]

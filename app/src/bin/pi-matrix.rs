@@ -1,4 +1,4 @@
-//! Controller: settings, fans link, render engine and the HTTP API on :8080.
+//! Controller: settings, fans link, render engine and the HTTP API and web UI on `PI_MATRIX_PORT` (default 8080).
 
 use pi_matrix::api::{router_and_watcher, ApiConfig};
 use pi_matrix::engine::Engine;
@@ -31,6 +31,20 @@ fn parse_unit_id(raw: &[u8]) -> String {
         "unknown".into()
     } else {
         s.to_string()
+    }
+}
+
+/// Main listener port from `PI_MATRIX_PORT`: u16 > 0, else 8080.
+fn listen_port(v: Option<&str>) -> u16 {
+    match v.map(|v| (v, v.parse::<u16>())) {
+        None => 8080,
+        Some((_, Ok(p))) if p > 0 => p,
+        Some((v, r)) => {
+            if r.is_err() {
+                eprintln!("pi-matrix: bad PI_MATRIX_PORT {v}, using 8080");
+            }
+            8080
+        }
     }
 }
 
@@ -134,7 +148,11 @@ fn main() {
             }
             Err(e) => eprintln!("pi-matrix: captive port {captive_port}: {e}"),
         }
-        let l = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
+        let l = tokio::net::TcpListener::bind((
+            "0.0.0.0",
+            listen_port(std::env::var("PI_MATRIX_PORT").ok().as_deref()),
+        ))
+        .await?;
         axum::serve(l, app)
             .with_graceful_shutdown(async {
                 while !SIGNALLED.load(Relaxed) {
@@ -154,7 +172,16 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_unit_id;
+    use super::{listen_port, parse_unit_id};
+
+    #[test]
+    fn port_env_parsing() {
+        assert_eq!(listen_port(None), 8080);
+        assert_eq!(listen_port(Some("8091")), 8091);
+        assert_eq!(listen_port(Some("0")), 8080);
+        assert_eq!(listen_port(Some("x")), 8080);
+        assert_eq!(listen_port(Some("70000")), 8080);
+    }
 
     #[test]
     fn unit_id_trims_nuls_and_whitespace() {

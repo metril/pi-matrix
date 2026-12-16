@@ -23,6 +23,7 @@ It installs to `/usr/local/bin`, installs the units, creates `/var/lib/pi-matrix
 |---|---|---|
 | `PI_MATRIX_DATA` | `/var/lib/pi-matrix` | settings and tokens |
 | `PI_MATRIX_RUN` | `/run/pi-matrix` | runtime dir holding `fans.sock` |
+| `PI_MATRIX_PORT` | `8080` | main HTTP listener (API + web UI) |
 | `PI_MATRIX_CAPTIVE_PORT` | `80` | second listener (same app) for the setup page and captive redirect; a bind failure is logged, not fatal |
 | `PI_MATRIX_OS_STATE` | `/var/lib/pi-matrix-os` | OS setup state (country, hostname, localtime, ssh keys) |
 | `PI_MATRIX_OS_RUN` | `/run/pi-matrix-os` | holds `setup-ap.json` while the setup hotspot is up |
