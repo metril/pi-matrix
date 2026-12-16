@@ -1,5 +1,5 @@
 diff --git a/lib/framebuffer.cc b/lib/framebuffer.cc
-index df51007..6eafa1d 100644
+index df51007..0581ffb 100644
 --- a/lib/framebuffer.cc
 +++ b/lib/framebuffer.cc
 @@ -27,6 +27,7 @@
@@ -10,7 +10,7 @@ index df51007..6eafa1d 100644
  
  #include <algorithm>
  
-@@ -525,6 +526,22 @@ Framebuffer::~Framebuffer() {
+@@ -525,8 +526,26 @@ Framebuffer::~Framebuffer() {
  // until it is more clear how different panel types are initialized to be
  // able to abstract this more.
  
@@ -28,12 +28,21 @@ index df51007..6eafa1d 100644
 +extern "C" {
 +uint16_t pim_fm6126_reg12 = 0xFFFE;  // full bright
 +uint16_t pim_fm6126_reg13 = 0x0200;  // panel on.
++// GPIOs the init must never drive (e.g. a level shifter OE on an unused chain).
++uint32_t pim_fm6126_keep_bits = 0;
 +}
 +
  static void InitFM6126(GPIO *io, const struct HardwareMapping &h, int columns) {
-   const gpio_bits_t bits_on
+-  const gpio_bits_t bits_on
++  const gpio_bits_t bits_all
      = h.p0_r1 | h.p0_g1 | h.p0_b1 | h.p0_r2 | h.p0_g2 | h.p0_b2
-@@ -537,15 +554,10 @@ static void InitFM6126(GPIO *io, const struct HardwareMapping &h, int columns) {
+     | h.p1_r1 | h.p1_g1 | h.p1_b1 | h.p1_r2 | h.p1_g2 | h.p1_b2
+     | h.p2_r1 | h.p2_g1 | h.p2_b1 | h.p2_r2 | h.p2_g2 | h.p2_b2
+@@ -534,18 +553,14 @@ static void InitFM6126(GPIO *io, const struct HardwareMapping &h, int columns) {
+     | h.p4_r1 | h.p4_g1 | h.p4_b1 | h.p4_r2 | h.p4_g2 | h.p4_b2
+     | h.p5_r1 | h.p5_g1 | h.p5_b1 | h.p5_r2 | h.p5_g2 | h.p5_b2
+     | h.a;  // Address bit 'A' is always on.
++  const gpio_bits_t bits_on = bits_all & ~(gpio_bits_t)pim_fm6126_keep_bits;
    const gpio_bits_t bits_off = h.a;
    const gpio_bits_t mask = bits_on | h.strobe;
  
@@ -50,7 +59,7 @@ index df51007..6eafa1d 100644
      if (i > columns - 12) value |= h.strobe;
      io->WriteMaskedBits(value, mask);
      io->SetBits(h.clock);
-@@ -554,7 +566,7 @@ static void InitFM6126(GPIO *io, const struct HardwareMapping &h, int columns) {
+@@ -554,7 +569,7 @@ static void InitFM6126(GPIO *io, const struct HardwareMapping &h, int columns) {
    io->ClearBits(h.strobe);
  
    for (int i = 0; i < columns; ++i) {
