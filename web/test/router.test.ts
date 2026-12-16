@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { href, initialRoute, parseRoute } from '../src/lib/router';
+import { closedHash, href, initialRoute, notifyHash, parseRoute } from '../src/lib/router';
 
 test('parse_routes', () => {
   expect(parseRoute('#/library/pages/new', '/')).toMatchObject({ name: 'library', tab: 'pages', id: 'new' });
@@ -26,4 +26,15 @@ test('initial_route', () => {
   expect(initialRoute({ name: 'setup' }, { token: false, setupMode: false }).name).toBe('setup');
   expect(initialRoute({ name: 'pair' }, { token: false, setupMode: false }).name).toBe('pair');
   expect(initialRoute({ name: 'health' }, { token: true, setupMode: false }).name).toBe('health');
+});
+
+test('notify_keeps_screen_underneath', () => {
+  expect(parseRoute('#/health?notify', '/')).toMatchObject({ name: 'health', notify: true });
+  expect(parseRoute('#/library/media?notify', '/')).toMatchObject({ name: 'library', tab: 'media', notify: true });
+  expect(parseRoute('#/?notify', '/')).toMatchObject({ name: 'now', notify: true });
+  expect(notifyHash('#/system')).toBe('#/system?notify');
+  expect(notifyHash('')).toBe('#/?notify');
+  expect(notifyHash('#/notify')).toBe('#/?notify');
+  expect(closedHash('#/system?notify')).toBe('#/system');
+  expect(closedHash('#/notify')).toBe('#/');
 });

@@ -2,7 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { DotName } from './DotName';
 import { IconBell, IconGear, IconLayers, IconLock, IconMatrix, IconPulse, IconWifioff } from '../icons';
-import { href, type Route } from '../lib/router';
+import { href, openNotify, type Route } from '../lib/router';
 import { appStore, useApp, useOffline, useUnitName } from '../lib/store';
 import { TS } from '../lib/format';
 import type { ConnStatus } from '../lib/ws';
@@ -96,9 +96,7 @@ function ToastHost() {
   );
 }
 
-const go = () => {
-  location.hash = '#/notify';
-};
+const go = openNotify;
 
 export function Shell({ route, children, retryNow }: { route: Route; children: ComponentChildren; retryNow?: () => void }) {
   const conn = useApp((s) => s.conn);
