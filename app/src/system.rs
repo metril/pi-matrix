@@ -627,17 +627,20 @@ pub fn network_status(p: &OsPaths, ops: &dyn SystemOps) -> NetworkStatus {
         Some((dev, kind)) => {
             let wifi = (kind == NetInterface::Wifi)
                 .then(|| {
-                    ops.output(&[
-                        "nmcli",
-                        "-t",
-                        "-f",
-                        "ACTIVE,SSID,SIGNAL",
-                        "device",
-                        "wifi",
-                        "list",
-                        "--rescan",
-                        "no",
-                    ])
+                    ops.output_deadline(
+                        &[
+                            "nmcli",
+                            "-t",
+                            "-f",
+                            "ACTIVE,SSID,SIGNAL",
+                            "device",
+                            "wifi",
+                            "list",
+                            "--rescan",
+                            "no",
+                        ],
+                        dl,
+                    )
                     .ok()
                     .and_then(|o| parse_wifi(&o))
                 })
