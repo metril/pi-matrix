@@ -9,6 +9,7 @@ pub mod strip;
 pub mod tuning;
 
 use crate::render::{Frame, STRIP_LEDS};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The HUB75 panel pair (128x64 total).
@@ -16,6 +17,8 @@ pub trait Panel: Send {
     /// Show `f` at `brightness` (1..=100).
     fn show(&mut self, f: &Frame, brightness: u8);
     fn off(&mut self);
+    /// Ask the panel driver to re-send the chip configuration. No-op by default.
+    fn reinit(&mut self) {}
 }
 
 /// The WS281x strip.
@@ -52,7 +55,7 @@ pub enum StripCall {
 
 /// Test doubles: clones share the last call.
 #[derive(Clone, Default)]
-pub struct FakePanel(Arc<Mutex<Option<PanelCall>>>);
+pub struct FakePanel(Arc<Mutex<Option<PanelCall>>>, Arc<AtomicUsize>);
 
 #[derive(Clone, Default)]
 pub struct FakeStrip(Arc<Mutex<Option<StripCall>>>);
@@ -66,6 +69,13 @@ impl FakePanel {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+}
+
+impl FakePanel {
+    /// Reinit requests seen so far.
+    pub fn reinits(&self) -> usize {
+        self.1.load(Relaxed)
     }
 }
 
@@ -88,6 +98,9 @@ impl Panel for FakePanel {
     }
     fn off(&mut self) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(PanelCall::Off);
+    }
+    fn reinit(&mut self) {
+        self.1.fetch_add(1, Relaxed);
     }
 }
 

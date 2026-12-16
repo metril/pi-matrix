@@ -3,7 +3,23 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Mutex, PoisonError};
 use utoipa::ToSchema;
+
+/// Firmware under-voltage alarm from the `rpi_volt` hwmon.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct UnderVoltage {
+    pub active: bool,
+    /// Rising edges seen since the app started.
+    pub count: u32,
+}
+
+#[derive(Default)]
+struct UvState {
+    last: Option<bool>,
+    count: u32,
+}
 
 /// Snapshot of Pi health figures.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -22,16 +38,26 @@ pub struct Stats {
     pub under_voltage_now: bool,
     pub throttled_now: bool,
     pub uptime_s: u64,
+    /// None when the `rpi_volt` hwmon is absent.
+    #[schema(required = true)]
+    pub undervoltage: Option<UnderVoltage>,
 }
 
 pub struct StatsReader {
     root: PathBuf,
     data_dir: PathBuf,
+    uv: Mutex<UvState>,
+    reinit: AtomicBool,
 }
 
 impl StatsReader {
     pub fn new(root: PathBuf, data_dir: PathBuf) -> Self {
-        Self { root, data_dir }
+        Self {
+            root,
+            data_dir,
+            uv: Mutex::default(),
+            reinit: AtomicBool::new(false),
+        }
     }
 
     fn file(&self, rel: &str) -> Option<String> {
@@ -122,6 +148,42 @@ impl StatsReader {
             .map(|m| m[6] as f32 / 1_000_000.0)
     }
 
+    fn uv_alarm(&self) -> Option<bool> {
+        let rd = fs::read_dir(self.root.join("sys/class/hwmon")).ok()?;
+        rd.flatten().find_map(|e| {
+            let n = fs::read_to_string(e.path().join("name")).ok()?;
+            if n.trim() != "rpi_volt" {
+                return None;
+            }
+            let v = fs::read_to_string(e.path().join("in0_lcrit_alarm")).ok()?;
+            Some(v.trim() == "1")
+        })
+    }
+
+    /// Reads the alarm and tracks edges: counts 0 to 1, requests a panel reinit on 1 to 0.
+    fn undervoltage(&self) -> Option<UnderVoltage> {
+        let now = self.uv_alarm()?;
+        let mut st = self.uv.lock().unwrap_or_else(PoisonError::into_inner);
+        match (st.last, now) {
+            (Some(false) | None, true) => {
+                st.count += 1;
+                eprintln!("pi-matrix: under-voltage detected (count {})", st.count);
+            }
+            (Some(true), false) => self.reinit.store(true, Relaxed),
+            _ => {}
+        }
+        st.last = Some(now);
+        Some(UnderVoltage {
+            active: now,
+            count: st.count,
+        })
+    }
+
+    /// True once after an under-voltage ended: the panel chips may have lost their config.
+    pub fn take_reinit(&self) -> bool {
+        self.reinit.swap(false, Relaxed)
+    }
+
     /// CPU temperature only; None if missing, unparsable or non-finite.
     pub fn temp_c(&self) -> Option<f32> {
         self.num("sys/class/thermal/thermal_zone0/temp")
@@ -150,6 +212,7 @@ impl StatsReader {
                 .file("proc/uptime")
                 .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
                 .map_or(0, |u| u as u64),
+            undervoltage: self.undervoltage(),
         }
     }
 }
@@ -217,5 +280,43 @@ mod tests {
         assert_eq!(s.uptime_s, 0);
         assert_eq!(s.throttled, None);
         assert!(!s.under_voltage_now && !s.throttled_now);
+    }
+
+    #[test]
+    fn undervoltage_edges() {
+        let d = tempfile::tempdir().unwrap();
+        let r = StatsReader::new(d.path().into(), d.path().into());
+        assert_eq!(r.read().undervoltage, None);
+        put(d.path(), "sys/class/hwmon/hwmon3/name", "rpi_volt\n");
+        let set = |v: &str| put(d.path(), "sys/class/hwmon/hwmon3/in0_lcrit_alarm", v);
+        set("0\n");
+        assert_eq!(
+            r.read().undervoltage,
+            Some(UnderVoltage {
+                active: false,
+                count: 0
+            })
+        );
+        set("1\n");
+        assert_eq!(
+            r.read().undervoltage,
+            Some(UnderVoltage {
+                active: true,
+                count: 1
+            })
+        );
+        assert!(!r.take_reinit());
+        set("0\n");
+        assert_eq!(
+            r.read().undervoltage,
+            Some(UnderVoltage {
+                active: false,
+                count: 1
+            })
+        );
+        assert!(r.take_reinit());
+        assert!(!r.take_reinit());
+        set("1\n");
+        assert_eq!(r.read().undervoltage.unwrap().count, 2);
     }
 }

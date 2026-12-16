@@ -22,6 +22,14 @@ pub trait EngineInputs: Send + Sync {
     fn publish_frame(&self, f: &Frame);
     /// Decoded media for pages and notifications; memory only.
     fn media(&self) -> &dyn MediaSource;
+    /// Period for re-sending the panel chip config; None = never.
+    fn reinit_interval(&self) -> Option<Duration> {
+        None
+    }
+    /// True once per out-of-band reinit request (e.g. under-voltage ended).
+    fn take_reinit(&self) -> bool {
+        false
+    }
 }
 
 /// One frame's worth of decisions.
@@ -169,8 +177,21 @@ impl Engine {
                 frame: Frame::blank(),
                 strip: [[0; 3]; STRIP_LEDS],
             };
+            let mut next_reinit = start;
             while !flag.load(Relaxed) {
                 let now = Instant::now();
+                let mut reinit = inputs.take_reinit();
+                if let Some(iv) = inputs.reinit_interval() {
+                    if now >= next_reinit + iv {
+                        reinit = true;
+                    }
+                    if reinit {
+                        next_reinit = now;
+                    }
+                }
+                if reinit {
+                    panel.reinit();
+                }
                 let want = last_frame.is_none_or(|p| now.duration_since(p) >= FRAME_PUBLISH_EVERY);
                 let (status, preview) = tick(
                     &inputs.frame_inputs(),
@@ -243,6 +264,8 @@ mod tests {
         t0: Instant,
         frame: Mutex<Option<Frame>>,
         power: Mutex<Option<PowerStatus>>,
+        reinit_ms: std::sync::atomic::AtomicU64,
+        reinit_now: AtomicBool,
     }
 
     impl Inputs {
@@ -253,6 +276,8 @@ mod tests {
                 t0: Instant::now(),
                 frame: Mutex::new(None),
                 power: Mutex::new(None),
+                reinit_ms: 0.into(),
+                reinit_now: AtomicBool::new(false),
             })
         }
     }
@@ -284,6 +309,34 @@ mod tests {
         fn publish_power(&self, p: PowerStatus) {
             *self.power.lock().unwrap_or_else(PoisonError::into_inner) = Some(p);
         }
+        fn reinit_interval(&self) -> Option<Duration> {
+            match self.reinit_ms.load(Relaxed) {
+                0 => None,
+                ms => Some(Duration::from_millis(ms)),
+            }
+        }
+        fn take_reinit(&self) -> bool {
+            self.reinit_now.swap(false, Relaxed)
+        }
+    }
+
+    #[test]
+    fn reinit_is_periodic_on_request_and_off_by_default() {
+        let inp = Inputs::new(
+            PanelSettings::default(),
+            StripSettings::default(),
+            PowerSettings::default(),
+        );
+        let (mut h, p, _s) = run(&inp);
+        sleep(Duration::from_millis(100));
+        assert_eq!(p.reinits(), 0);
+        inp.reinit_now.store(true, Relaxed);
+        sleep(Duration::from_millis(100));
+        assert_eq!(p.reinits(), 1);
+        inp.reinit_ms.store(30, Relaxed);
+        sleep(Duration::from_millis(300));
+        assert!(p.reinits() >= 4, "{}", p.reinits());
+        h.stop();
     }
 
     fn white() -> Content {

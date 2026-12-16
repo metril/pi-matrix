@@ -41,3 +41,51 @@ index df51007..cc39948 100644
      if (i > columns - 13) value |= h.strobe;
      io->WriteMaskedBits(value, mask);
      io->SetBits(h.clock);
+diff --git a/lib/led-matrix.cc b/lib/led-matrix.cc
+index 0b462de..71cc423 100644
+--- a/lib/led-matrix.cc
++++ b/lib/led-matrix.cc
+@@ -16,6 +16,7 @@
+ #include "led-matrix.h"
+ 
+ #include <assert.h>
++#include <atomic>
+ #include <grp.h>
+ #include <pwd.h>
+ #include <math.h>
+@@ -36,6 +37,13 @@
+ #include "framebuffer-internal.h"
+ #include "multiplex-mappers-internal.h"
+ 
++// Panel re-init: the chips cannot be read back, so the host may ask the refresh
++// thread to re-send their config (e.g. after a power dip).
++static std::atomic<bool> pim_panel_reinit_request(false);
++static const char *pim_panel_type = NULL;
++static int pim_panel_columns = 0;
++extern "C" void pim_request_panel_reinit() { pim_panel_reinit_request.store(true); }
++
+ // C wrapper to reset global GPIO bookkeeping from external callers.
+ extern "C" void ledmatrix_reset_global_gpio();
+ 
+@@ -183,6 +191,12 @@ public:
+       current_frame_->framebuffer()
+         ->DumpToMatrix(io_, start_bit_[low_bit_sequence % 4]);
+ 
++      if (pim_panel_reinit_request.exchange(false) && pim_panel_type) {
++        // Let the last OE pulse end before touching the shift registers.
++        usleep(100);
++        Framebuffer::InitializePanels(io_, pim_panel_type, pim_panel_columns);
++      }
++
+       // SwapOnVSync() exchange.
+       {
+         MutexLock l(&frame_sync_);
+@@ -492,6 +506,8 @@ void RGBMatrix::Impl::SetGPIO(GPIO *io, bool start_thread) {
+                           params_.row_address_type);
+     Framebuffer::InitializePanels(io_, params_.panel_type,
+                                   params_.cols * params_.chain_length);
++    if (params_.panel_type) pim_panel_type = strdup(params_.panel_type);
++    pim_panel_columns = params_.cols * params_.chain_length;
+   }
+   if (start_thread) {
+     StartRefresh();

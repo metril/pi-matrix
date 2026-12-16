@@ -40,6 +40,8 @@ pub struct PanelTuning {
     pub reg12: u16,
     #[serde(deserialize_with = "reg")]
     pub reg13: u16,
+    /// Seconds between panel config re-sends (0 = never).
+    pub reinit_interval_s: u32,
 }
 
 impl Default for PanelTuning {
@@ -52,6 +54,7 @@ impl Default for PanelTuning {
             slowdown_clock: None,
             reg12: 0xFFFE,
             reg13: 0x0200,
+            reinit_interval_s: 60,
         }
     }
 }
@@ -122,10 +125,13 @@ mod tests {
     #[test]
     fn overrides_apply() {
         let t = PanelTuning::parse(
-            r#"{"lsb_ns":200,"pwm_bits":9,"slowdown_data":2,"slowdown_clock":3,"reg13":"0x0400","reg12":65534}"#,
+            r#"{"lsb_ns":200,"pwm_bits":9,"slowdown_data":2,"slowdown_clock":3,"reg13":"0x0400","reg12":65534,"reinit_interval_s":0}"#,
         )
         .unwrap();
-        assert_eq!((t.reg12, t.reg13, t.slowdown), (0xFFFE, 0x0400, 5));
+        assert_eq!(
+            (t.reg12, t.reg13, t.slowdown, t.reinit_interval_s),
+            (0xFFFE, 0x0400, 5, 0)
+        );
         let f = t.flags();
         for want in [
             "--led-pwm-lsb-nanoseconds=200",
