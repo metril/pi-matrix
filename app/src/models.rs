@@ -329,15 +329,15 @@ pub struct PanelCurvePoint {
     pub amps: f32,
 }
 
-/// Measured on one 64x64 FM6126A panel, full white, linear mode.
+/// Per-panel current at full white (linear mode), derived from whole-board readings with ~10 % margin; see docs/hardware.md.
 pub fn default_panel_curve() -> Vec<PanelCurvePoint> {
     [
-        (0.0, 0.75),
-        (25.0, 1.5),
-        (50.0, 2.3),
-        (68.0, 2.8),
-        (85.0, 3.3),
-        (100.0, 3.75),
+        (0.0, 0.1),
+        (25.0, 0.5),
+        (50.0, 0.85),
+        (68.0, 1.15),
+        (85.0, 1.4),
+        (100.0, 1.7),
     ]
     .map(|(brightness_pct, amps)| PanelCurvePoint {
         brightness_pct,

@@ -27,7 +27,7 @@ const PFIELDS: [keyof PowerSettings, string][] = [
   ['pi_reserve_a', 'Pi reserve (A)'],
   ['strip_ma_per_led', 'Strip current per LED (mA)'],
 ];
-const DEFAULT_CURVE: [number, number][] = [[0, 0.75], [25, 1.5], [50, 2.3], [68, 2.8], [85, 3.3], [100, 3.75]];
+const DEFAULT_CURVE: [number, number][] = [[0, 0.1], [25, 0.5], [50, 0.85], [68, 1.15], [85, 1.4], [100, 1.7]];
 const toRows = (c: PowerSettings['panel_curve']): string[][] => (c ?? []).map((p) => [String(p.brightness_pct), String(p.amps)]);
 
 function PowerBudget({ ps }: { ps: PowerSettings }) {
