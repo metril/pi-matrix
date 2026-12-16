@@ -1,5 +1,5 @@
-import { useRef, useState } from 'preact/hooks';
-import { addPoint, curveError, interp, MAX_PTS, MIN_PTS, movePoint, removePoint, X, Y, type CurvePoint } from '../lib/curve';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { addInWidestGap, addPoint, curveError, interp, MAX_PTS, MIN_PTS, movePoint, removePoint, X, Y, type CurvePoint } from '../lib/curve';
 import { fmtPct, fmtTemp, TS } from '../lib/format';
 
 const W = 400, H = 200, L = 34, R = 390, T = 12, B = 170;
@@ -15,6 +15,11 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
   const press = useRef<ReturnType<typeof setTimeout>>(undefined);
   const drag = useRef(-1);
   const [err, setErr] = useState<string | null>(null);
+  const [sel, setSel] = useState<number | null>(null);
+  const last = useRef(curve);
+  const emit = (n: CurvePoint[]) => { last.current = n; onChange(n); };
+  // A curve replaced from outside (reload, preset) invalidates the selection.
+  useEffect(() => { if (curve !== last.current) { last.current = curve; setSel(null); } }, [curve]);
   const start = useRef<[number, number]>([0, 0]);
 
   const toData = (e: PointerEvent): [number, number] => {
@@ -34,6 +39,7 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
     else if (e.key === 'ArrowDown') next = movePoint(curve, i, c.temp_c, c.percent - 10);
     else if (e.key === 'Delete' || e.key === '-') {
       next = removePoint(curve, i);
+      if (next !== curve) setSel(null);
       if (next !== curve) requestAnimationFrame(() => (svg.current?.querySelectorAll<SVGElement>('.cp')[Math.min(i, next!.length - 1)])?.focus());
     }
     else if (e.key === '+' || e.key === '=') {
@@ -41,14 +47,29 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
       const t = Math.round((curve[j].temp_c + curve[j + 1].temp_c) / 2);
       next = addPoint(curve, t, interp(curve, t));
     }
-    if (next) { e.preventDefault(); if (next !== curve) { onChange(next); setErr(null); } }
+    if (next) { e.preventDefault(); if (next !== curve) { emit(next); setErr(null); } }
+  };
+
+  const canAdd = curve.length < MAX_PTS && addInWidestGap(curve) !== curve;
+  const canRemove = curve.length > MIN_PTS;
+  const sel1 = sel != null && sel < curve.length ? sel : null;
+  const add = () => {
+    const next = addInWidestGap(curve);
+    if (next === curve) return;
+    const t = next.find((q, j) => curve[j]?.temp_c !== q.temp_c)!.temp_c;
+    emit(next); setErr(null); setSel(next.findIndex((q) => q.temp_c === t));
+  };
+  const remove = (i: number) => {
+    const next = removePoint(curve, i);
+    if (next === curve) return;
+    emit(next); setErr(null); setSel(null);
   };
 
   const cell = (i: number, k: 'temp_c' | 'percent', e: Event) => {
     const el = e.currentTarget as HTMLInputElement;
     const next = curve.map((q, j) => (j === i ? { ...q, [k]: Number(el.value) } : q));
     const m = el.value === '' ? 'Enter a number.' : curveError(next);
-    if (m) { setErr(m); el.value = String(curve[i][k]); } else { setErr(null); onChange(next); }
+    if (m) { setErr(m); el.value = String(curve[i][k]); } else { setErr(null); emit(next); }
   };
 
   const pts = curve.map((q) => `${px(q.temp_c)},${py(q.percent)}`).join(' ');
@@ -67,7 +88,7 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
           clearTimeout(press.current);
           const [t, p] = toData(e);
           const next = movePoint(curve, drag.current, t, p);
-          if (next !== curve) onChange(next);
+          if (next !== curve) emit(next);
         }}
         onPointerUp={stop}
         onPointerCancel={stop}
@@ -94,7 +115,7 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
             if (moved(e)) return;
             const [t, p] = toData(e);
             const next = addPoint(curve, t, p);
-            if (next !== curve) { onChange(next); setErr(null); }
+            if (next !== curve) { emit(next); setErr(null); }
           }}
         />
         <polyline class="cl" points={pts} fill="none" />
@@ -110,7 +131,8 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
         {curve.map((q, i) => (
           <g
             key={i}
-            class="cp"
+            class={sel1 === i ? 'cp sel' : 'cp'}
+            onFocus={() => setSel(i)}
             role="slider"
             tabIndex={0}
             aria-label={`Point ${i + 1} of ${curve.length}`}
@@ -120,13 +142,16 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
             aria-valuetext={`${q.temp_c}${TS}°C, ${q.percent}${TS}%`}
             onKeyDown={(e) => key(i, e)}
             onTouchStart={(e) => e.preventDefault()}
+            onContextMenu={(e) => { e.preventDefault(); stop(); remove(i); }}
             onPointerDown={(e) => {
               e.stopPropagation();
+              if (e.button > 0) return;
+              setSel(i);
               start.current = [e.clientX, e.clientY];
               (e.target as Element).setPointerCapture?.(e.pointerId);
               drag.current = i;
               clearTimeout(press.current);
-              press.current = setTimeout(() => { drag.current = -1; const n = removePoint(curve, i); if (n !== curve) onChange(n); }, 700);
+              press.current = setTimeout(() => { drag.current = -1; const n = removePoint(curve, i); if (n !== curve) { emit(n); setSel(null); } }, 700);
             }}
           >
             <circle cx={px(q.temp_c)} cy={py(q.percent)} r="22" fill="transparent" />
@@ -134,20 +159,26 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
           </g>
         ))}
       </svg>
-      <p class="help">Tap the chart to add a point (up to {MAX_PTS}). Hold a point to remove it (at least {MIN_PTS}).</p>
+      <div class="curvebar">
+        <button type="button" class="btn" disabled={!canAdd} onClick={add}>Add point</button>
+        <button type="button" class="btn" disabled={!canRemove || sel1 == null} onClick={() => sel1 != null && remove(sel1)}>Remove point</button>
+      </div>
+      <p class="help">Tap the chart to add a point (up to {MAX_PTS}). Tap a point to select it, then use Remove point (at least {MIN_PTS}). Right-click or hold a point to remove it too.</p>
       <details class="disc">
         <summary>Edit as numbers</summary>
         <table class="ctab">
-          <thead><tr><th>Temperature (°C)</th><th>Speed (%)</th></tr></thead>
+          <thead><tr><th>Temperature (°C)</th><th>Speed (%)</th><th /></tr></thead>
           <tbody>
             {curve.map((q, i) => (
               <tr key={`${i}-${q.temp_c}-${q.percent}`}>
                 <td><input class="inp num" type="number" aria-label={`Point ${i + 1} temperature`} min={X[0]} max={X[1]} step="1" value={q.temp_c} onChange={(e) => cell(i, 'temp_c', e)} /></td>
                 <td><input class="inp num" type="number" aria-label={`Point ${i + 1} speed`} min={Y[0]} max={Y[1]} step="10" value={q.percent} onChange={(e) => cell(i, 'percent', e)} /></td>
+                <td><button type="button" class="btn ghost" aria-label={`Remove point ${i + 1}`} disabled={!canRemove} onClick={() => remove(i)}>✕</button></td>
               </tr>
             ))}
           </tbody>
         </table>
+        <button type="button" class="btn" disabled={!canAdd} onClick={add}>Add row</button>
         {err && <p class="errmsg" role="alert">{err}</p>}
       </details>
     </div>
