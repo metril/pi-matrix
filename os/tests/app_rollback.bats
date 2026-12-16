@@ -47,7 +47,10 @@ pending_update() { # <new> [<previous>]
   [ "$status" -eq 0 ]
   [ "$(readlink "$A/current")" = 1.1.0 ]
   [ ! -e "$A/failed" ]
-  [ "$(logged .)" -eq 0 ]
+  [ "$(logged 'sleep 30')" -eq 1 ]
+  grep -q '^systemctl reset-failed pi-matrix-fans.service' "$STUB_LOG"
+  grep -q '^systemctl restart pi-matrix.service' "$STUB_LOG"
+  [ "$(logged 'systemctl restart pi-matrix-fans.service pi-matrix.service')" -eq 0 ]
 }
 
 @test "arm_schedules_check_only_when_pending" {
@@ -81,4 +84,10 @@ pending_update() { # <new> [<previous>]
   STUB_FAIL=curl run "$L/app-rollback" --check
   [ "$status" -eq 0 ]
   [ "$(logged .)" -eq 0 ]
+}
+
+@test "failure_without_pending_skips_units_that_are_not_failed" {
+  printf '#!/bin/sh\nexit 1\n' >"$BATS_TEST_TMPDIR/systemctl"; chmod +x "$BATS_TEST_TMPDIR/systemctl"
+  PATH=$BATS_TEST_TMPDIR:$PATH run "$L/app-rollback"
+  [ "$status" -eq 0 ]
 }
