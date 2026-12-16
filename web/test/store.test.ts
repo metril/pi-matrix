@@ -107,3 +107,12 @@ test('store_sub_notifies_and_unsubs', () => {
   s.set({ toast: 'y' });
   expect(f).toHaveBeenCalledTimes(1);
 });
+
+test('reset_clears_pending_reconnect_toast', () => {
+  const s = createStore();
+  s.set({ health });
+  s.set({ conn: { kind: 'reconnecting', retryAt: 1, since: 0 } });
+  s.reset();
+  s.apply({ type: 'full', data: base });
+  expect(s.get().toast).toBeNull();
+});

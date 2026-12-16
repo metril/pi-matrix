@@ -165,3 +165,11 @@ test('ws_retry_now_opens_immediately', () => {
   vi.advanceTimersByTime(60_000);
   expect(socks.length).toBe(2);
 });
+
+test('ws_retry_now_emits_connecting', () => {
+  const t = track();
+  const c = connect('t', () => {}, { make, ...t });
+  socks[0].onclose!({ code: 1006 });
+  c.retryNow();
+  expect(last(t.st)).toEqual({ kind: 'connecting' });
+});

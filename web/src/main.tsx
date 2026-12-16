@@ -22,13 +22,13 @@ let session: ReturnType<typeof connect> | null = null;
 function stopSession() {
   session?.stop();
   session = null;
-  appStore.set({ caps: null, full: null, conn: { kind: 'connecting' } });
+  appStore.reset();
 }
 
 function startSession() {
   const token = getToken();
   if (!token || session) return;
-  client.GET('/capabilities').then((r) => r.data && appStore.set({ caps: r.data }));
+  client.GET('/capabilities').then((r) => r.data && appStore.set({ caps: r.data })).catch(() => {});
   session = connect(token, (e) => appStore.apply(e), {
     onStatus: (conn) => appStore.set({ conn }),
     onAuthClose: onUnauthorized,
@@ -88,7 +88,6 @@ async function boot() {
   });
   subscribe(syncSession);
   syncSession();
-  render(<App />, document.getElementById('app')!);
   try {
     const r = await client.GET('/health');
     if (r.data) {
@@ -98,6 +97,7 @@ async function boot() {
   } catch {
     /* unit unreachable at boot: the banner covers it once a session starts */
   }
+  render(<App />, document.getElementById('app')!);
 }
 
 void boot();
