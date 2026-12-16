@@ -27,3 +27,7 @@ install -D -m 0644 "$here/rauc/system.conf" "$target/etc/rauc/system.conf"
 sed -i 's/^root:[^:]*:/root:*:/' "$target/etc/shadow"
 rm -f "$target"/etc/systemd/system/getty.target.wants/getty@tty1.service \
   "$target/etc/hostname"
+
+# Root is read-only EROFS: every fstab mount point must already exist.
+mkdir -p "$target/data"
+"$here/check-fstab-mounts.sh" "$target"
