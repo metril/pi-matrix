@@ -195,6 +195,27 @@ async fn ws_accepts_bearer_header() {
 }
 
 #[tokio::test]
+async fn put_panel_without_cap_keeps_current() {
+    let s = start().await;
+    let t = s.token().await;
+    let mut panel = serde_json::to_value(s.state.snapshot().panel).unwrap();
+    panel["brightness_cap"] = json!(70);
+    let put = |b: Value| s.http.put(s.url("/panel")).bearer_auth(&t).json(&b).send();
+    assert_eq!(put(panel.clone()).await.unwrap().status(), 200);
+    let mut nocap = panel.clone();
+    nocap.as_object_mut().unwrap().remove("brightness_cap");
+    nocap["brightness"] = json!(80);
+    let r = put(nocap).await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.json::<Value>().await.unwrap()["brightness_cap"], 70);
+    panel["brightness_cap"] = json!(0);
+    let r = put(panel).await.unwrap();
+    assert_eq!(r.status(), 422);
+    let v: Value = r.json().await.unwrap();
+    assert!(v["field"].as_str().unwrap().contains("brightness_cap"));
+}
+
+#[tokio::test]
 async fn invalid_brightness_422_state_unchanged() {
     let s = start().await;
     let t = s.token().await;

@@ -120,9 +120,9 @@ fn tick(
     } else {
         spx.fill([0; 3]);
     }
-    let est = estimate(frame, ps.brightness, spx, ss.brightness, pw);
+    let est = estimate(frame, ps.hw_brightness(), spx, ss.brightness, pw);
     let scale = limit(&est, pw);
-    let pb = scaled(ps.brightness, scale);
+    let pb = scaled(ps.hw_brightness(), scale);
     if ps.on && pb > 0 {
         panel.show(frame, pb);
     } else {
@@ -319,6 +319,7 @@ mod tests {
     fn engine_shows_content() {
         let ps = PanelSettings {
             brightness: 50,
+            brightness_cap: 100,
             content: Content::Solid {
                 color: Rgb {
                     r: 10,
@@ -346,9 +347,48 @@ mod tests {
     }
 
     #[test]
+    fn panel_gets_capped_brightness() {
+        let ps = PanelSettings {
+            brightness: 100,
+            brightness_cap: 40,
+            content: white(),
+            ..Default::default()
+        };
+        let pw = PowerSettings::default();
+        let inp = Inputs::new(ps, StripSettings::default(), pw.clone());
+        let (mut h, p, _) = run(&inp);
+        wait_for(|| {
+            inp.power
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
+        });
+        wait_for(|| matches!(p.last(), Some(PanelCall::Show(..))));
+        let st = inp
+            .power
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .expect("published");
+        let Some(PanelCall::Show(f, b)) = p.last() else {
+            h.stop();
+            panic!("no show");
+        };
+        h.stop();
+        let ss = StripSettings::default();
+        let mut spx = [[0u8; 3]; STRIP_LEDS];
+        spx.fill([0; 3]);
+        let want = estimate(&f, 40, &spx, ss.brightness, &pw);
+        assert_eq!(st.estimate, want);
+        assert_eq!(b, scaled(40, st.scale));
+        assert!(b <= 40);
+    }
+
+    #[test]
     fn engine_applies_limit() {
         let pw = PowerSettings::default();
         let ps = PanelSettings {
+            brightness_cap: 100,
             content: white(),
             ..Default::default()
         };
