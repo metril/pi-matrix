@@ -944,27 +944,27 @@ export interface components {
              * @description Per-panel full-white current by brightness; 2-16 points, brightness and amps rising.
              * @default [
              *       {
-             *         "amps": 0.75,
+             *         "amps": 0.10000000149011612,
              *         "brightness_pct": 0
              *       },
              *       {
-             *         "amps": 1.5,
+             *         "amps": 0.5,
              *         "brightness_pct": 25
              *       },
              *       {
-             *         "amps": 2.299999952316284,
+             *         "amps": 0.8500000238418579,
              *         "brightness_pct": 50
              *       },
              *       {
-             *         "amps": 2.799999952316284,
+             *         "amps": 1.149999976158142,
              *         "brightness_pct": 68
              *       },
              *       {
-             *         "amps": 3.299999952316284,
+             *         "amps": 1.399999976158142,
              *         "brightness_pct": 85
              *       },
              *       {
-             *         "amps": 3.75,
+             *         "amps": 1.7000000476837158,
              *         "brightness_pct": 100
              *       }
              *     ]
@@ -1065,27 +1065,27 @@ export interface components {
              *       "limiter_enabled": true,
              *       "panel_curve": [
              *         {
-             *           "amps": 0.75,
+             *           "amps": 0.10000000149011612,
              *           "brightness_pct": 0
              *         },
              *         {
-             *           "amps": 1.5,
+             *           "amps": 0.5,
              *           "brightness_pct": 25
              *         },
              *         {
-             *           "amps": 2.299999952316284,
+             *           "amps": 0.8500000238418579,
              *           "brightness_pct": 50
              *         },
              *         {
-             *           "amps": 2.799999952316284,
+             *           "amps": 1.149999976158142,
              *           "brightness_pct": 68
              *         },
              *         {
-             *           "amps": 3.299999952316284,
+             *           "amps": 1.399999976158142,
              *           "brightness_pct": 85
              *         },
              *         {
-             *           "amps": 3.75,
+             *           "amps": 1.7000000476837158,
              *           "brightness_pct": 100
              *         }
              *       ],
