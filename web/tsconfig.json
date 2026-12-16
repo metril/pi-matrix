@@ -9,8 +9,7 @@
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "types": []
+    "types": ["node"]
   },
-  "include": ["src", "test"],
-  "exclude": ["test/budget.test.ts"]
+  "include": ["src", "test"]
 }
