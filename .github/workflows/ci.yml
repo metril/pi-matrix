@@ -59,10 +59,7 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: test -z "$(git status --porcelain -- src/schema.d.ts ../app/assets/web)"
-      - run: |
-          size=$(cat ../app/assets/web/app.js ../app/assets/web/app.css | gzip -c | wc -c)
-          echo "gzip bytes: $size"
-          test "$size" -le 61440
+      - run: npm run budget
 
   deny:
     runs-on: ubuntu-latest
