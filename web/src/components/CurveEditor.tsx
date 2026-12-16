@@ -34,8 +34,7 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
     else if (e.key === 'ArrowDown') next = movePoint(curve, i, c.temp_c, c.percent - 10);
     else if (e.key === 'Delete' || e.key === '-') {
       next = removePoint(curve, i);
-      const g = e.currentTarget as Element;
-      if (next !== curve) requestAnimationFrame(() => (g.parentElement?.querySelectorAll<SVGElement>('.cp')[Math.min(i, next!.length - 1)])?.focus());
+      if (next !== curve) requestAnimationFrame(() => (svg.current?.querySelectorAll<SVGElement>('.cp')[Math.min(i, next!.length - 1)])?.focus());
     }
     else if (e.key === '+' || e.key === '=') {
       const j = i < curve.length - 1 ? i : i - 1;
@@ -120,6 +119,7 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
             aria-valuenow={q.temp_c}
             aria-valuetext={`${q.temp_c}${TS}°C, ${q.percent}${TS}%`}
             onKeyDown={(e) => key(i, e)}
+            onTouchStart={(e) => e.preventDefault()}
             onPointerDown={(e) => {
               e.stopPropagation();
               start.current = [e.clientX, e.clientY];

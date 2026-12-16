@@ -39,10 +39,11 @@ function PowerBudget({ ps }: { ps: PowerSettings }) {
     const body = { ...ps } as PowerSettings;
     for (const [k] of PFIELDS) {
       const n = Number(cur(k));
-      const min = k === 'full_white_a_per_panel';
+      const min = k === 'full_white_a_per_panel' || k === 'lead_budget_a';
       if (!Number.isFinite(n) || (min ? n <= 0 : n < 0)) { setErr({ field: k, message: min ? 'Enter a number above 0.' : 'Enter 0 or more.' }); return; }
       body[k] = n;
     }
+    if (body.j1_budget_a <= body.pi_reserve_a) { setErr({ field: 'j1_budget_a', message: 'Must be more than the Pi reserve.' }); return; }
     setBusy(true);
     setErr(null);
     try {
