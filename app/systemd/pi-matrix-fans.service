@@ -7,7 +7,7 @@ Type=simple
 User=root
 Environment=PI_MATRIX_DATA=/var/lib/pi-matrix
 Environment=PI_MATRIX_RUN=/run/pi-matrix
-ExecStart=/usr/local/bin/pi-matrix-fans
+ExecStart=/usr/libexec/pi-matrix/app-exec pi-matrix-fans
 RuntimeDirectory=pi-matrix
 RuntimeDirectoryPreserve=yes
 StateDirectory=pi-matrix
