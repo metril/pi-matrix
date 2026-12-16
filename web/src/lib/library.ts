@@ -83,3 +83,7 @@ export function patchPages(f: (a: Page[]) => Page[]): void {
 export function patchPlaylists(f: (a: Playlist[]) => Playlist[]): void {
   if (cache.playlists.data) { cache.playlists.data = f(cache.playlists.data); notify(); }
 }
+
+export function patchMedia(f: (a: MediaInfo[]) => MediaInfo[]): void {
+  if (cache.media.data) { cache.media.data = f(cache.media.data); notify(); }
+}

@@ -2,7 +2,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { useContext } from 'preact/hooks';
 import { client } from '../lib/api';
 import { errorText } from '../lib/copy';
-import { netLimit, uploadError } from '../lib/forms';
+import { uploadError } from '../lib/forms';
+import { blobs, fetchBlob } from '../lib/media';
 import { useLibrary } from '../lib/library';
 import { AppCtx, useUnitName } from '../lib/store';
 import { Button } from './controls';
@@ -10,14 +11,11 @@ import { LedPreview } from './LedPreview';
 import { Sheet } from './Sheet';
 import { Skeleton } from './misc';
 
-const blobs = new Map<string, Blob>();
 function Thumb({ id, name }: { id: string; name: string }) {
   const [blob, setBlob] = useState<Blob | null>(blobs.get(id) ?? null);
   useEffect(() => {
     let live = true;
-    if (blobs.has(id)) return;
-    void netLimit(() => (live ? client.GET('/media/{id}', { params: { path: { id } }, parseAs: 'blob' }) : Promise.resolve(null)))
-      .then((r) => { if (r?.data) { blobs.set(id, r.data as Blob); live && setBlob(r.data as Blob); } }).catch(() => {});
+    if (!blobs.has(id)) void fetchBlob(id).then((b) => live && b && setBlob(b));
     return () => { live = false; };
   }, [id]);
   return blob ? <LedPreview src={{ mode: 'blob', blob }} size="thumb" label={name} /> : <div class="led led-thumb" />;
