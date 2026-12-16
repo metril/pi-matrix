@@ -3,6 +3,7 @@ import { IconWarning } from '../icons';
 import type { CurvePoint } from '../lib/curve';
 import { TS } from '../lib/format';
 import { sameJson } from '../lib/forms';
+import { ECHO_HOLD_MS } from '../lib/throttle';
 import type { components } from '../schema.d.ts';
 import { Button, Segmented, Slider } from './controls';
 import { CurveEditor } from './CurveEditor';
@@ -19,11 +20,12 @@ type P = {
   /** Resolves true when the unit accepted the settings. */
   onSave: (s: FanSettings, what: 'curve' | 'mode') => Promise<boolean>;
   onCopy?: (curve: CurvePoint[]) => void;
+  canCopy?: boolean;
 };
 
 const snap = (n: number) => Math.min(100, Math.max(0, Math.round(n / 10) * 10));
 
-export function FanControl({ n, reading, settings, tempC, onSave, onCopy }: P) {
+export function FanControl({ n, reading, settings, tempC, onSave, onCopy, canCopy = true }: P) {
   const [draft, setDraft] = useState<CurvePoint[] | null>(null);
   const [busy, setBusy] = useState(false);
   const prev = useRef(settings?.curve);
@@ -34,7 +36,13 @@ export function FanControl({ n, reading, settings, tempC, onSave, onCopy }: P) {
     setDraft(null);
   }, [settings]);
 
-  const mode: FanMode = reading?.mode ?? settings?.mode ?? { mode: 'auto' };
+  const [pend, setPend] = useState<FanMode | null>(null);
+  const pt = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(pt.current), []);
+  // hold the chosen mode until a reading agrees (or the hold lapses) so the control never snaps back
+  useEffect(() => { if (pend && reading?.mode.mode === pend.mode) { clearTimeout(pt.current); setPend(null); } }, [reading, pend]);
+  const hold = (m: FanMode) => { clearTimeout(pt.current); setPend(m); pt.current = setTimeout(() => setPend(null), ECHO_HOLD_MS / 2); };
+  const mode: FanMode = pend ?? reading?.mode ?? settings?.mode ?? { mode: 'auto' };
   const curve = draft ?? settings?.curve ?? [];
   const dirty = !!draft && !!settings && !sameJson(draft, settings.curve);
   const send = async (s: FanSettings, what: 'curve' | 'mode') => { setBusy(true); const ok = await onSave(s, what); setBusy(false); return ok; };
@@ -53,11 +61,15 @@ export function FanControl({ n, reading, settings, tempC, onSave, onCopy }: P) {
             label={`Fan ${n} mode`}
             options={[['auto', 'Auto'], ['manual', 'Manual']]}
             value={mode.mode}
-            onChange={(m) => void send({ curve: settings.curve, mode: m === 'auto' ? { mode: 'auto' } : { mode: 'manual', percent: reading?.percent ? snap(reading.percent) : 50 } }, 'mode')}
+            onChange={(m) => {
+              const nm: FanMode = m === 'auto' ? { mode: 'auto' } : { mode: 'manual', percent: reading?.percent ? snap(reading.percent) : 50 };
+              hold(nm);
+              void send({ curve: settings.curve, mode: nm }, 'mode').then((ok) => { if (!ok) { clearTimeout(pt.current); setPend(null); } });
+            }}
           />
           {mode.mode === 'manual' ? (
             <div class="pad">
-              <Slider label="Speed" unit="%" min={0} max={100} step={10} value={mode.percent} onInput={() => {}} onCommit={(v) => onSave({ curve: settings.curve, mode: { mode: 'manual', percent: snap(v) } }, 'mode')} />
+              <Slider label="Speed" unit="%" min={0} max={100} step={10} value={mode.percent} onInput={() => {}} onCommit={(v) => { const nm: FanMode = { mode: 'manual', percent: snap(v) }; hold(nm); return onSave({ curve: settings.curve, mode: nm }, 'mode').then((ok) => { if (!ok) { clearTimeout(pt.current); setPend(null); } return ok; }); }} />
             </div>
           ) : (
             <>
@@ -71,7 +83,7 @@ export function FanControl({ n, reading, settings, tempC, onSave, onCopy }: P) {
               )}
             </>
           )}
-          {onCopy && <Button class="mt12" onClick={() => onCopy(curve)}>Copy curve to fan 2</Button>}
+          {onCopy && <Button class="mt12" disabled={!canCopy} reason={`Waiting for fan 2's settings`} onClick={() => onCopy(curve)}>Copy curve to fan 2</Button>}
         </>
       )}
     </div>

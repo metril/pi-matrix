@@ -14,9 +14,10 @@ const snapP = (p: number) => clamp(Math.round(p / 10) * 10, Y[0], Y[1]);
 /** Move point i, snapped to 1 degC / 10 %, kept strictly between its neighbours' temperatures. */
 export function movePoint(c: CurvePoint[], i: number, t: number, p: number): CurvePoint[] {
   if (i < 0 || i >= c.length) return c;
-  const lo = i > 0 ? c[i - 1].temp_c + 1 : X[0];
-  const hi = i < c.length - 1 ? c[i + 1].temp_c - 1 : X[1];
-  const temp_c = clamp(snapT(t), lo, Math.max(lo, hi));
+  const lo = i > 0 ? Math.floor(c[i - 1].temp_c) + 1 : X[0];
+  const hi = i < c.length - 1 ? Math.ceil(c[i + 1].temp_c) - 1 : X[1];
+  if (lo > hi) return c;
+  const temp_c = clamp(snapT(t), lo, hi);
   return c.map((q, j) => (j === i ? { temp_c, percent: snapP(p) } : q));
 }
 

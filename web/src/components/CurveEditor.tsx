@@ -15,7 +15,7 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
   const press = useRef<ReturnType<typeof setTimeout>>(undefined);
   const drag = useRef(-1);
   const [err, setErr] = useState<string | null>(null);
-  const [focus, setFocus] = useState(-1);
+  const start = useRef<[number, number]>([0, 0]);
 
   const toData = (e: PointerEvent): [number, number] => {
     const r = svg.current!.getBoundingClientRect();
@@ -23,6 +23,7 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
     return [X[0] + ((x - L) / (R - L)) * (X[1] - X[0]), Y[0] + ((B - y) / (B - T)) * (Y[1] - Y[0])];
   };
   const stop = () => { clearTimeout(press.current); drag.current = -1; };
+  const moved = (e: PointerEvent) => Math.hypot(e.clientX - start.current[0], e.clientY - start.current[1]) > 6;
 
   const key = (i: number, e: KeyboardEvent) => {
     const c = curve[i];
@@ -31,7 +32,11 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
     else if (e.key === 'ArrowRight') next = movePoint(curve, i, c.temp_c + 1, c.percent);
     else if (e.key === 'ArrowUp') next = movePoint(curve, i, c.temp_c, c.percent + 10);
     else if (e.key === 'ArrowDown') next = movePoint(curve, i, c.temp_c, c.percent - 10);
-    else if (e.key === 'Delete' || e.key === '-') next = removePoint(curve, i);
+    else if (e.key === 'Delete' || e.key === '-') {
+      next = removePoint(curve, i);
+      const g = e.currentTarget as Element;
+      if (next !== curve) requestAnimationFrame(() => (g.parentElement?.querySelectorAll<SVGElement>('.cp')[Math.min(i, next!.length - 1)])?.focus());
+    }
     else if (e.key === '+' || e.key === '=') {
       const j = i < curve.length - 1 ? i : i - 1;
       const t = Math.round((curve[j].temp_c + curve[j + 1].temp_c) / 2);
@@ -59,6 +64,7 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
         aria-label="Fan curve: speed by temperature"
         onPointerMove={(e) => {
           if (drag.current < 0) return;
+          if (!moved(e)) return;
           clearTimeout(press.current);
           const [t, p] = toData(e);
           const next = movePoint(curve, drag.current, t, p);
@@ -84,7 +90,9 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
           class="cbg"
           x={L} y={T} width={R - L} height={B - T}
           fill="transparent"
-          onPointerDown={(e) => {
+          onPointerDown={(e) => { start.current = [e.clientX, e.clientY]; }}
+          onPointerUp={(e) => {
+            if (moved(e)) return;
             const [t, p] = toData(e);
             const next = addPoint(curve, t, p);
             if (next !== curve) { onChange(next); setErr(null); }
@@ -103,7 +111,7 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
         {curve.map((q, i) => (
           <g
             key={i}
-            class={`cp${focus === i ? ' on' : ''}`}
+            class="cp"
             role="slider"
             tabIndex={0}
             aria-label={`Point ${i + 1} of ${curve.length}`}
@@ -111,11 +119,10 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
             aria-valuemax={X[1]}
             aria-valuenow={q.temp_c}
             aria-valuetext={`${q.temp_c}${TS}°C, ${q.percent}${TS}%`}
-            onFocus={() => setFocus(i)}
-            onBlur={() => setFocus(-1)}
             onKeyDown={(e) => key(i, e)}
             onPointerDown={(e) => {
               e.stopPropagation();
+              start.current = [e.clientX, e.clientY];
               (e.target as Element).setPointerCapture?.(e.pointerId);
               drag.current = i;
               clearTimeout(press.current);

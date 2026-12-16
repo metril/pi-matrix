@@ -5,16 +5,13 @@ import { FanControl } from '../components/FanControl';
 import { Skeleton, StatTile } from '../components/misc';
 import { client } from '../lib/api';
 import { errorText } from '../lib/copy';
-import { levelFor, RingBuffer, type CurvePoint } from '../lib/curve';
-import { fmtAmps, fmtLoad, fmtPct, fmtUptime, fmtVolts, TS } from '../lib/format';
-import { AppCtx, fieldMsg, throttledHistory, useApp, useUnitName, type FieldError } from '../lib/store';
+import { curveError, levelFor, type CurvePoint } from '../lib/curve';
+import { fmtAmps, fmtLoad, fmtPct, fmtUptime, TS } from '../lib/format';
+import { AppCtx, fieldMsg, tempHistory, throttledHistory, useApp, useUnitName, type FieldError } from '../lib/store';
 import type { components } from '../schema.d.ts';
 
 type FanSettings = components['schemas']['FanSettings'];
 type PowerSettings = components['schemas']['PowerSettings'];
-
-/** 10-minute temperature history, fed from `stats` events while this screen is open. */
-export const tempHistory = new RingBuffer(600);
 
 const HIST: Record<string, string> = {
   'under-voltage': 'Under-voltage happened',
@@ -42,7 +39,8 @@ function PowerBudget({ ps }: { ps: PowerSettings }) {
     const body = { ...ps } as PowerSettings;
     for (const [k] of PFIELDS) {
       const n = Number(cur(k));
-      if (!Number.isFinite(n) || n <= 0) { setErr({ field: k, message: 'Enter a number above 0.' }); return; }
+      const min = k === 'full_white_a_per_panel';
+      if (!Number.isFinite(n) || (min ? n <= 0 : n < 0)) { setErr({ field: k, message: min ? 'Enter a number above 0.' : 'Enter 0 or more.' }); return; }
       body[k] = n;
     }
     setBusy(true);
@@ -74,20 +72,24 @@ export function Health() {
   const name = useUnitName();
   const full = useApp((s) => s.full);
   const [fanSet, setFanSet] = useState<(FanSettings | null)[]>([]);
+  const [fanBad, setFanBad] = useState<boolean[]>([]);
+  const mark = (i: number, bad: boolean) => setFanBad((s) => { const c = s.slice(); c[i] = bad; return c; });
+  const load = (i: number) => {
+    mark(i, false);
+    void client.GET('/fans/{n}', { params: { path: { n: i + 1 } } }).then((r) => {
+      if (r.data) setFanSet((s) => { const c = s.slice(); c[i] = r.data!; return c; });
+      else mark(i, true);
+    }).catch(() => mark(i, true));
+  };
   const fans = full?.fans ?? null;
   const modes = fans ? fans.fans.map((f) => f.mode.mode).join() : '';
   const stats = full?.stats;
 
-  useEffect(() => { if (stats?.temp_c != null) tempHistory.push(stats.temp_c); }, [stats]);
 
   // settings on mount and whenever a fan's mode changes
   useEffect(() => {
     if (!fans) return;
-    fans.fans.forEach((_, i) => {
-      void client.GET('/fans/{n}', { params: { path: { n: i + 1 } } }).then((r) => {
-        if (r.data) setFanSet((s) => { const c = s.slice(); c[i] = r.data!; return c; });
-      }).catch(() => {});
-    });
+    fans.fans.forEach((_, i) => load(i));
   }, [modes, !!fans]);
 
   if (!full || !stats) return <Skeleton rows={6} />;
@@ -108,7 +110,10 @@ export function Health() {
   };
   const copy = async (curve: CurvePoint[]) => {
     const other = fanSet[1];
-    if (await put(1, { curve, mode: other?.mode ?? { mode: 'auto' } })) st.set({ toast: 'Curve copied to fan 2' });
+    if (!other) return;
+    const m = curveError(curve);
+    if (m) { st.set({ toast: m }); return; }
+    if (await put(1, { curve, mode: other.mode })) st.set({ toast: 'Curve copied to fan 2' });
   };
 
   const t = stats.temp_c;
@@ -129,7 +134,7 @@ export function Health() {
         <StatTile icon={<IconCpu size={14} />} label="Load" value={fmtLoad(stats.load_1m)} />
         <StatTile icon={<IconMemory size={14} />} label="Memory" value={Math.round(stats.mem_used_pct)} unit="%" />
         <StatTile icon={<IconDisk size={14} />} label="Disk" value={Math.round(stats.disk_used_pct)} unit="%" level={stats.disk_used_pct >= 85 ? 'warn' : undefined} reason="Almost full" />
-        <StatTile icon={<IconBolt size={14} />} label="Core voltage" value={stats.core_volts == null ? null : fmtVolts(stats.core_volts).replace(`${TS}V`, '')} unit="V" note="Set by firmware, not measured" />
+        <StatTile icon={<IconBolt size={14} />} label="Core voltage" value={stats.core_volts == null ? null : stats.core_volts.toFixed(2)} unit="V" note="Set by firmware, not measured" />
         <StatTile icon={<IconClock size={14} />} label="Uptime" value={fmtUptime(stats.uptime_s)} />
       </div>
 
@@ -138,7 +143,9 @@ export function Health() {
           <p class="pad">Fan controller isn't running. Fans run at full speed until it restarts.</p>
         ) : fans.fans.map((f, i) => (
           <div class="pad" key={i}>
-            <FanControl n={i + 1} reading={f} settings={fanSet[i] ?? null} tempC={t} onSave={save(i)} onCopy={i === 0 && fans.fans.length > 1 ? (c) => void copy(c) : undefined} />
+            {fanBad[i] && !fanSet[i] ? (
+              <div class="banner danger" role="alert"><IconWarning /><p>Can't load fan {i + 1}'s settings. {errorText('generic', 'network', name)}</p><Button kind="secondary" onClick={() => load(i)}>Retry</Button></div>
+            ) : <FanControl n={i + 1} reading={f} settings={fanSet[i] ?? null} tempC={t} onSave={save(i)} onCopy={i === 0 && fans.fans.length > 1 ? (c) => void copy(c) : undefined} canCopy={!!fanSet[1]} />}
           </div>
         ))}
       </Group>

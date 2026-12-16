@@ -37,3 +37,10 @@ test('RingBuffer drops oldest', () => {
   [1, 2, 3, 4].forEach((v) => r.push(v));
   expect(r.toArray()).toEqual([2, 3, 4]);
 });
+
+test('movePoint no-op when no integer fits between neighbours', () => {
+  const t = [{ temp_c: 30, percent: 20 }, { temp_c: 30.5, percent: 50 }, { temp_c: 31, percent: 60 }];
+  expect(movePoint(t, 1, 31, 70)).toBe(t);
+  const f = [{ temp_c: 30.5, percent: 20 }, { temp_c: 40, percent: 50 }, { temp_c: 80, percent: 60 }];
+  expect(movePoint(f, 1, 10, 50)[1].temp_c).toBe(31);
+});
