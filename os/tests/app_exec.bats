@@ -64,3 +64,21 @@ factory_version() { mkdir -p "$PIM_ROOT/usr/share/pi-matrix"; echo "$1" >"$PIM_R
   run "$L/app-exec" pi-matrix
   [ "$output" = "v1.10.0" ]
 }
+
+@test "prerelease_current_ranks_below_plain_factory" {
+  factory_version 0.3.0
+  mk_current 0.3.0-rc1
+  run "$L/app-exec" pi-matrix
+  [ "$output" = "factory" ]
+}
+
+@test "plain_current_beats_prerelease_factory_and_describe_beats_plain" {
+  factory_version 0.3.0-rc1
+  mk_current 0.3.0
+  run "$L/app-exec" pi-matrix
+  [ "$output" = "v0.3.0" ]
+  factory_version 0.3.0
+  mk_current 0.3.0-3-gabc
+  run "$L/app-exec" pi-matrix
+  [ "$output" = "v0.3.0-3-gabc" ]
+}

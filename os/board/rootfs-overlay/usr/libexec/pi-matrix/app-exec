@@ -4,6 +4,19 @@
 # so an OS update never downgrades the app.
 #   app-exec <bin> [args...]
 PIM_ROOT=${PIM_ROOT:-}
+
+base() { printf '%s' "$1" | sed 's/^\([0-9.]*\).*/\1/'; }
+# "-rc1" style suffix; "-3-gabc" (git describe) is not a pre-release.
+ispre() { case ${1#"$(base "$1")"} in -[A-Za-z]*) return 0 ;; esac; return 1; }
+# $1 >= $2, pre-releases below the plain version, as is_newer in the app.
+ver_ge() {
+  _a=$(base "$1") _b=$(base "$2")
+  if [ "$_a" != "$_b" ]; then
+    [ "$(printf '%s\n%s\n' "$_a" "$_b" | sort -V | tail -n1)" = "$_a" ]
+  else
+    ! { ispre "$1" && ! ispre "$2"; }
+  fi
+}
 bin=${1:?usage: app-exec <bin> [args...]}
 shift
 cur=$PIM_ROOT/data/app/current/$bin
@@ -11,7 +24,7 @@ if [ -x "$cur" ]; then
   cv=$(readlink "$PIM_ROOT/data/app/current")
   cv=${cv##*/}
   fv=$(cat "$PIM_ROOT/usr/share/pi-matrix/app-version" 2>/dev/null)
-  if [ -z "$fv" ] || [ "$(printf '%s\n%s\n' "$cv" "$fv" | sort -V | tail -n1)" = "$cv" ]; then
+  if [ -z "$fv" ] || ver_ge "$cv" "$fv"; then
     exec "$cur" "$@"
   fi
 fi
