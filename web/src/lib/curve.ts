@@ -28,6 +28,15 @@ export function addPoint(c: CurvePoint[], t: number, p: number): CurvePoint[] {
   return [...c, { temp_c, percent: snapP(p) }].sort((a, b) => a.temp_c - b.temp_c);
 }
 
+/** Insert at the midpoint of the widest temperature gap (first on ties), percent interpolated and snapped. No-op at MAX_PTS or when no gap has room. */
+export function addInWidestGap(c: CurvePoint[]): CurvePoint[] {
+  if (c.length < 2 || c.length >= MAX_PTS) return c;
+  let at = 0;
+  for (let i = 1; i < c.length - 1; i++) if (c[i + 1].temp_c - c[i].temp_c > c[at + 1].temp_c - c[at].temp_c) at = i;
+  const t = Math.round((c[at].temp_c + c[at + 1].temp_c) / 2);
+  return addPoint(c, t, interp(c, t));
+}
+
 export function removePoint(c: CurvePoint[], i: number): CurvePoint[] {
   return c.length <= MIN_PTS || i < 0 || i >= c.length ? c : c.filter((_, j) => j !== i);
 }
