@@ -2,6 +2,7 @@ import { rollbackText } from './copy';
 import type { components } from '../schema.d.ts';
 
 export type UpdateStatus = components['schemas']['UpdateStatus'];
+export type ChannelStatus = components['schemas']['ChannelStatus'];
 export type UpdateKind = 'uptodate' | 'available' | 'installing' | 'failed' | 'unsupported' | 'unknown';
 
 const nums = (v: string) => v.replace(/^v/, '').split(/[.+-]/).map((p) => parseInt(p, 10) || 0);
@@ -17,7 +18,7 @@ export function newer(a: string, b: string): boolean {
 
 export const cap1 = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
-export function updateView(u: UpdateStatus, installed: string, unit = 'this unit'): { kind: UpdateKind; text: string } {
+export function updateView(u: ChannelStatus, installed: string, unit = 'this unit'): { kind: UpdateKind; text: string } {
   const inst = u.installed || installed;
   if (u.state === 'unsupported') return { kind: 'unsupported', text: "Updates aren't available on this system (development image)." };
   if (u.state === 'installing') return { kind: 'installing', text: `Installing ${u.latest ?? 'the update'}. ${cap1(unit)} will restart.` };

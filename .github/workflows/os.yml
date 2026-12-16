@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
     paths: ['os/**', '.github/workflows/os.yml']
-    tags: ['v*']
+    tags: ['os-v*']
   pull_request:
     paths: ['os/**', '.github/workflows/os.yml']
   workflow_dispatch:
@@ -34,20 +34,8 @@ jobs:
       - name: no private keys committed
         run: "! git grep -lE 'BEGIN ([A-Z]+ )?PRIVATE KEY-----'"
 
-  version-check:
-    runs-on: ubuntu-latest
-    steps:
-      - if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/checkout@v4
-        with: { sparse-checkout: custom_components/pi_matrix/manifest.json, sparse-checkout-cone-mode: false }
-      - name: manifest version matches tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          v=$(jq -r .version custom_components/pi_matrix/manifest.json)
-          test "$v" = "${GITHUB_REF_NAME#v}" || { echo "manifest version $v != tag $GITHUB_REF_NAME"; exit 1; }
-
   image:
-    needs: [os-test, version-check]
+    needs: [os-test]
     runs-on: ubuntu-latest
     timeout-minutes: 340
     steps:
@@ -72,8 +60,8 @@ jobs:
           restore-keys: os-ccache-
       - name: build
         env:
-          RAUC_KEY_PEM: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.RAUC_KEY_PEM || '' }}
-          RAUC_CERT_PEM: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.RAUC_CERT_PEM || '' }}
+          RAUC_KEY_PEM: ${{ startsWith(github.ref, 'refs/tags/os-v') && secrets.RAUC_KEY_PEM || '' }}
+          RAUC_CERT_PEM: ${{ startsWith(github.ref, 'refs/tags/os-v') && secrets.RAUC_CERT_PEM || '' }}
         run: |
           umask 077
           if [ "${GITHUB_REF_TYPE}" = tag ]; then
@@ -98,7 +86,7 @@ jobs:
             os/output/images/pi-matrix-rpi4.raucb
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/os-v')
     needs: image
     runs-on: ubuntu-latest
     permissions:
@@ -113,7 +101,7 @@ jobs:
         run: |
           cp out/pi-matrix-rpi4-*.img.xz out/pi-matrix-rpi4.img.xz 2>/dev/null || true
           ls out
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --latest=false
           gh release upload "$GITHUB_REF_NAME" --clobber out/pi-matrix-rpi4.img.xz out/pi-matrix-rpi4.raucb
 
   os:

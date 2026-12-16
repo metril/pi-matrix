@@ -1,0 +1,11 @@
+#!/bin/sh
+# Run <bin> from the active app version in /data/app, else from the copy baked into the OS image.
+#   app-exec <bin> [args...]
+PIM_ROOT=${PIM_ROOT:-}
+bin=${1:?usage: app-exec <bin> [args...]}
+shift
+cur=$PIM_ROOT/data/app/current/$bin
+if [ -x "$cur" ]; then
+  exec "$cur" "$@"
+fi
+exec "$PIM_ROOT/usr/local/bin/$bin" "$@"
