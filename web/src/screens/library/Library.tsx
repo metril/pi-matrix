@@ -2,6 +2,7 @@ import { href, type Route } from '../../lib/router';
 import { Pages } from './Pages';
 import { PageEditor } from './PageEditor';
 import { Playlists } from './Playlists';
+import { Media } from './Media';
 import { PlaylistEditor } from './PlaylistEditor';
 
 type Tab = 'pages' | 'playlists' | 'media';
@@ -26,7 +27,7 @@ export function Library({ tab, id }: { tab: Tab; id?: string }) {
           {id && <div class="libed"><PlaylistEditor id={id} /></div>}
         </div>
       ) : (
-        <p class="help pad">Media is coming soon.</p>
+        <Media />
       )}
     </div>
   );
