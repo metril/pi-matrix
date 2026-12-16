@@ -505,6 +505,18 @@ export interface components {
             strip_leds: number;
             unit_id: string;
         };
+        /** @description One update channel. */
+        ChannelStatus: {
+            /** @description Why the last install failed. */
+            error?: string | null;
+            /** @description Version that was installed but rolled back; not retried automatically. */
+            failed?: string | null;
+            /** @description Running version (no leading `v`). */
+            installed?: string | null;
+            /** @description Newest release found, if the last check worked. */
+            latest?: string | null;
+            state: components["schemas"]["UpdateState"];
+        };
         Content: {
             /** @enum {string} */
             type: "blank";
@@ -666,6 +678,9 @@ export interface components {
         /** @description 409 body: ids of what still uses the thing being deleted (`panel` when the panel shows it). */
         InUse: {
             referrers: string[];
+        };
+        InstallRequest: {
+            target: components["schemas"]["UpdateTarget"];
         };
         Library: {
             /** @default [] */
@@ -1112,17 +1127,16 @@ export interface components {
         /** @enum {string} */
         UpdateState: "idle" | "installing" | "unsupported";
         UpdateStatus: {
+            app: components["schemas"]["ChannelStatus"];
+            /** @description Install updates nightly (app first, then OS). */
             auto: boolean;
-            /** @description Why the last install failed. */
-            error?: string | null;
-            /** @description Version that was installed but rolled back; not retried automatically. */
-            failed?: string | null;
-            /** @description Running OS version (no leading `v`). */
-            installed?: string | null;
-            /** @description Newest release found, if the last check worked. */
-            latest?: string | null;
-            state: components["schemas"]["UpdateState"];
+            os: components["schemas"]["ChannelStatus"];
         };
+        /**
+         * @description Which part of the unit to update.
+         * @enum {string}
+         */
+        UpdateTarget: "app" | "os";
         /** @description Not `Serialize`: the psk must never be echoed back. */
         WifiCreds: {
             psk: string;
@@ -2722,9 +2736,14 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description Which channel to install; defaults to the OS */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["InstallRequest"] | null;
+            };
+        };
         responses: {
-            /** @description Installing; the Pi reboots when done */
+            /** @description Installing; the app restarts or the Pi reboots when done */
             202: {
                 headers: {
                     [name: string]: unknown;

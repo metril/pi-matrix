@@ -58,6 +58,8 @@ pub async fn start_full(
         run: dir.path().join("os-run"),
         zoneinfo: dir.path().join("zoneinfo"),
         os_release: dir.path().join("os-release"),
+        app: dir.path().join("app"),
+        app_pub: dir.path().join("app.pub"),
     };
     std::fs::create_dir_all(os.zoneinfo.join("Europe")).unwrap();
     std::fs::write(os.zoneinfo.join("Europe/Berlin"), "x").unwrap();

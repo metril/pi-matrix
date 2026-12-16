@@ -17,6 +17,10 @@ pub struct OsPaths {
     pub run: PathBuf,
     pub zoneinfo: PathBuf,
     pub os_release: PathBuf,
+    /// Base of the app versions (`current`, `previous`, `pending` live here).
+    pub app: PathBuf,
+    /// Ed25519 key app bundles must be signed with; absent means app updates are off.
+    pub app_pub: PathBuf,
 }
 
 impl OsPaths {
@@ -27,6 +31,8 @@ impl OsPaths {
             run: var("PI_MATRIX_OS_RUN", "/run/pi-matrix-os"),
             zoneinfo: PathBuf::from("/usr/share/zoneinfo"),
             os_release: var("PI_MATRIX_OS_RELEASE", "/etc/os-release"),
+            app: var("PI_MATRIX_APP_DIR", "/data/app"),
+            app_pub: var("PI_MATRIX_APP_PUB", "/etc/pi-matrix/app-signing.pub"),
         }
     }
 }
