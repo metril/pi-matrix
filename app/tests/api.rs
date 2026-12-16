@@ -596,3 +596,52 @@ fn corrupt_tokens_file_moved_aside() {
     assert!(dir.path().join("tokens.json.bad").exists());
     assert!(!dir.path().join("tokens.json").exists());
 }
+
+#[tokio::test]
+async fn ssh_and_network_need_token() {
+    let s = start().await;
+    for p in ["/system/ssh-key", "/system/network"] {
+        let r = s.http.get(s.url(p)).send().await.unwrap();
+        assert_eq!(r.status(), 401, "{p}");
+    }
+}
+
+#[tokio::test]
+async fn ssh_status_roundtrip() {
+    let s = start().await;
+    let t = s.token().await;
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDhx7Kn01L3wQ0nHDSV/TAKvGsUlhGkuNfN8BW9BJKS3 you@laptop";
+    let get = || async {
+        s.http
+            .get(s.url("/system/ssh-key"))
+            .bearer_auth(&t)
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+    };
+    let r = s
+        .http
+        .put(s.url("/system/ssh-key"))
+        .bearer_auth(&t)
+        .json(&serde_json::json!({ "keys": key }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let v = get().await;
+    assert_eq!(v["enabled"], true);
+    assert_eq!(v["keys"].as_array().unwrap().len(), 1);
+    assert_eq!(v["keys"][0]["type"], "ssh-ed25519");
+    let r = s
+        .http
+        .delete(s.url("/system/ssh-key"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    assert_eq!(get().await["enabled"], false);
+}

@@ -457,3 +457,157 @@ impl std::fmt::Debug for SetupAp {
 pub fn read_setup_ap(p: &OsPaths) -> Option<SetupAp> {
     serde_json::from_slice(&fs::read(p.run.join("setup-ap.json")).ok()?).ok()
 }
+
+#[derive(Serialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct SshKeyInfo {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub comment: String,
+    /// `SHA256:...`, as printed by `ssh-keygen -l`
+    pub fingerprint: String,
+}
+
+#[derive(Serialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct SshStatus {
+    pub enabled: bool,
+    pub keys: Vec<SshKeyInfo>,
+}
+
+/// Installed authorized keys (no key material beyond the fingerprint).
+pub fn ssh_status(p: &OsPaths) -> SshStatus {
+    use base64::{
+        engine::general_purpose::STANDARD, engine::general_purpose::STANDARD_NO_PAD, Engine,
+    };
+    use sha2::{Digest, Sha256};
+    let text = fs::read_to_string(p.state.join("ssh/authorized_keys")).unwrap_or_default();
+    let keys: Vec<SshKeyInfo> = text
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            let (kind, b64) = (it.next()?, it.next()?);
+            let blob = STANDARD.decode(b64).ok()?;
+            Some(SshKeyInfo {
+                kind: kind.into(),
+                comment: it.collect::<Vec<_>>().join(" "),
+                fingerprint: format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(blob))),
+            })
+        })
+        .collect();
+    SshStatus {
+        enabled: !keys.is_empty(),
+        keys,
+    }
+}
+
+#[derive(Serialize, ToSchema, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum NetInterface {
+    Ethernet,
+    Wifi,
+    None,
+}
+
+#[derive(Serialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct NetworkStatus {
+    pub interface: NetInterface,
+    pub ssid: Option<String>,
+    pub signal_pct: Option<u8>,
+    pub ipv4: Option<String>,
+    pub country: Option<String>,
+    pub timezone: Option<String>,
+}
+
+/// Split an `nmcli -t` line on unescaped `:`; `\:` and `\\` are unescaped.
+pub fn nm_split(line: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut it = line.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '\\' => match it.next() {
+                Some(n) => out.last_mut().unwrap().push(n),
+                None => out.last_mut().unwrap().push('\\'),
+            },
+            ':' => out.push(String::new()),
+            c => out.last_mut().unwrap().push(c),
+        }
+    }
+    out
+}
+
+/// First connected ethernet device, else first connected wifi device.
+pub fn parse_devices(out: &str) -> Option<(String, NetInterface)> {
+    let rows: Vec<Vec<String>> = out.lines().map(nm_split).collect();
+    let find = |ty: &str| {
+        rows.iter()
+            .find(|r| r.len() >= 3 && r[1] == ty && r[2] == "connected")
+            .map(|r| r[0].clone())
+    };
+    find("ethernet")
+        .map(|d| (d, NetInterface::Ethernet))
+        .or_else(|| find("wifi").map(|d| (d, NetInterface::Wifi)))
+}
+
+/// SSID and signal of the active access point.
+pub fn parse_wifi(out: &str) -> Option<(String, u8)> {
+    out.lines().map(nm_split).find_map(|r| {
+        (r.len() >= 3 && r[0] == "yes").then(|| Some((r[1].clone(), r[2].parse().ok()?)))?
+    })
+}
+
+/// First address, without the prefix length.
+pub fn parse_ipv4(out: &str) -> Option<String> {
+    let first = out.lines().next()?.split('|').next()?.trim();
+    let ip = first.split('/').next()?.trim();
+    (!ip.is_empty()).then(|| ip.to_string())
+}
+
+pub fn network_status(p: &OsPaths, ops: &dyn SystemOps) -> NetworkStatus {
+    let dev = ops
+        .output(&["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device", "status"])
+        .ok()
+        .and_then(|o| parse_devices(&o));
+    let (interface, ssid, signal_pct, ipv4) = match dev {
+        None => (NetInterface::None, None, None, None),
+        Some((dev, kind)) => {
+            let wifi = (kind == NetInterface::Wifi)
+                .then(|| {
+                    ops.output(&[
+                        "nmcli",
+                        "-t",
+                        "-f",
+                        "ACTIVE,SSID,SIGNAL",
+                        "device",
+                        "wifi",
+                        "list",
+                        "--rescan",
+                        "no",
+                    ])
+                    .ok()
+                    .and_then(|o| parse_wifi(&o))
+                })
+                .flatten();
+            let ip = ops
+                .output(&["nmcli", "-g", "IP4.ADDRESS", "device", "show", &dev])
+                .ok()
+                .and_then(|o| parse_ipv4(&o));
+            (kind, wifi.clone().map(|w| w.0), wifi.map(|w| w.1), ip)
+        }
+    };
+    let country = fs::read_to_string(p.state.join("country"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let timezone = fs::read_link(p.state.join("localtime")).ok().and_then(|t| {
+        t.strip_prefix(&p.zoneinfo)
+            .ok()
+            .map(|z| z.to_string_lossy().into_owned())
+    });
+    NetworkStatus {
+        interface,
+        ssid,
+        signal_pct,
+        ipv4,
+        country,
+        timezone,
+    }
+}
