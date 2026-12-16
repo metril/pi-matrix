@@ -135,11 +135,13 @@ export function connect(
       clearTimers();
       sock?.close();
     },
+    /** No-op while a probe is pending or a socket is connecting (no timer, not busy). */
     retryNow() {
       if (stopped || (!timer && !busy)) return;
       busy = false;
       delay = MIN_DELAY;
       if (timer) clearTimeout(timer);
+      emit({ kind: 'connecting' });
       open();
     },
   };
