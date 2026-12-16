@@ -3,7 +3,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { client } from './lib/api';
 import { connect } from './lib/ws';
 import { getToken, onUnauthorized, subscribe } from './lib/auth';
-import { href, initialRoute, parseRoute } from './lib/router';
+import { closeNotify, href, initialRoute, noteRoute, parseRoute } from './lib/router';
 import { appStore, useApp } from './lib/store';
 import { applyIdentity, unitHue, unitName } from './lib/unit';
 import { Shell } from './components/Shell';
@@ -63,12 +63,13 @@ function App() {
     };
   }, []);
   const parsed = parseRoute(hash, location.pathname);
+  noteRoute(parsed.notify);
   const route = initialRoute(parsed, { token: !!getToken(), setupMode });
   const retryNow = () => session?.retryNow();
   return (
     <Shell route={route} retryNow={retryNow}>
       {route.name === 'setup' ? <Setup /> : route.name === 'pair' ? <Pair /> : route.name === 'library' ? <Library tab={route.tab} id={route.id} /> : route.name === 'health' ? <Health /> : route.name === 'system' ? <System /> : <Now />}
-      {route.name !== 'setup' && route.name !== 'pair' && <Notify open={parsed.notify} onClose={() => { if (location.hash === '#/notify') location.hash = '#/'; }} />}
+      {route.name !== 'setup' && route.name !== 'pair' && <Notify open={parsed.notify} onClose={closeNotify} />}
     </Shell>
   );
 }
