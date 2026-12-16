@@ -16,6 +16,7 @@ import { System } from './screens/System';
 import './styles/tokens.css';
 import './styles/base.css';
 import './styles/components.css';
+import './styles/screens.css';
 
 let session: ReturnType<typeof connect> | null = null;
 
