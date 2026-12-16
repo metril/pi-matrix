@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { emptyPage, ID_RE, PAGE_TYPES, parsePoints, slugify, uploadError, validatePage } from '../src/lib/forms';
+import { emptyPage, pageSummary, uniqueId, ID_RE, PAGE_TYPES, parsePoints, slugify, uploadError, validatePage } from '../src/lib/forms';
 
 test('slugify_matches_regex', () => {
   for (const s of ['Hello World!', '  --A_b-- ', 'x'.repeat(80), 'ÄÖ ü', 'a'.repeat(31) + ' b']) {
@@ -71,4 +71,16 @@ test('limiter_caps_concurrency', async () => {
     cur--;
   })));
   expect(max).toBe(4);
+});
+
+test('uniqueId suffixes clashes', () => {
+  expect(uniqueId('Outdoor temp', [])).toBe('outdoor-temp');
+  expect(uniqueId('Outdoor temp', ['outdoor-temp'])).toBe('outdoor-temp-2');
+  expect(uniqueId('Outdoor temp', ['outdoor-temp', 'outdoor-temp-2'])).toBe('outdoor-temp-3');
+  expect(uniqueId('x'.repeat(40), ['x'.repeat(32)])).toMatch(ID_RE);
+});
+
+test('pageSummary', () => {
+  expect(pageSummary({ ...emptyPage('value'), duration_s: 10 })).toBe('Value, 10\u2009s');
+  expect(pageSummary({ ...emptyPage('clock'), duration_s: 5 })).toBe('Clock, 5\u2009s');
 });
