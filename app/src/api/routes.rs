@@ -1,7 +1,7 @@
 use super::{ApiError, Body, ErrorBody, Shared};
 use crate::models::{
-    FanSettings, FieldError, PanelSettings, PowerSettings, StripSettings, CONTENT_TYPES,
-    STRIP_EFFECTS,
+    FanSettings, FieldError, PanelSettings, PanelUpdate, PowerSettings, StripSettings,
+    CONTENT_TYPES, STRIP_EFFECTS,
 };
 use crate::settings::SettingsError;
 use crate::state::FullState;
@@ -113,14 +113,14 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[utoipa::path(put, path = "/panel", tag = "settings", security(("bearer" = [])),
-    request_body = PanelSettings,
+    request_body = PanelUpdate,
     responses((status = 200, body = PanelSettings), (status = 401, body = ErrorBody),
         (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
 pub async fn put_panel(
     State(c): State<Shared>,
-    Body(p): Body<PanelSettings>,
+    Body(p): Body<PanelUpdate>,
 ) -> Result<Json<PanelSettings>, ApiError> {
-    blocking(move || c.state.set_panel(p)).await
+    blocking(move || c.state.update_panel(p)).await
 }
 
 #[utoipa::path(put, path = "/strip", tag = "settings", security(("bearer" = [])),

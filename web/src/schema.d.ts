@@ -770,10 +770,16 @@ export interface components {
         PanelSettings: {
             /**
              * Format: int32
-             * @description 1-100
+             * @description 1-100, relative to brightness_cap
              * @default 100
              */
             brightness: number;
+            /**
+             * Format: int32
+             * @description 1-100 % of hardware maximum; above 50 exceeds the J1 rating of the case build
+             * @default 50
+             */
+            brightness_cap: number;
             /**
              * @default {
              *       "type": "blank"
@@ -797,6 +803,38 @@ export interface components {
             height: number;
             /** Format: int32 */
             width: number;
+        };
+        /** @description `PUT /panel` body: like `PanelSettings`, but an absent `brightness_cap` keeps the current one. */
+        PanelUpdate: {
+            /**
+             * Format: int32
+             * @description 1-100, relative to brightness_cap
+             * @default 100
+             */
+            brightness: number;
+            /**
+             * Format: int32
+             * @description Absent keeps the current cap. 1-100 % of hardware maximum.
+             * @default null
+             */
+            brightness_cap: number | null;
+            /**
+             * @default {
+             *       "type": "blank"
+             *     }
+             */
+            content: components["schemas"]["Content"];
+            /** @default true */
+            on: boolean;
+            /**
+             * @description Per-channel gain, 0.0-1.0
+             * @default [
+             *       1,
+             *       1,
+             *       1
+             *     ]
+             */
+            white_balance: number[];
         };
         Playlist: {
             id: string;
@@ -904,6 +942,7 @@ export interface components {
             /**
              * @default {
              *       "brightness": 100,
+             *       "brightness_cap": 50,
              *       "content": {
              *         "type": "blank"
              *       },
@@ -1829,7 +1868,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["PanelSettings"];
+                "application/json": components["schemas"]["PanelUpdate"];
             };
         };
         responses: {

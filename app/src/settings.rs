@@ -25,6 +25,20 @@ pub struct SettingsStore {
     write: Mutex<()>,
 }
 
+/// Parse `settings.json`; a `panel` without `brightness_cap` predates the cap, so
+/// double its brightness (max 100) to keep the hardware output unchanged at cap 50.
+fn parse_migrated(bytes: &[u8]) -> Result<Settings, serde_json::Error> {
+    let mut v: serde_json::Value = serde_json::from_slice(bytes)?;
+    if let Some(p) = v.get_mut("panel").and_then(|p| p.as_object_mut()) {
+        if !p.contains_key("brightness_cap") {
+            if let Some(b) = p.get("brightness").and_then(serde_json::Value::as_u64) {
+                p.insert("brightness".into(), b.saturating_mul(2).min(100).into());
+            }
+        }
+    }
+    serde_json::from_value(v)
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -35,7 +49,7 @@ impl SettingsStore {
     pub fn open(dir: &Path) -> SettingsStore {
         let path = dir.join(FILE);
         let current = match fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
+            Ok(bytes) => match parse_migrated(&bytes) {
                 Ok(mut s) if s.validate().is_ok() => {
                     s.normalize();
                     s
@@ -232,6 +246,27 @@ mod tests {
                 .brightness,
             7
         );
+    }
+
+    #[test]
+    fn missing_cap_migrates() {
+        for (old, new) in [(40, 80), (70, 100), (1, 2)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut v = serde_json::to_value(Settings::default()).unwrap();
+            v["panel"].as_object_mut().unwrap().remove("brightness_cap");
+            v["panel"]["brightness"] = old.into();
+            fs::write(dir.path().join("settings.json"), v.to_string()).unwrap();
+            let s = SettingsStore::open(dir.path()).get();
+            assert_eq!(s.panel.brightness_cap, 50);
+            assert_eq!(s.panel.brightness, new);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = serde_json::to_value(Settings::default()).unwrap();
+        v["panel"]["brightness_cap"] = 70.into();
+        v["panel"]["brightness"] = 40.into();
+        fs::write(dir.path().join("settings.json"), v.to_string()).unwrap();
+        let s = SettingsStore::open(dir.path()).get();
+        assert_eq!((s.panel.brightness_cap, s.panel.brightness), (70, 40));
     }
 
     #[test]
