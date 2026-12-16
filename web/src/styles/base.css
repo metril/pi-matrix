@@ -6,3 +6,4 @@ body{margin:0;background:var(--bg);color:var(--text);font:var(--t-body)}
 [disabled]{opacity:.45}
 @media (min-width:600px){html{--gutter:24px}}
 @media (min-width:960px){html{--gutter:32px}}
+a{color:var(--accent-text);text-underline-offset:2px}a.btn,.seg a{text-decoration:none}.flush>.row{padding-left:0;padding-right:0}
