@@ -1,4 +1,4 @@
-import type { components } from './schema.d.ts';
+import type { components } from '../schema.d.ts';
 
 export type Page = components['schemas']['Page'];
 export type PageType = Page['type'];

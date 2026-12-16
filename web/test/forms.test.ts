@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { emptyPage, ID_RE, PAGE_TYPES, parsePoints, slugify, uploadError, validatePage } from '../src/forms';
+import { emptyPage, ID_RE, PAGE_TYPES, parsePoints, slugify, uploadError, validatePage } from '../src/lib/forms';
 
 test('slugify_matches_regex', () => {
   for (const s of ['Hello World!', '  --A_b-- ', 'x'.repeat(80), 'ÄÖ ü', 'a'.repeat(31) + ' b']) {
@@ -47,7 +47,7 @@ test('upload_size_limit', () => {
   expect(uploadError(4 * 1024 * 1024 + 1)).not.toBeNull();
 });
 
-import { limiter, newIdError, withPoints } from '../src/forms';
+import { limiter, newIdError, withPoints } from '../src/lib/forms';
 
 test('new_id_collision_rejected', () => {
   expect(newIdError('a', ['a', 'b'])).toMatchObject({ field: 'id' });
