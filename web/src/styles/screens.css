@@ -23,3 +23,13 @@
 .ring svg{display:block;transform:rotate(-90deg)}
 .ring .rt{position:absolute;inset:0;display:grid;place-items:center;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
 .ring .trk{stroke:var(--surface-2)}.ring .bar{stroke:var(--accent);transition:stroke-dashoffset 1s linear}
+.nowgrid{display:block}
+.nowl>.group:first-of-type{margin-top:16px}
+.draw{margin:8px 16px 0}
+.wl{color:var(--warn)}
+.row .btn.sec{min-height:44px}
+@media (min-width:960px){
+.nowgrid{display:grid;grid-template-columns:7fr 5fr;gap:32px;align-items:start}
+.nowl{position:sticky;top:0}
+.nowr>.group:first-child{margin-top:0}
+}
