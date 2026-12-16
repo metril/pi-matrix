@@ -22,6 +22,8 @@ const DOWNLOAD_URL: &str = "https://github.com/metril/pi-matrix/releases/downloa
 const APP_ASSET: &str = "pi-matrix-app-aarch64.tar.gz";
 const OS_ASSET: &str = "pi-matrix-rpi4.raucb";
 const CHECK_EVERY: Duration = Duration::from_secs(3600);
+/// First retry delay after a failed check (no clock or network yet at boot); doubles up to `CHECK_EVERY`.
+const RETRY_BASE: Duration = Duration::from_secs(60);
 const NIGHT_HOUR: u8 = 3;
 const REUSE_CHECK: Duration = Duration::from_secs(300);
 const INSTALL_DEADLINE: Duration = Duration::from_secs(1800);
@@ -195,6 +197,10 @@ pub fn due(now: LocalTime, last_attempt_day: Option<i32>, today: i32) -> bool {
 #[derive(Clone)]
 pub struct UpdaterOpts {
     pub tick: Duration,
+    /// Delay after the first failed check, doubling up to `every`.
+    pub retry_base: Duration,
+    /// Delay after a successful check.
+    pub every: Duration,
     pub now: Arc<dyn Fn() -> LocalTime + Send + Sync>,
 }
 
@@ -202,6 +208,8 @@ impl Default for UpdaterOpts {
     fn default() -> Self {
         Self {
             tick: Duration::from_secs(60),
+            retry_base: RETRY_BASE,
+            every: CHECK_EVERY,
             now: Arc::new(LocalTime::now),
         }
     }
@@ -222,12 +230,25 @@ struct Inner {
     installing: AtomicBool,
     book: Mutex<Book>,
     now: Arc<dyn Fn() -> LocalTime + Send + Sync>,
+    retry_base: Duration,
+    every: Duration,
 }
 
 #[derive(Default)]
 struct Book {
     last_check: Option<Instant>,
+    /// Consecutive failed release checks.
+    failures: u32,
     last_attempt_day: Option<i32>,
+}
+
+/// How long to wait after the last check before the next one.
+fn check_wait(failures: u32, base: Duration, every: Duration) -> Duration {
+    if failures == 0 {
+        return every;
+    }
+    base.saturating_mul(1u32 << (failures - 1).min(16))
+        .min(every)
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -290,6 +311,8 @@ impl Updater {
             installing: AtomicBool::new(false),
             book: Mutex::default(),
             now: opts.now,
+            retry_base: opts.retry_base,
+            every: opts.every,
         });
         if os_supported || app_supported {
             let weak = Arc::downgrade(&inner);
@@ -347,9 +370,11 @@ impl Inner {
         }
         let now = (self.now)();
         let today = day_key(&now);
-        let stale = lock(&self.book)
-            .last_check
-            .is_none_or(|t| t.elapsed() >= CHECK_EVERY);
+        let stale = {
+            let b = lock(&self.book);
+            b.last_check
+                .is_none_or(|t| t.elapsed() >= check_wait(b.failures, self.retry_base, self.every))
+        };
         let due_now = {
             let attempted = lock(&self.book).last_attempt_day;
             self.state.update_status().auto && due(now, attempted, today)
@@ -390,6 +415,10 @@ impl Inner {
             .output(&["rauc", "status", "--output-format=json"])
             .ok();
         let ok = releases.is_some();
+        {
+            let mut b = lock(&self.book);
+            b.failures = if ok { 0 } else { b.failures.saturating_add(1) };
+        }
         let app_failed = appbundle::failed(&self.app_dir);
         self.state.modify_update(|u| {
             if let Some(j) = &releases {
@@ -592,6 +621,18 @@ mod tests {
         let ok = j.replace("\"bad\"", "\"good\"");
         assert_eq!(rolled_back(&ok), None);
         assert_eq!(rolled_back("nope"), None);
+    }
+
+    #[test]
+    fn check_backoff() {
+        let s = Duration::from_secs;
+        let w = |f| check_wait(f, RETRY_BASE, CHECK_EVERY);
+        assert_eq!(w(0), CHECK_EVERY);
+        assert_eq!(w(1), s(60));
+        assert_eq!(w(2), s(120));
+        assert_eq!(w(3), s(240));
+        assert_eq!(w(7), CHECK_EVERY);
+        assert_eq!(w(u32::MAX), CHECK_EVERY);
     }
 
     #[test]
