@@ -18,7 +18,7 @@ function full(o: Record<string, unknown> = {}, strip: Record<string, unknown> = 
     power_settings: { j1_budget_a: 7, pi_reserve_a: 1.5 },
     stats: { temp_c: 52, under_voltage_now: false, throttled_now: false, ...stats },
     strip: { brightness: 128, color: { r: 255, g: 255, b: 255 }, effect: 'solid', on: true, ...strip },
-    update: {},
+    update: { auto: true, app: { state: 'idle' }, os: { state: 'idle' } },
     ...o,
   } as never;
 }
