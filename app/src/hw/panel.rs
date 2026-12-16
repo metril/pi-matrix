@@ -16,7 +16,7 @@ extern "C" {
     ) -> *mut c_void;
     fn led_matrix_delete(m: *mut c_void);
     fn led_matrix_set_brightness(m: *mut c_void, b: u8);
-    fn pim_set_fm6126_regs(r12: u16, r13: u16);
+    fn pim_set_fm6126_regs(r12: u16, r13: u16, keep: u32);
     fn pim_request_panel_reinit();
     fn pim_set_luminance_correct(m: *mut c_void, on: bool);
     fn led_matrix_get_canvas(m: *mut c_void) -> *mut c_void;
@@ -35,7 +35,8 @@ extern "C" {
     );
 }
 
-/// Shifter output enable; the FM6126A init leaves it low, so hold it high.
+/// Shifter output enable (chain 3 R2 in `regular`): masked out of the FM6126A init
+/// (startup and every reinit, which would turn off fans, tach and strip) and held high.
 const SHIFTER_OE_GPIO: u32 = 26;
 /// HUB75 OE; high = LEDs off.
 const HUB75_OE_GPIO: u32 = 18;
@@ -79,7 +80,7 @@ impl HzellerPanel {
             args.iter_mut().map(|a| a.as_ptr() as *mut c_char).collect();
         let mut o = Opts([0; 1024]);
         // SAFETY: plain stores to library globals before the matrix exists.
-        unsafe { pim_set_fm6126_regs(t.reg12, t.reg13) };
+        unsafe { pim_set_fm6126_regs(t.reg12, t.reg13, 1 << SHIFTER_OE_GPIO) };
         // SAFETY: argv outlives the call; the library only reads it.
         let m = unsafe {
             led_matrix_create_from_options_const_argv(
