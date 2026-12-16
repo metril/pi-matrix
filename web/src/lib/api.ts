@@ -1,5 +1,5 @@
 import createClient, { type Middleware } from 'openapi-fetch';
-import type { paths } from './schema.d.ts';
+import type { paths } from '../schema.d.ts';
 import { getToken, onUnauthorized } from './auth';
 
 export const client = createClient<paths>({ baseUrl: '/api/v1' });

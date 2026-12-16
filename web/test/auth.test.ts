@@ -1,6 +1,6 @@
 import { beforeEach, expect, test, vi } from 'vitest';
-import { authMiddleware } from '../src/api';
-import { getToken, getView, onUnauthorized, setToken, subscribe } from '../src/auth';
+import { authMiddleware } from '../src/lib/api';
+import { getToken, getView, onUnauthorized, setToken, subscribe } from '../src/lib/auth';
 
 beforeEach(() => setToken(null));
 
