@@ -97,6 +97,11 @@ export function createStore() {
   return {
     get: () => s,
     set,
+    /** Session ended (token dropped): forget live data and any pending reconnect toast. */
+    reset() {
+      wasLost = false;
+      set({ caps: null, full: null, conn: { kind: 'connecting' } });
+    },
     sub(fn: () => void) {
       subs.add(fn);
       return () => void subs.delete(fn);

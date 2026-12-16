@@ -47,3 +47,11 @@ test('banner_offline_and_unresponsive_and_busy', () => {
   expect(b).toContain('Too many open windows on lyssa (8). Close one, then retry.');
   expect(html()).not.toContain('class="banner');
 });
+
+test('banner_live_region_is_stable_not_countdown', () => {
+  const now = Date.now();
+  const h = html({ kind: 'reconnecting', retryAt: now + 4000, since: now });
+  expect(h).toContain('<span class="vh" role="status">Connection to lyssa lost.</span>');
+  expect(h).toMatch(/<p aria-hidden="true">Connection to lyssa lost\. Reconnecting in/);
+  expect(h).not.toMatch(/role="status">[^<]*\d+ s/);
+});

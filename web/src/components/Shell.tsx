@@ -73,9 +73,10 @@ function Banner({ route, retryNow }: { route: Route; retryNow?: () => void }) {
       ? `${name} isn't responding. It may be restarting or off the network.`
       : `Connection to ${name} lost. Reconnecting in ${secs(conn.kind === 'down' ? (conn.retryAt ?? now) : conn.retryAt, now)}${TS}s.`;
   return (
-    <div class={`banner${busy || long ? ' danger' : ''}`} role="status">
+    <div class={`banner${busy || long ? ' danger' : ''}`}>
       <IconWifioff />
-      <p>{text}</p>
+      <span class="vh" role="status">{busy ? text : long ? text : `Connection to ${name} lost.`}</span>
+      <p aria-hidden="true">{text}</p>
       <button type="button" class="btn ghost" onClick={retryNow}>{busy ? 'Retry' : 'Retry now'}</button>
     </div>
   );
@@ -140,9 +141,10 @@ export function Shell({ route, children, retryNow }: { route: Route; children: C
             <nav class="nav" aria-label="Main">{links(route.name)}</nav>
             <div class="sb-foot">
               {send('btn sec')}
-              <div class="connline" role="status">
+              <div class="connline">
                 <span class={`cdot${cls(conn.kind)}`} aria-hidden="true" />
-                <span>{connLine(conn, now)}</span>
+                <span class="vh" role="status">{conn.kind === 'live' ? 'Live' : conn.kind === 'connecting' ? 'Connecting' : conn.kind === 'reconnecting' ? 'Reconnecting' : 'Offline'}</span>
+                <span aria-hidden="true">{connLine(conn, now)}</span>
               </div>
             </div>
           </aside>
