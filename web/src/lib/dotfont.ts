@@ -43,6 +43,7 @@ export const GLYPHS: Record<string, number[]> = {
 export function dotPositions(text: string): { w: number; h: 7; dots: [number, number][] } {
   const dots: [number, number][] = [];
   let x = 0;
+  // glyphs are lower-case only
   [...text.toLowerCase()].forEach((ch, i) => {
     if (i) x += 1;
     const g = GLYPHS[ch];
