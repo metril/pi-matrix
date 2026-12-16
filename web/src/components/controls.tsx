@@ -1,0 +1,206 @@
+import type { ComponentChildren, JSX } from 'preact';
+import { useEffect, useId, useMemo, useRef, useState } from 'preact/hooks';
+import { IconChevr, IconWarning } from '../icons';
+import { useOffline, useUnitName } from '../lib/store';
+import { acceptRemote, createSender } from '../lib/throttle';
+
+/** Disabled state plus reason; offline locks controls with "Waiting for {name}". */
+function useLock(disabled?: boolean, reason?: string): { dis: boolean; why?: string } {
+  const off = useOffline();
+  const name = useUnitName();
+  const dis = !!disabled || off;
+  return { dis, why: dis ? (disabled ? reason : `Waiting for ${name}`) : undefined };
+}
+
+export function Group({ title, footer, children }: { title?: string; footer?: ComponentChildren; children?: ComponentChildren }) {
+  return (
+    <section class="group">
+      {title && <h2 class="gh">{title}</h2>}
+      <div class="gb">{children}</div>
+      {footer && <p class="foot">{footer}</p>}
+    </section>
+  );
+}
+
+type RowProps = { label: ComponentChildren; secondary?: ComponentChildren; href?: string; children?: ComponentChildren; for?: string };
+export function Row({ label, secondary, href, children, for: htmlFor }: RowProps) {
+  const lbl = (
+    <span class="lbl">
+      <span>{label}</span>
+      {secondary && <span class="sec">{secondary}</span>}
+    </span>
+  );
+  if (href) {
+    return (
+      <a class="row" href={href}>
+        {lbl}
+        {children}
+        <IconChevr class="muted" />
+      </a>
+    );
+  }
+  const Tag = htmlFor ? 'label' : 'div';
+  return (
+    <Tag class="row" for={htmlFor}>
+      {lbl}
+      {children}
+    </Tag>
+  );
+}
+
+type ToggleProps = { checked: boolean; onChange: (v: boolean) => void; pending?: boolean; disabled?: boolean; reason?: string; label: string };
+export function Toggle({ checked, onChange, pending, disabled, reason, label }: ToggleProps) {
+  const { dis, why } = useLock(disabled, reason);
+  return (
+    <span class={`tgw${pending ? ' pending' : ''}`} title={why}>
+      <input
+        class="tg"
+        type="checkbox"
+        role="switch"
+        aria-label={label}
+        aria-busy={pending || undefined}
+        checked={checked}
+        disabled={dis}
+        onChange={(e) => onChange((e.currentTarget as HTMLInputElement).checked)}
+      />
+      {pending && <i class="tgs" aria-hidden="true" />}
+      {why && <span class="vh">{why}</span>}
+    </span>
+  );
+}
+
+type SliderProps = {
+  value: number; min: number; max: number; step?: number; unit?: string;
+  onInput: (v: number) => void; onCommit: (v: number) => Promise<unknown> | void;
+  disabled?: boolean; reason?: string; label: string;
+};
+export function Slider({ value, min, max, step = 1, unit, onInput, onCommit, disabled, reason, label }: SliderProps) {
+  const { dis, why } = useLock(disabled, reason);
+  const id = useId();
+  const [local, setLocal] = useState(value);
+  const st = useRef({ dragging: false, releasedAt: -Infinity });
+  const commit = useRef(onCommit);
+  commit.current = onCommit;
+  const sender = useMemo(() => createSender<number>((v) => Promise.resolve(commit.current(v))), []);
+  const [, tick] = useState(0);
+
+  // accept remote values only when not dragging and past the echo hold
+  useEffect(() => {
+    if (acceptRemote(Date.now(), st.current.dragging, st.current.releasedAt)) { setLocal(value); return; }
+    if (st.current.dragging) return;
+    const t = setTimeout(() => { setLocal(value); tick((n) => n + 1); }, 800 - (Date.now() - st.current.releasedAt));
+    return () => clearTimeout(t);
+  }, [value]);
+
+  const set = (v: number) => { setLocal(v); onInput(v); sender.push(v); };
+  const p = max > min ? ((local - min) / (max - min)) * 100 : 0;
+  const u = unit ? ` ${unit}` : '';
+  const hold = () => { st.current.dragging = true; };
+  const release = () => { st.current.dragging = false; st.current.releasedAt = Date.now(); };
+  return (
+    <div class={`sl${dis ? ' is-dis' : ''}`} title={why}>
+      <div class="rowtop">
+        <label for={id}>{label}</label>
+        <span class="num" aria-hidden="true">{local}{u}</span>
+      </div>
+      <input
+        id={id}
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={local}
+        disabled={dis}
+        aria-valuetext={`${local}${u}`}
+        ref={(el) => el?.style.setProperty('--p', `${p}%`)}
+        onPointerDown={hold}
+        onPointerUp={release}
+        onPointerCancel={release}
+        onKeyDown={(e) => {
+          if (e.key === 'PageUp' || e.key === 'PageDown') {
+            e.preventDefault();
+            st.current.releasedAt = Date.now();
+            set(Math.min(max, Math.max(min, local + (e.key === 'PageUp' ? 10 : -10))));
+          }
+        }}
+        onInput={(e) => set(Number((e.currentTarget as HTMLInputElement).value))}
+        onChange={() => { release(); }}
+      />
+      {why && <p class="help">{why}</p>}
+    </div>
+  );
+}
+
+type SegProps<T extends string | number> = { options: [T, string][]; value: T; onChange: (v: T) => void; name: string; scroll?: boolean; label?: string; disabled?: boolean; reason?: string };
+export function Segmented<T extends string | number>({ options, value, onChange, name, scroll, label, disabled, reason }: SegProps<T>) {
+  const { dis, why } = useLock(disabled, reason);
+  return (
+    <div class={`seg${scroll ? ' scroll' : ''}`} role="radiogroup" aria-label={label ?? name} title={why}>
+      {options.map(([v, text]) => (
+        <label key={String(v)}>
+          <input type="radio" name={name} checked={v === value} disabled={dis} onChange={() => onChange(v)} />
+          <span>{text}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+type BtnProps = Omit<preact.ButtonHTMLAttributes<HTMLButtonElement>, 'icon'> & { kind?: 'primary' | 'secondary' | 'danger'; busy?: boolean; icon?: ComponentChildren; block?: boolean; reason?: string };
+export function Button({ kind = 'secondary', busy, icon, block, reason, children, disabled, class: cls, ...rest }: BtnProps) {
+  const cname = kind === 'primary' ? 'pri' : kind === 'danger' ? 'dan' : 'sec';
+  return (
+    <button
+      type="button"
+      {...rest}
+      class={`btn ${cname}${block ? ' block' : ''}${cls ? ` ${cls}` : ''}`}
+      disabled={disabled || busy}
+      aria-busy={busy || undefined}
+      title={disabled && reason ? reason : rest.title}
+    >
+      {busy ? <i class="spin" aria-hidden="true" /> : icon}
+      {children}
+    </button>
+  );
+}
+
+type FieldBase = { label: string; error?: string; helper?: string };
+function Field({ label, error, helper, id, children }: FieldBase & { id: string; children: ComponentChildren }) {
+  return (
+    <div class={`field${error ? ' err' : ''}`}>
+      <label class="fl" for={id}>{label}</label>
+      {children}
+      {error && <p class="errmsg" id={`${id}-e`}><IconWarning />{error}</p>}
+      {helper && <p class="help" id={`${id}-h`}>{helper}</p>}
+    </div>
+  );
+}
+const described = (id: string, error?: string, helper?: string) => [error && `${id}-e`, helper && `${id}-h`].filter(Boolean).join(' ') || undefined;
+
+export function TextField({ label, error, helper, ...rest }: FieldBase & preact.InputHTMLAttributes<HTMLInputElement>) {
+  const id = useId();
+  return (
+    <Field {...{ label, error, helper, id }}>
+      <input {...rest} id={id} class="inp" aria-invalid={error ? true : undefined} aria-describedby={described(id, error, helper)} />
+    </Field>
+  );
+}
+export function Select({ label, error, helper, children, ...rest }: FieldBase & preact.SelectHTMLAttributes<HTMLSelectElement>) {
+  const id = useId();
+  return (
+    <Field {...{ label, error, helper, id }}>
+      <div class="selwrap">
+        <select {...rest} id={id} class="inp" aria-invalid={error ? true : undefined} aria-describedby={described(id, error, helper)}>{children}</select>
+        <IconChevr class="ic" />
+      </div>
+    </Field>
+  );
+}
+export function Textarea({ label, error, helper, ...rest }: FieldBase & preact.TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  const id = useId();
+  return (
+    <Field {...{ label, error, helper, id }}>
+      <textarea {...rest} id={id} class="inp" aria-invalid={error ? true : undefined} aria-describedby={described(id, error, helper)} />
+    </Field>
+  );
+}
