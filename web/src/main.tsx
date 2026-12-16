@@ -13,6 +13,7 @@ import { Now } from './screens/Now';
 import { Library } from './screens/library/Library';
 import { Health } from './screens/Health';
 import { System } from './screens/System';
+import { Notify } from './screens/Notify';
 import './styles/tokens.css';
 import './styles/base.css';
 import './styles/components.css';
@@ -67,6 +68,7 @@ function App() {
   return (
     <Shell route={route} retryNow={retryNow}>
       {route.name === 'setup' ? <Setup /> : route.name === 'pair' ? <Pair /> : route.name === 'library' ? <Library tab={route.tab} id={route.id} /> : route.name === 'health' ? <Health /> : route.name === 'system' ? <System /> : <Now />}
+      {route.name !== 'setup' && route.name !== 'pair' && <Notify open={parsed.notify} onClose={() => { if (location.hash === '#/notify') location.hash = '#/'; }} />}
     </Shell>
   );
 }
