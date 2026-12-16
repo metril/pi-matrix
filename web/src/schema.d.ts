@@ -373,6 +373,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/network": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_network"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/reboot": {
         parameters: {
             query?: never;
@@ -412,7 +428,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["get_ssh_key"];
         put: operations["put_ssh_key"];
         post?: never;
         delete: operations["delete_ssh_key"];
@@ -676,6 +692,17 @@ export interface components {
             bytes: number;
             /** Format: int32 */
             items: number;
+        };
+        /** @enum {string} */
+        NetInterface: "ethernet" | "wifi" | "none";
+        NetworkStatus: {
+            country?: string | null;
+            interface: components["schemas"]["NetInterface"];
+            ipv4?: string | null;
+            /** Format: int32 */
+            signal_pct?: number | null;
+            ssid?: string | null;
+            timezone?: string | null;
         };
         Notification: {
             color?: components["schemas"]["Rgb"];
@@ -996,9 +1023,19 @@ export interface components {
         };
         /** @enum {string} */
         Source: "override" | "notification" | "page" | "playlist" | "content";
+        SshKeyInfo: {
+            comment: string;
+            /** @description `SHA256:...`, as printed by `ssh-keygen -l` */
+            fingerprint: string;
+            type: string;
+        };
         SshKeys: {
             /** @description authorized_keys text, one key per line (at most 10) */
             keys: string;
+        };
+        SshStatus: {
+            enabled: boolean;
+            keys: components["schemas"]["SshKeyInfo"][];
         };
         /** @description Snapshot of Pi health figures. */
         Stats: {
@@ -2346,6 +2383,33 @@ export interface operations {
             };
         };
     };
+    get_network: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkStatus"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     reboot: {
         parameters: {
             query?: never;
@@ -2437,6 +2501,33 @@ export interface operations {
             };
             /** @description Does not fit the quotas */
             507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_ssh_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SshStatus"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
