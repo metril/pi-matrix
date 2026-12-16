@@ -18,6 +18,22 @@ fn paths() -> (tempfile::TempDir, OsPaths) {
     (d, p)
 }
 
+#[test]
+fn hostname_prefers_state_file() {
+    let (_d, p) = paths();
+    fs::write(p.state.join("hostname"), "lyssa\n").unwrap();
+    assert_eq!(current_hostname(&p), "lyssa");
+}
+
+#[test]
+fn hostname_invalid_state_falls_back() {
+    let (_d, p) = paths();
+    fs::write(p.state.join("hostname"), "../x\n").unwrap();
+    let h = current_hostname(&p);
+    assert_ne!(h, "../x");
+    assert!(!h.is_empty());
+}
+
 fn wifi(ssid: &str, psk: &str) -> Option<WifiCreds> {
     Some(WifiCreds {
         ssid: ssid.into(),

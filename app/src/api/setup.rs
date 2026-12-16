@@ -38,7 +38,7 @@ struct SetupState {
 pub(crate) struct Setup(Mutex<SetupState>);
 
 impl Setup {
-    fn active(&self) -> bool {
+    pub(crate) fn active(&self) -> bool {
         lock(&self.0).code.is_some()
     }
 }
