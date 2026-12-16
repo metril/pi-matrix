@@ -1,0 +1,37 @@
+import { expect, test, vi } from 'vitest';
+import { render } from 'preact-render-to-string';
+import { System, connText, sshText } from '../src/screens/System';
+import { AppCtx, createStore } from '../src/lib/store';
+
+const health = { hostname: 'unit', ok: true, setup_mode: false, unit_id: 'u1', version: '1.4.0' } as never;
+vi.stubGlobal('fetch', () => new Promise(() => {}));
+
+function html(cap = 50) {
+  const full = {
+    panel: { on: true, brightness: 80, brightness_cap: cap, white_balance: [1, 0.9, 0.8], content: { type: 'off' } },
+    update: { auto: true, state: 'idle', installed: '1.4.0', latest: '1.4.0' },
+  } as never;
+  const st = createStore();
+  st.set({ health, full, conn: { kind: 'live' } as never });
+  return render(<AppCtx.Provider value={st}><System /></AppCtx.Provider>);
+}
+
+test('cap above 50 shows warning', () => {
+  expect(html(70)).toContain('Above 50');
+  expect(html(50)).not.toContain('Above 50');
+});
+test('static copy and update state', () => {
+  const h = html();
+  expect(h).toContain('Maximum panel brightness.');
+  expect(h).toContain('Up to date');
+  expect(h).toContain('Forget this browser');
+  expect(h).toContain('Reboot unit');
+});
+
+test('network and ssh status text', () => {
+  expect(connText({ interface: 'wifi', ssid: 'HomeNet', signal_pct: 72 })).toBe('Wi-Fi HomeNet, 72 %');
+  expect(connText({ interface: 'ethernet' })).toBe('Ethernet');
+  expect(connText({ interface: 'none' })).toBe('Not connected');
+  expect(sshText({ enabled: false, keys: [] })).toBe('Off');
+  expect(sshText({ enabled: true, keys: [{}, {}] as never })).toBe('On, 2 keys');
+});
