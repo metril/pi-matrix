@@ -31,19 +31,22 @@ const remember = (k: string, b: Blob) => {
 
 async function decode(b: Blob): Promise<Uint8ClampedArray> {
   const bmp = await createImageBitmap(b);
-  const c = document.createElement('canvas');
-  c.width = W;
-  c.height = H;
-  const x = c.getContext('2d', { willReadFrequently: true })!;
-  x.drawImage(bmp, 0, 0, W, H);
-  bmp.close?.();
-  return x.getImageData(0, 0, W, H).data;
+  try {
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    const x = c.getContext('2d', { willReadFrequently: true })!;
+    x.drawImage(bmp, 0, 0, W, H);
+    return x.getImageData(0, 0, W, H).data;
+  } finally {
+    bmp.close?.();
+  }
 }
 
 const hhmmss = (t: number) => new Date(t).toTimeString().slice(0, 8);
-const offColor = () => "rgba(255,255,255,.065)";
+const offColor = () => getComputedStyle(document.documentElement).getPropertyValue('--led-off').trim() || 'rgba(255,255,255,.06)';
 
-function Canvas({ src, size, names, label }: { src: LedSource; size: 'hero' | 'thumb'; names: Record<string, string>; label?: string }) {
+function Canvas({ src, size, names, label, paused }: { src: LedSource; size: 'hero' | 'thumb'; names: Record<string, string>; label?: string; paused?: boolean }) {
   const cv = useRef<HTMLCanvasElement>(null);
   const px = useRef<Uint8ClampedArray | null>(null);
   const [status, setStatus] = useState<Status>('loading');
@@ -53,6 +56,11 @@ function Canvas({ src, size, names, label }: { src: LedSource; size: 'hero' | 't
   const display = useApp((s) => s.full?.display);
   const offline = useApp((s) => s.conn.kind !== 'live');
   const off = panelOn === false;
+  const offRef = useRef(off);
+  offRef.current = off;
+  const seq = useRef(0);
+  const alive = useRef(true);
+  useEffect(() => () => void (alive.current = false), []);
   const thumb = size === 'thumb';
 
   const paint = () => {
@@ -63,14 +71,22 @@ function Canvas({ src, size, names, label }: { src: LedSource; size: 'hero' | 't
       el.width = pitch * W;
       el.height = pitch * H;
     }
-    drawDots(el.getContext('2d')!, off ? null : px.current, pitch, { offColor: offColor(), glow: !thumb });
+    drawDots(el.getContext('2d')!, offRef.current ? null : px.current, pitch, { offColor: offColor(), glow: !thumb });
   };
   const show = async (b: Blob) => {
-    px.current = await decode(b);
+    const n = ++seq.current;
+    const d = await decode(b);
+    if (!alive.current || n !== seq.current) return;
+    px.current = d;
     setStatus('ok');
     setLast(Date.now());
     paint();
   };
+
+  const offRefs = useRef({ offline, paused: !!paused });
+  offRefs.current = { offline, paused: !!paused };
+  const syncRef = useRef<() => void>(() => {});
+  useEffect(() => syncRef.current(), [offline, paused]);
 
   const key = src.mode === 'page' ? JSON.stringify(src.page) : '';
   useEffect(() => {
@@ -109,8 +125,8 @@ function Canvas({ src, size, names, label }: { src: LedSource; size: 'hero' | 't
       };
     }
     const poller = createPoller({
-      fetch: async () => {
-        const r = await client.GET('/preview', { params: { query: { scale: 1 } }, parseAs: 'blob' });
+      fetch: async (signal) => {
+        const r = await client.GET('/preview', { params: { query: { scale: 1 } }, parseAs: 'blob', signal });
         if (!r.data) throw new Error('preview');
         return r.data as Blob;
       },
@@ -119,11 +135,13 @@ function Canvas({ src, size, names, label }: { src: LedSource; size: 'hero' | 't
       visible: () => !document.hidden,
     });
     let onScreen = true;
-    const sync = () => poller.setVisible(onScreen && !document.hidden);
+    const sync = () => poller.setVisible(onScreen && !document.hidden && !offRefs.current.offline && !offRefs.current.paused);
+    syncRef.current = sync;
     const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver((es) => { onScreen = es[es.length - 1].isIntersecting; sync(); }) : null;
     if (cv.current) io?.observe(cv.current);
     document.addEventListener('visibilitychange', sync);
     poller.start();
+    sync();
     return () => {
       dead = true;
       poller.stop();
@@ -141,15 +159,14 @@ function Canvas({ src, size, names, label }: { src: LedSource; size: 'hero' | 't
     return () => ro.disconnect();
   }, [off]);
 
-  const stale = src.mode === 'live' && offline && status === 'ok';
+  const stale = src.mode === 'live' && offline && last > 0;
   const aria = label ?? previewLabel(display, names);
   return (
     <div class={`led led-${size}${stale ? ' led-stale' : ''}`}>
       <canvas ref={cv} role="img" aria-label={aria} class="led-cv" />
-      {status === 'loading' && !thumb && <span class="chip led-chip">Loading</span>}
-      {off && status !== 'error' && <span class="chip led-chip">Panels off</span>}
+      {off && status !== 'error' && <span class="chip led-chip led-mid">Panels off</span>}
       {(status === 'error' || status === 'unavailable') && <span class="chip led-chip">Preview unavailable</span>}
-      {status === 'unavailable' && msg && <p class="led-cap">Preview unavailable: {msg}</p>}
+      {status === 'unavailable' && msg && <span class="led-cap">Preview unavailable: {msg}</span>}
       {stale && last > 0 && <span class="chip led-chip">Last frame {hhmmss(last)}</span>}
     </div>
   );
@@ -164,7 +181,7 @@ export function LedPreview(p: { src: LedSource; size?: 'hero' | 'thumb'; names?:
   return (
     <>
       <button type="button" class="led-btn" aria-label={`Enlarge: ${title}`} onClick={() => setOpen(true)}>
-        <Canvas src={p.src} size={size} names={names} label={p.label} />
+        <Canvas src={p.src} size={size} names={names} label={p.label} paused={open} />
       </button>
       <Sheet open={open} onClose={() => setOpen(false)} title="Preview">
         {open && <Canvas src={p.src} size="hero" names={names} label={p.label} />}

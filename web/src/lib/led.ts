@@ -23,6 +23,7 @@ function offDots(pitch: number, color: string): HTMLCanvasElement {
     }
   x.fill();
   offCache.set(k, c);
+  if (offCache.size > 2) offCache.delete(offCache.keys().next().value as string);
   return c;
 }
 
@@ -78,15 +79,17 @@ export function drawDots(ctx: CanvasRenderingContext2D, px: Uint8ClampedArray | 
 }
 
 export interface PollerOpts {
-  fetch: () => Promise<Blob>;
+  fetch: (signal: AbortSignal) => Promise<Blob>;
   onFrame: (b: Blob) => void;
   onError: () => void;
   delayMs?: number;
+  timeoutMs?: number;
   visible: () => boolean;
 }
 /** Sequential poller: next request `delayMs` after the previous response; idle while hidden. */
 export function createPoller(o: PollerOpts) {
   const delay = o.delayMs ?? 1000;
+  const timeout = o.timeoutMs ?? 5000;
   let on = false;
   let vis = true;
   let busy = false;
@@ -96,12 +99,15 @@ export function createPoller(o: PollerOpts) {
     timer = undefined;
     if (!can() || busy) return;
     busy = true;
+    const ac = new AbortController();
+    const to = setTimeout(() => ac.abort(), timeout);
     try {
-      const b = await o.fetch();
+      const b = await o.fetch(ac.signal);
       if (on) o.onFrame(b);
     } catch {
       if (on) o.onError();
     }
+    clearTimeout(to);
     busy = false;
     if (on && can()) timer = setTimeout(tick, delay);
   };
