@@ -889,3 +889,23 @@ fn ssh_status_lists_fingerprints() {
     let s = ssh_status(&p);
     assert!(!s.enabled && s.keys.is_empty());
 }
+
+#[test]
+fn output_deadline_kills_overlong_command() {
+    use std::time::{Duration, Instant};
+    let t = Instant::now();
+    let e = CommandOps
+        .output_deadline(&["sleep", "30"], Duration::from_millis(200))
+        .unwrap_err();
+    assert!(e.contains("timed out"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(5));
+    assert_eq!(
+        CommandOps
+            .output_deadline(&["echo", "hi"], Duration::from_secs(5))
+            .unwrap(),
+        "hi\n"
+    );
+    assert!(CommandOps
+        .output_deadline(&["false"], Duration::from_secs(5))
+        .is_err());
+}
