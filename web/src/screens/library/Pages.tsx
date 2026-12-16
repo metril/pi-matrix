@@ -8,6 +8,14 @@ import { href } from '../../lib/router';
 import { useApp } from '../../lib/store';
 
 type P = { pages: Page[] | null; limit: number; error: boolean; onRetry: () => void; current?: string };
+/** While the editor has unsaved edits, row/New links don't navigate; the bar is highlighted instead. */
+function guard(e: MouseEvent) {
+  const bar = document.querySelector('.unsaved');
+  if (!bar || !(e.target as Element).closest('a')) return;
+  e.preventDefault();
+  bar.classList.add('flash');
+  setTimeout(() => bar.classList.remove('flash'), 1200);
+}
 const NEW = href({ name: 'library', tab: 'pages', id: 'new' });
 
 export function PagesView({ pages, limit, error, onRetry, current }: P) {
@@ -15,7 +23,7 @@ export function PagesView({ pages, limit, error, onRetry, current }: P) {
   const names = nameMaps().pages;
   const add = (cls: string) => <a class={`btn ${cls}`} href={NEW}>New page</a>;
   return (
-    <div>
+    <div onClick={guard}>
       <div class="lhead">
         <h1 class="title">{pages ? `${pages.length} of ${limit} pages` : 'Pages'}</h1>
         {full ? <Button kind="primary" disabled>New page</Button> : add('pri')}

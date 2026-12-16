@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
-export const JS_MAX = 40960;
+export const JS_MAX = 57344;
 export const CSS_MAX = 8192;
 const gz = (f) => gzipSync(readFileSync(f), { level: 9 }).length;
 

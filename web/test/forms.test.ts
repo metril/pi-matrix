@@ -84,3 +84,11 @@ test('pageSummary', () => {
   expect(pageSummary({ ...emptyPage('value'), duration_s: 10 })).toBe('Value, 10\u2009s');
   expect(pageSummary({ ...emptyPage('clock'), duration_s: 5 })).toBe('Clock, 5\u2009s');
 });
+
+import { samePage } from '../src/lib/forms';
+test('samePage ignores null and key order', () => {
+  const a = { ...emptyPage('text'), icon: null } as never;
+  const { icon: _i, ...rest } = emptyPage('text') as never as Record<string, unknown>;
+  expect(samePage(a, Object.fromEntries(Object.entries(rest).reverse()) as never)).toBe(true);
+  expect(samePage(a, { ...(a as object), text: 'x' } as never)).toBe(false);
+});
