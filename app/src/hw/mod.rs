@@ -6,6 +6,7 @@ pub mod fan_io;
 pub mod panel;
 #[cfg(feature = "hw")]
 pub mod strip;
+pub mod tuning;
 
 use crate::render::{Frame, STRIP_LEDS};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -22,22 +23,6 @@ pub trait Strip: Send {
     /// Show `px` at `brightness` (1..=255).
     fn show(&mut self, px: &[[u8; 3]; STRIP_LEDS], brightness: u8);
     fn off(&mut self);
-}
-
-/// Flags for the hzeller matrix library (linear output is set separately).
-pub fn default_panel_flags() -> Vec<String> {
-    [
-        "--led-gpio-mapping=regular",
-        "--led-rows=64",
-        "--led-cols=64",
-        "--led-chain=2",
-        "--led-slowdown-gpio=5",
-        "--led-panel-type=FM6126A",
-        "--led-pwm-lsb-nanoseconds=130",
-        "--led-no-drop-privs",
-    ]
-    .map(String::from)
-    .to_vec()
 }
 
 /// Drive the shifter OE (GPIO 26) and HUB75 OE (GPIO 18) high, hold ~100 ms, then
@@ -118,15 +103,6 @@ impl Strip for FakeStrip {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn default_flags_match_constraints() {
-        let f = super::default_panel_flags();
-        assert_eq!(f.len(), 8);
-        assert!(f.contains(&"--led-panel-type=FM6126A".to_string()));
-        assert!(f.contains(&"--led-chain=2".to_string()));
-        assert!(f.contains(&"--led-no-drop-privs".to_string()));
-    }
-
     #[cfg(not(feature = "hw"))]
     #[test]
     fn panels_off_errors_without_hw() {

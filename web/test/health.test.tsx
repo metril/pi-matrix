@@ -36,3 +36,8 @@ test('fan fault alert and history rows', () => {
   expect(h).toContain("Fan 2 isn't spinning. Check its cable.");
   expect(h).toContain('Under-voltage happened');
 });
+test('brightness limit tile', () => {
+  const h = html();
+  expect(h).toContain('Brightness limit');
+  expect(h).not.toContain('Dimmed by power limit');
+});
