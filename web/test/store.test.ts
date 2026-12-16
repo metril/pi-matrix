@@ -1,6 +1,7 @@
-import { expect, test } from 'vitest';
-import { applyEvent, fieldMsg, snap10, type FullState } from '../src/store';
-import type { Event } from '../src/ws';
+import { expect, test, vi } from 'vitest';
+import { applyEvent, fieldMsg, snap10, type FullState } from '../src/lib/store';
+import { createStore } from '../src/lib/store';
+import type { Event } from '../src/lib/ws';
 
 const base = {
   display: { queued: 0, source: 'content' },
@@ -41,7 +42,7 @@ test('field_msg_and_snap', () => {
   expect(snap10(200)).toBe(100);
 });
 
-import { buildContent, buildFanMode, throttledHistory, unmatchedMsg } from '../src/store';
+import { buildContent, buildFanMode, throttledHistory, unmatchedMsg } from '../src/lib/store';
 
 test('server_field_names_map_to_rows', () => {
   expect(fieldMsg({ field: 'content.id', message: 'm' }, 'content')).toBe('m');
@@ -70,4 +71,48 @@ test('build_content_and_fan_mode', () => {
 test('throttled_history_bits', () => {
   expect(throttledHistory(0)).toEqual([]);
   expect(throttledHistory((1 << 16) | (1 << 18))).toEqual(['under-voltage', 'throttled']);
+});
+
+const caps = { unit_id: 'u1' } as never;
+const health = { hostname: 'unit', ok: true, setup_mode: false, unit_id: 'u1', version: '1' } as never;
+
+test('library_event_bumps_libRev', () => {
+  const s = createStore();
+  s.apply({ type: 'full', data: base });
+  const r = s.get().libRev;
+  s.apply({ type: 'library', data: { revision: 3 } });
+  expect(s.get().libRev).toBe(r + 1);
+  expect(s.get().full!.library_revision).toBe(3);
+});
+
+test('reconnect_full_sets_toast', () => {
+  const s = createStore();
+  s.set({ health });
+  s.apply({ type: 'full', data: base });
+  expect(s.get().toast).toBeNull();
+  s.set({ conn: { kind: 'reconnecting', retryAt: 1, since: 0 } });
+  s.apply({ type: 'full', data: base });
+  expect(s.get().toast).toBe('Reconnected to unit');
+  s.set({ conn: { kind: 'live' }, toast: null, caps });
+  s.apply({ type: 'full', data: base });
+  expect(s.get().toast).toBeNull();
+});
+
+test('store_sub_notifies_and_unsubs', () => {
+  const s = createStore();
+  const f = vi.fn();
+  const un = s.sub(f);
+  s.set({ toast: 'x' });
+  un();
+  s.set({ toast: 'y' });
+  expect(f).toHaveBeenCalledTimes(1);
+});
+
+test('reset_clears_pending_reconnect_toast', () => {
+  const s = createStore();
+  s.set({ health });
+  s.set({ conn: { kind: 'reconnecting', retryAt: 1, since: 0 } });
+  s.reset();
+  s.apply({ type: 'full', data: base });
+  expect(s.get().toast).toBeNull();
 });
