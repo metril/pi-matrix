@@ -31,7 +31,7 @@ the app on `debian:bookworm` instead (change the base in `app/Dockerfile`).
 ## Outputs (`os/output/images/`)
 
 - `pi-matrix-rpi4-<version>.img.xz`: the card image (`<version>` is `git describe --tags --always --dirty`).
-- `pi-matrix-rpi4.raucb`: signed verity update bundle (contains `rootfs.erofs`; the kernel lives in the rootfs slot).
+- `pi-matrix-rpi4.raucb`: signed verity update bundle (contains the EROFS root as `rootfs.img`; the kernel lives in the rootfs slot).
 
 ## Flash
 

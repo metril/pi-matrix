@@ -33,7 +33,8 @@ xz -T0 -f -c "$images/pi-matrix-rpi4.img" >"$images/pi-matrix-rpi4-$PIM_VERSION.
 # RAUC bundle: verity format, signed, then checked against the image keyring.
 : "${RAUC_KEY:?RAUC_KEY not set}" "${RAUC_CERT:?RAUC_CERT not set}" "${RAUC_KEYRING:?RAUC_KEYRING not set}"
 mkdir "$work/bundle"
-cp "$images/rootfs.erofs" "$work/bundle/rootfs.erofs"
+# RAUC picks the image type from the extension; raw slots take *.img, not *.erofs.
+cp "$images/rootfs.erofs" "$work/bundle/rootfs.img"
 sed "s/@VERSION@/$PIM_VERSION/" "$here/rauc/manifest.raucm.in" >"$work/bundle/manifest.raucm"
 rm -f "$images/pi-matrix-rpi4.raucb"
 rauc bundle --cert "$RAUC_CERT" --key "$RAUC_KEY" "$work/bundle" "$images/pi-matrix-rpi4.raucb"
