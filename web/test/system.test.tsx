@@ -42,3 +42,17 @@ test('withGain keeps earlier channel edits', async () => {
   const a = withGain([1, 1, 1], 0, 80);
   expect(withGain(a, 2, 70)).toEqual([0.8, 1, 0.7]);
 });
+
+test('shut-down overlay replaces the shell and keeps the unit name', async () => {
+  const { Shell } = await import('../src/components/Shell');
+  const st = createStore();
+  st.set({ health, power: 'pending' });
+  const r = (route: never) => render(<AppCtx.Provider value={st}><Shell route={route}>x</Shell></AppCtx.Provider>);
+  const route = { name: 'now' } as never;
+  expect(r(route)).toContain('Shutting down');
+  st.set({ power: 'off' });
+  const h = r(route);
+  expect(h).toContain('Unit is shut down.');
+  expect(h).toContain("It's safe to unplug.");
+  expect(h).not.toContain('Reconnecting');
+});
