@@ -7,8 +7,8 @@ import { LedPreview } from '../../components/LedPreview';
 import { MediaPicker } from '../../components/MediaPicker';
 import { Skeleton } from '../../components/misc';
 import { errorText, referrerText } from '../../lib/copy';
-import { DURATION, emptyPage, isFieldError, NAME_MAX, PAGE_TYPES, uniqueId, validatePage, withPoints, type FieldError, type Page, type PageType } from '../../lib/forms';
-import { nameMaps, useLibrary } from '../../lib/library';
+import { DURATION, emptyPage, isFieldError, NAME_MAX, PAGE_TYPES, samePage, uniqueId, validatePage, withPoints, type FieldError, type Page, type PageType } from '../../lib/forms';
+import { nameMaps, patchPages, useLibrary } from '../../lib/library';
 import { putPanel } from '../../lib/panel';
 import { href } from '../../lib/router';
 import { AppCtx, fieldMsg, unmatchedMsg, useUnitName } from '../../lib/store';
@@ -16,6 +16,7 @@ import { AppCtx, fieldMsg, unmatchedMsg, useUnitName } from '../../lib/store';
 type D = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const FIELDS = ['id', 'name', 'duration_s', 'text', 'label', 'value', 'unit', 'icon', 'media', 'percent', 'points', 'min', 'max', 'color', 'bar'];
+const CLOCK = { h24: '24-hour', seconds: 'Show seconds', date: 'Show date' };
 const list = href({ name: 'library', tab: 'pages' });
 
 type FP = { saved: Page | null; existing: string[]; onSaved: () => void; onClose: () => void };
@@ -31,7 +32,7 @@ export function PageForm({ saved: saved0, existing, onSaved, onClose }: FP) {
   const d = draft as D;
   const eff = withPoints(draft, pts);
   const page = isFieldError(eff) ? draft : eff;
-  const dirty = !saved || isFieldError(eff) || JSON.stringify(page) !== JSON.stringify(saved);
+  const dirty = !saved || isFieldError(eff) || !samePage(page, saved);
   const set = (patch: D) => { setDraft({ ...draft, ...patch } as Page); setErr(null); };
   const e = (k: string) => (err ? fieldMsg(err, k) : undefined);
 
@@ -56,7 +57,10 @@ export function PageForm({ saved: saved0, existing, onSaved, onClose }: FP) {
     const r = await client.PUT('/pages/{id}', { params: { path: { id: p.id } }, body: p }).catch(() => null);
     setBusy('');
     if (r?.data) {
-      setSaved(r.data); setDraft(r.data); st.set({ toast: 'Page saved' }); onSaved();
+      setSaved(r.data); setDraft(r.data); st.set({ toast: 'Page saved' });
+      const pg = r.data;
+      patchPages((a) => (a.some((x) => x.id === pg.id) ? a.map((x) => (x.id === pg.id ? pg : x)) : [...a, pg]));
+      onSaved();
       if (!saved) location.hash = href({ name: 'library', tab: 'pages', id: r.data.id });
     } else if (r?.response.status === 422) setErr(r.error as FieldError);
     else st.set({ toast: errorText('page', r?.response.status ?? 'network', unit) });
@@ -65,7 +69,7 @@ export function PageForm({ saved: saved0, existing, onSaved, onClose }: FP) {
   async function del() {
     if (!saved) return;
     const r = await client.DELETE('/pages/{id}', { params: { path: { id: saved.id } } }).catch(() => null);
-    if (r && r.response.ok) { st.set({ toast: 'Page deleted' }); onSaved(); location.hash = list; return; }
+    if (r && r.response.ok) { st.set({ toast: 'Page deleted' }); patchPages((a) => a.filter((x) => x.id !== saved.id)); onSaved(); location.hash = list; return; }
     const refs = (r?.error as { referrers?: string[] } | undefined)?.referrers ?? [];
     const names = nameMaps().playlists;
     st.set({ toast: errorText('delete', r?.response.status ?? 'network', unit, { referrers: referrerText(refs, names) }) });
@@ -95,6 +99,7 @@ export function PageForm({ saved: saved0, existing, onSaved, onClose }: FP) {
             <>
               {text('label', 'Label', 32)}
               <Slider label="Percent" unit="%" min={0} max={100} value={d.percent} onInput={(v) => set({ percent: v })} onCommit={() => {}} />
+              <TextField label="Percent (0-100)" type="number" inputMode="decimal" min={0} max={100} value={d.percent} error={e('percent')} onInput={(ev) => set({ percent: Math.min(100, Math.max(0, Number(ev.currentTarget.value))) })} />
               {colour('color', 'Text colour')}
               {colour('bar', 'Bar colour')}
             </>
@@ -111,8 +116,8 @@ export function PageForm({ saved: saved0, existing, onSaved, onClose }: FP) {
           {draft.type === 'clock' && (
             <>
               {(['h24', 'seconds', 'date'] as const).map((k) => (
-                <Row key={k} label={{ h24: '24-hour', seconds: 'Show seconds', date: 'Show date' }[k]}>
-                  <Toggle label={k} checked={d[k]} onChange={(v) => set({ [k]: v })} />
+                <Row key={k} label={CLOCK[k]}>
+                  <Toggle label={CLOCK[k]} checked={d[k]} onChange={(v) => set({ [k]: v })} />
                 </Row>
               ))}
               {colour('color', 'Colour')}
@@ -140,7 +145,7 @@ export function PageForm({ saved: saved0, existing, onSaved, onClose }: FP) {
 }
 
 export function PageEditor({ id }: { id: string }) {
-  const lib = useLibrary(['pages']);
+  const lib = useLibrary(['pages', 'playlists']);
   if (!lib.pages) return lib.error ? <p class="help">Couldn't load pages. <button type="button" class="btn ghost" onClick={lib.reload}>Retry</button></p> : <Skeleton rows={4} />;
   const existing = lib.pages.map((p) => p.id);
   const cur = id === 'new' ? null : lib.pages.find((p) => p.id === id);

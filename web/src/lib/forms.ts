@@ -139,3 +139,14 @@ export function uniqueId(name: string, existing: string[]): string {
 export function pageSummary(p: Page): string {
   return `${p.type.charAt(0).toUpperCase()}${p.type.slice(1)}, ${p.duration_s ?? DURATION.def} s`;
 }
+
+/** Shared cap on preview/thumbnail/media requests so a Pi is never flooded. */
+export const netLimit = limiter(4);
+
+const norm = (v: unknown): unknown =>
+  Array.isArray(v) ? v.map(norm)
+    : v && typeof v === 'object'
+      ? Object.fromEntries(Object.entries(v).filter(([, x]) => x != null).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, norm(x)]))
+      : v;
+/** Equal ignoring null/undefined fields and key order. */
+export const samePage = (a: Page, b: Page): boolean => JSON.stringify(norm(a)) === JSON.stringify(norm(b));

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { client } from '../lib/api';
+import { netLimit } from '../lib/forms';
 import { createPoller, drawDots, H, pitchFor, W } from '../lib/led';
 import { useApp } from '../lib/store';
 import type { components } from '../schema.d.ts';
@@ -105,8 +106,9 @@ function Canvas({ src, size, names, label, paused }: { src: LedSource; size: 'he
       setStatus('loading');
       const t = setTimeout(async () => {
         try {
-          const r = await client.POST('/preview', { params: { query: { scale: 1 } }, body: src.page, parseAs: 'blob' });
-          if (dead) return;
+          const run = () => (dead ? null : client.POST('/preview', { params: { query: { scale: 1 } }, body: src.page, parseAs: 'blob' }));
+          const r = await (thumb ? netLimit(async () => run()) : run());
+          if (!r || dead) return;
           if (r.response.status === 422) {
             const e = r.error as unknown as { message?: string } | undefined;
             setMsg(e?.message ?? '');
