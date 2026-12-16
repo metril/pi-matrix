@@ -22,6 +22,7 @@ export function applyEvent(s: FullState, e: Event): FullState {
     case 'power': return { ...s, power: e.data };
     case 'power_settings': return { ...s, power_settings: e.data };
     case 'display': return { ...s, display: e.data };
+    case 'update': return { ...s, update: e.data };
     case 'library': return { ...s, library_revision: e.data.revision };
     default: return s;
   }

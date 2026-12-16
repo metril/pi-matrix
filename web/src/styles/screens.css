@@ -66,3 +66,10 @@
 .disc{margin-top:12px}.disc summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:500}
 .ctab{width:100%;border-collapse:collapse}.ctab th{font:var(--t-small);color:var(--text-2);text-align:left;padding:4px}.ctab td{padding:4px}
 .hist{list-style:none;margin:0;padding:0}.hist li{display:flex;align-items:center;gap:8px;min-height:32px;color:var(--warn)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;overflow-wrap:anywhere}
+textarea.inp.mono{font-size:13px}
+.acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.restart{min-height:70vh;display:flex;flex-direction:column;justify-content:center;gap:12px;text-align:center;align-items:center}
+.meter.ind i{width:40%;animation:ind 1.2s ease-in-out infinite alternate}
+@keyframes ind{to{transform:translateX(150%)}}
+@media (prefers-reduced-motion:reduce){.meter.ind i{animation:none}}

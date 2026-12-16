@@ -29,7 +29,7 @@ const browserZone = () => {
 
 export function Setup({ embedded = false, initial, onDone }: Props) {
   const name = useUnitName();
-  const unitHost = useApp((s) => s.health?.hostname) || 'lyssa';
+  const unitHost = useApp((s) => s.health?.hostname) || 'pi-matrix';
   const [d, setD] = useState<SetupDraft>(() => ({
     useWifi: initial ? initial.interface !== 'ethernet' : true,
     ssid: initial?.ssid ?? '',
