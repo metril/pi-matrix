@@ -140,8 +140,8 @@ function Canvas({ src, size, names, label, paused }: { src: LedSource; size: 'he
     const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver((es) => { onScreen = es[es.length - 1].isIntersecting; sync(); }) : null;
     if (cv.current) io?.observe(cv.current);
     document.addEventListener('visibilitychange', sync);
-    poller.start();
     sync();
+    poller.start();
     return () => {
       dead = true;
       poller.stop();
