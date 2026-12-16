@@ -1,5 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { IconBell, IconLayers, IconList, IconLock, IconPlay, IconWarning } from '../icons';
+import { TS } from '../lib/format';
 import type { components } from '../schema.d.ts';
 
 export function Skeleton({ rows }: { rows: number }) {
@@ -21,7 +22,7 @@ export function EmptyState({ icon, text, action }: { icon: ComponentChildren; te
 }
 
 type Level = 'warn' | 'danger';
-type TileP = { icon?: ComponentChildren; label: string; value: string | number | null; unit?: string; level?: Level; reason?: string; spark?: number[] };
+type TileP = { icon?: ComponentChildren; label: string; value: string | number | null; unit?: string; level?: Level; reason?: string; note?: string; spark?: number[] };
 
 function Spark({ data }: { data: number[] }) {
   const lo = Math.min(...data), hi = Math.max(...data), span = hi - lo || 1;
@@ -33,7 +34,7 @@ function Spark({ data }: { data: number[] }) {
   );
 }
 
-export function StatTile({ icon, label, value, unit, level, reason, spark }: TileP) {
+export function StatTile({ icon, label, value, unit, level, reason, note, spark }: TileP) {
   return (
     <div class={`tile${level ? ` ${level}` : ''}`}>
       <span class="tl">{icon}{label}</span>
@@ -41,6 +42,7 @@ export function StatTile({ icon, label, value, unit, level, reason, spark }: Til
         ? <span class="tv">Not available</span>
         : <span class="tv">{value}{unit && <span class="tu">{` ${unit}`}</span>}</span>}
       {level && reason && <span class="th"><IconWarning size={14} /> {reason}</span>}
+      {note && !(level && reason) && <span class="th">{note}</span>}
       {spark && spark.length > 1 && <Spark data={spark} />}
     </div>
   );
