@@ -6,10 +6,15 @@ import { Sheet } from '../../components/Sheet';
 import { ConfirmInline } from '../../components/ConfirmInline';
 import { IconImage, IconUpload } from '../../icons';
 import { client } from '../../lib/api';
-import { errorText, referrerText } from '../../lib/copy';
+import { errorText } from '../../lib/copy';
 import { nameMaps, patchMedia, useLibrary, type MediaInfo } from '../../lib/library';
-import { blobs, fetchBlob, preflight, uploadErrorText, uploadFile } from '../../lib/media';
+import { blobs, fetchBlob, mediaReferrers, preflight, uploadErrorText, uploadFile } from '../../lib/media';
 import { AppCtx, useApp, useUnitName } from '../../lib/store';
+
+async function refreshCaps(st: { set: (p: object) => void }) {
+  const r = await client.GET('/capabilities').catch(() => null);
+  if (r?.data) st.set({ caps: r.data });
+}
 
 const mb = (n: number) => `${(n / 1048576).toFixed(1).replace(/\.0$/, '')} MB`;
 
@@ -60,19 +65,19 @@ function Detail({ m, onClose }: { m: MediaInfo; onClose: () => void }) {
       blobs.delete(m.id);
       patchMedia((a) => a.filter((x) => x.id !== m.id));
       st.set({ toast: 'Image deleted' });
+      void refreshCaps(st);
       onClose();
       return;
     }
     const refs = (r?.error as { referrers?: string[] } | undefined)?.referrers ?? [];
-    const n = nameMaps();
-    st.set({ toast: errorText('delete', r?.response.status ?? 'network', unit, { referrers: referrerText(refs, { ...n.pages, ...n.playlists }) }) });
+    st.set({ toast: errorText('delete', r?.response.status ?? 'network', unit, { referrers: mediaReferrers(refs, nameMaps().pages) }) });
   }
   return (
     <>
       {blob ? <LedPreview src={{ mode: 'blob', blob }} label={m.name} /> : <div class="led led-hero" />}
       <dl class="meta">
         <dt>Name</dt><dd>{m.name}</dd>
-        <dt>Size</dt><dd>{m.width}x{m.height} px</dd>
+        <dt>Size</dt><dd>{m.width}×{m.height} px</dd>
         <dt>Frames</dt><dd>{m.frames}</dd>
         <dt>File</dt><dd>{mb(m.bytes)}</dd>
       </dl>
@@ -93,29 +98,34 @@ export function Media() {
   const caps = useApp((s) => s.caps);
   const host = useApp((s) => s.health?.hostname);
   const [rows, setRows] = useState<Row[]>([]);
+  const gone = useRef(false);
+  const ab = useRef<{ x?: XMLHttpRequest }>({});
+  useEffect(() => () => { gone.current = true; ab.current.x?.abort(); }, []);
   const [sel, setSel] = useState<string | null>(null);
   const items = lib.media;
   const cur = items?.find((m) => m.id === sel);
   const limit = caps?.limits.upload_bytes ?? 4 * 1024 * 1024;
   const accept = caps?.content_types.join(',') ?? 'image/png,image/gif,image/jpeg';
-  const set = (key: number, f: (r: Row) => Row) => setRows((a) => a.map((r) => (r.key === key ? f(r) : r)));
+  const set = (key: number, f: (r: Row) => Row) => !gone.current && setRows((a) => a.map((r) => (r.key === key ? f(r) : r)));
 
   async function upload(files: File[]) {
     for (const f of files) {
       const bad = preflight(f, limit);
       const key = ++seq;
-      if (bad) { setRows((a) => [...a, { key, name: f.name, p: 0, err: bad }]); continue; }
+      if (bad) { if (!gone.current) setRows((a) => [...a, { key, name: f.name, p: 0, err: bad }]); continue; }
+      if (gone.current) return;
       setRows((a) => [...a, { key, name: f.name, p: 0 }]);
-      const r = await uploadFile(f, (p) => set(key, (x) => ({ ...x, p })));
+      const r = await uploadFile(f, (p) => set(key, (x) => ({ ...x, p })), ab.current);
+      if (gone.current) return;
       const info = r.body as MediaInfo | null;
       if (r.status >= 200 && r.status < 300 && info?.id) {
         patchMedia((a) => [...a.filter((x) => x.id !== info.id), info]);
         setRows((a) => a.filter((x) => x.key !== key));
+        void refreshCaps(st);
       } else {
         set(key, (x) => ({ ...x, err: r.status === 0 ? errorText('media', 'network', host || 'this unit') : uploadErrorText(r.status, host) }));
       }
     }
-    if (lib.media === null) lib.reload();
   }
 
   const input = (cls: string, label: string) => (
