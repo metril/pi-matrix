@@ -66,6 +66,7 @@ export class RingBuffer {
     this.buf.push(v);
     if (this.buf.length > this.n) this.buf.shift();
   }
+  clear(): void { this.buf = []; }
   toArray(): number[] { return this.buf.slice(); }
   get length(): number { return this.buf.length; }
 }

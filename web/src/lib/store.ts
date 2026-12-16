@@ -104,6 +104,7 @@ export function createStore() {
     /** Session ended (token dropped): forget live data and any pending reconnect toast. */
     reset() {
       wasLost = false;
+      tempHistory.clear();
       set({ caps: null, full: null, conn: { kind: 'connecting' } });
     },
     sub(fn: () => void) {
