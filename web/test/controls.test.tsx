@@ -1,0 +1,31 @@
+import { expect, test } from 'vitest';
+import { render } from 'preact-render-to-string';
+import { Slider, Toggle } from '../src/components/controls';
+import { hexToRgb, rgbToHex } from '../src/components/ColourPicker';
+import { cleanCode } from '../src/components/CodeInput';
+import { QuotaBar } from '../src/components/misc';
+
+test('cleanCode', () => {
+  expect(cleanCode('4a8 2-9')).toBe('4829');
+  expect(cleanCode('12345678')).toBe('123456');
+});
+
+test('hex round trip', () => {
+  expect(hexToRgb('#FFB36B')).toEqual({ r: 255, g: 179, b: 107 });
+  expect(rgbToHex({ r: 255, g: 179, b: 107 }).toUpperCase()).toBe('#FFB36B');
+});
+
+test('QuotaBar levels', () => {
+  expect(render(<QuotaBar used={90} total={100} label="x" />)).toContain('warn');
+  expect(render(<QuotaBar used={96} total={100} label="x" />)).toContain('danger');
+  expect(render(<QuotaBar used={50} total={100} label="x" />)).not.toMatch(/warn|danger/);
+});
+
+test('Toggle is a switch', () => {
+  expect(render(<Toggle checked onChange={() => {}} label="Power" />)).toContain('role="switch"');
+});
+
+test('disabled Slider shows reason', () => {
+  const h = render(<Slider value={5} min={1} max={100} onInput={() => {}} onCommit={() => {}} disabled reason="Panels are off" label="Brightness" />);
+  expect(h).toContain('Panels are off');
+});
