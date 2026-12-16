@@ -1,5 +1,6 @@
 import { client } from './api';
-import { getToken } from './auth';
+import { getToken, onUnauthorized } from './auth';
+import { errorText, referrerText } from './copy';
 import { netLimit } from './forms';
 
 /** File name without its last extension, at most 64 characters. */
@@ -13,10 +14,13 @@ export function preflight(f: { name: string; size: number }, limit: number): str
 }
 
 export function uploadErrorText(status: number, host?: string | null): string {
-  if (status === 413) return 'Too large';
-  if (status === 422) return `Not an image ${host || 'this unit'} can show (use PNG, GIF or JPEG)`;
-  if (status === 507) return 'Storage full. Delete something first.';
+  if (status === 413 || status === 422 || status === 507) return errorText('media', status, host || 'this unit');
   return "Couldn't upload that. Try again.";
+}
+
+/** Media referrers are bare page ids (plus `panel`); name them for the 409 toast. */
+export function mediaReferrers(refs: string[], pages: Record<string, string>): string[] {
+  return refs.map((r) => (r === 'panel' || r.startsWith('playlist:') ? referrerText([r], {})[0] : `page ${pages[r] ?? r}`));
 }
 
 /** Runs async tasks with at most `max` in flight. */
@@ -40,28 +44,35 @@ export function createBlobQueue(max = 6): <T>(f: () => Promise<T>) => Promise<T>
 export const blobs = new Map<string, Blob>();
 
 /** Authenticated blob fetch through the shared network limit; null on failure. */
-export async function fetchBlob(id: string): Promise<Blob | null> {
+const pending = new Map<string, Promise<Blob | null>>();
+export function fetchBlob(id: string): Promise<Blob | null> {
   const hit = blobs.get(id);
-  if (hit) return hit;
-  try {
-    const r = await netLimit(() => client.GET('/media/{id}', { params: { path: { id } }, parseAs: 'blob' }));
-    if (r.data) blobs.set(id, r.data as Blob);
-    return (r.data as Blob | undefined) ?? null;
-  } catch {
-    return null;
+  if (hit) return Promise.resolve(hit);
+  let p = pending.get(id);
+  if (!p) {
+    p = netLimit(() => client.GET('/media/{id}', { params: { path: { id } }, parseAs: 'blob' }))
+      .then((r) => { if (r.data) blobs.set(id, r.data as Blob); return (r.data as Blob | undefined) ?? null; })
+      .catch(() => null)
+      .finally(() => pending.delete(id));
+    pending.set(id, p);
   }
+  return p;
 }
 
 /** POST /media with progress; resolves with status and parsed body. */
-export function uploadFile(f: File, onProgress: (p: number) => void): Promise<{ status: number; body: unknown }> {
+export function uploadFile(f: File, onProgress: (p: number) => void, abort?: { x?: XMLHttpRequest }): Promise<{ status: number; body: unknown }> {
   return new Promise((res) => {
     const x = new XMLHttpRequest();
+    if (abort) abort.x = x;
     x.open('POST', `/api/v1/media?name=${encodeURIComponent(uploadName(f.name))}`);
     const t = getToken();
     if (t) x.setRequestHeader('Authorization', `Bearer ${t}`);
     x.setRequestHeader('Content-Type', 'application/octet-stream');
     x.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
-    x.onload = () => { let body: unknown = null; try { body = JSON.parse(x.responseText); } catch { /* no body */ } res({ status: x.status, body }); };
+    x.onabort = () => res({ status: -1, body: null });
+    x.onload = () => {
+      if (x.status === 401) onUnauthorized();
+      let body: unknown = null; try { body = JSON.parse(x.responseText); } catch { /* no body */ } res({ status: x.status, body }); };
     x.onerror = () => res({ status: 0, body: null });
     x.send(f);
   });

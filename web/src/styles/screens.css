@@ -50,7 +50,7 @@
 .mg{grid-template-columns:repeat(2,minmax(0,1fr))}
 @media (min-width:600px){.mg{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media (min-width:960px){.mg{grid-template-columns:repeat(6,minmax(0,1fr))}}
-.mimg{position:relative;display:block;width:100%;aspect-ratio:2/1;padding:0;border:0;border-radius:8px;background:var(--bezel);cursor:pointer;overflow:hidden}
+.mimg{position:relative;display:block;width:100%;aspect-ratio:1/1;padding:0;border:0;border-radius:8px;background:var(--bezel);cursor:pointer;overflow:hidden}
 .mpx{display:block;width:100%;height:100%;object-fit:contain;image-rendering:pixelated}
 .mimg .chip{position:absolute;left:6px;bottom:6px}
 .mname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--t-small)}
