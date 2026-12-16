@@ -25,6 +25,7 @@ pub struct Backup {
     /// Always 1.
     pub format: u32,
     pub app_version: String,
+    #[serde(deserialize_with = "crate::settings::deserialize_migrated")]
     pub settings: Settings,
     pub library: Library,
     /// Persistent media only.

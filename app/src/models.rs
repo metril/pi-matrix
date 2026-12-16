@@ -90,6 +90,7 @@ impl Validate for Content {
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
 #[serde(rename_all = "snake_case", default)]
+// Keep `PanelUpdate` in sync when adding fields here.
 pub struct PanelSettings {
     pub on: bool,
     /// 1-100, relative to brightness_cap
