@@ -7,7 +7,7 @@ import { AppCtx, createStore } from '../src/lib/store';
 
 const wrap = (el: preact.JSX.Element) => {
   const st = createStore();
-  st.set({ health: { hostname: 'lyssa', unit_id: 'u1' } as never, conn: { kind: 'live' } as never });
+  st.set({ health: { hostname: 'unit', unit_id: 'u1' } as never, conn: { kind: 'live' } as never });
   return render(<AppCtx.Provider value={st}>{el}</AppCtx.Provider>);
 };
 const form = (p = emptyPage('graph'), isNew = false) =>

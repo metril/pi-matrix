@@ -25,8 +25,8 @@ test('ssid_bytes_and_code', () => {
   expect(v({ code: '' }, true)).toEqual({});
 });
 test('hostname', () => {
-  expect(hostInput('Lyssa')).toBe('lyssa');
-  expect(v({ hostname: hostInput('Lyssa') }).hostname).toBeUndefined();
+  expect(hostInput('Unit')).toBe('unit');
+  expect(v({ hostname: hostInput('Unit') }).hostname).toBeUndefined();
   expect(v({ hostname: '-x' }).hostname).toBeTruthy();
   expect(HOST_RE.test('a')).toBe(true);
 });

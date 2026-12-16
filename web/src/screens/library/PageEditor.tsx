@@ -99,7 +99,7 @@ export function PageForm({ saved: saved0, existing, onSaved, onClose }: FP) {
             <>
               {text('label', 'Label', 32)}
               <Slider label="Percent" unit="%" min={0} max={100} value={d.percent} onInput={(v) => set({ percent: v })} onCommit={() => {}} />
-              <TextField label="Percent (0-100)" type="number" inputMode="decimal" min={0} max={100} value={d.percent} error={e('percent')} onInput={(ev) => set({ percent: Math.min(100, Math.max(0, Number(ev.currentTarget.value))) })} />
+              <TextField label="Percent (0-100)" type="number" inputMode="decimal" min={0} max={100} value={d.percent} error={e('percent')} onInput={(ev) => { const n = ev.currentTarget.value.trim() === '' ? NaN : Number(ev.currentTarget.value); if (Number.isFinite(n)) set({ percent: Math.min(100, Math.max(0, n)) }); }} />
               {colour('color', 'Text colour')}
               {colour('bar', 'Bar colour')}
             </>
