@@ -17,7 +17,11 @@ export function Sheet({ open, onClose, title, children }: P) {
     }
   }, [open]);
   useEffect(() => () => {
-    if (ref.current?.open) (opener.current as HTMLElement | null)?.focus?.();
+    const d = ref.current;
+    if (d?.open) {
+      d.close();
+      (opener.current as HTMLElement | null)?.focus?.();
+    }
   }, []);
   const closed = () => {
     (opener.current as HTMLElement | null)?.focus?.();
