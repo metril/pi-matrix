@@ -39,6 +39,30 @@ Hardware: Raspberry Pi 4, RGB Matrix Adapter V3.8 (HUB75), two 64x64 HUB75 panel
 
 Flags: gpio mapping `regular`, rows 64, cols 64, chain 2, slowdown 5 (4 or 3 shows moving blocks and lines on the bench), panel type `FM6126A`, brightness 100 with linear output (CIE curve off: it crushes colour mixes). At 100 the panels are fully lit (130 ns LSB, about 120 Hz); longer LSB only lowers refresh. Full white at 100 may exceed the J1 8 A rating: the app needs a current limit before release.
 
+## Brightness tuning
+
+Defaults: slowdown-gpio 5, `--led-pwm-bits=8` (linear 8-bit input fills only the top 8 planes), LSB 130 ns, FM6126A REG12 `0xFFFE`, REG13 `0x0200` (Waveshare uses REG13 `0x0400`). Override on the device without rebuilding in `$PI_MATRIX_DATA/panel-tuning.json` (absent or invalid: defaults, with a log warning), all keys optional:
+
+```json
+{"pwm_bits": 8, "lsb_ns": 130, "slowdown": 5, "slowdown_data": 2, "slowdown_clock": 3, "reg12": "0xFFFE", "reg13": "0x0400"}
+```
+
+Sweep with `pi-matrix-panel-test` (stop the app first: `systemctl stop pi-matrix.service`, restart it afterwards). It shows a pattern for `--seconds` (default 30), starting from the defaults plus the JSON file:
+
+```
+pi-matrix-panel-test --pattern white --lsb-ns 200 --pwm-bits 9 --slowdown 5 \
+  --slowdown-data 2 --slowdown-clock 3 --reg13 0x0400 --reg12 0xFFFE \
+  --brightness 100 --seconds 20 --show-refresh
+```
+
+The app's power limiter is applied to the pattern and brightness and the resulting scale is printed; `--no-limit` bypasses it (prints a warning: full white can exceed the 8 A J1 rating). Ctrl-C ends the run cleanly and drives the panel outputs off.
+
+Patterns: `white`, `gray50`, `bars`. Compare by eye or a phone camera at fixed exposure; keep the refresh from `--show-refresh` above about 100 Hz and watch for flicker, ghosting and colour shifts. Write the winner to `panel-tuning.json`.
+
+## Panel recovery
+
+The FM6126A chips cannot be read back, so after a power dip they can stay dark while the app runs. The app re-sends their config every `reinit_interval_s` seconds (default 60, 0 = off, set in `panel-tuning.json`; the refresh thread does it between frames) and immediately when the `rpi_volt` hwmon alarm (`in0_lcrit_alarm`, needs `CONFIG_SENSORS_RASPBERRYPI_HWMON`) clears. Dips are counted and shown as `undervoltage` in stats (web Health page, HA "Supply dip" sensor); absent hwmon reads as unknown. With that driver built in, the firmware's sticky since-boot `get_throttled` bits 16-19 are cleared every ~2 s, so they only cover the last few seconds (the app uses bits 0 and 2 only). Check by eye that a reinit does not glitch: `pi-matrix-panel-test --reinit-every 2`.
+
 ## Strip
 
 46 WS2812B FCOB LEDs (287.5 mm, 23 segments), colour order GRB, data on GPIO 21, DMA channel 10.

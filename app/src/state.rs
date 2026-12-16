@@ -117,6 +117,7 @@ pub struct AppState {
     /// Serialises setters (update + publish + fan push) so events and pushes stay ordered.
     order: Mutex<()>,
     stop: AtomicBool,
+    reinit_s: std::sync::atomic::AtomicU32,
 }
 
 fn zero_power() -> PowerStatus {
@@ -191,6 +192,7 @@ impl AppState {
             over: Mutex::new(None),
             order: Mutex::new(()),
             stop: AtomicBool::new(false),
+            reinit_s: 0.into(),
         })
     }
 
@@ -556,6 +558,11 @@ impl AppState {
         }
     }
 
+    /// Seconds between panel config re-sends (0 = never).
+    pub fn set_reinit_interval(&self, secs: u32) {
+        self.reinit_s.store(secs, Relaxed);
+    }
+
     /// Spawn threads polling stats and fans every `period`; they stop on `shutdown()` or last drop.
     pub fn start_pollers(self: &Arc<Self>, period: Duration) {
         let weak: Weak<AppState> = Arc::downgrade(self);
@@ -639,6 +646,17 @@ impl EngineInputs for AppState {
             strip: s.strip,
             power: s.power,
         }
+    }
+
+    fn reinit_interval(&self) -> Option<Duration> {
+        match self.reinit_s.load(Relaxed) {
+            0 => None,
+            s => Some(Duration::from_secs(s.into())),
+        }
+    }
+
+    fn take_reinit(&self) -> bool {
+        self.stats.take_reinit()
     }
 
     fn publish_frame(&self, f: &Frame) {

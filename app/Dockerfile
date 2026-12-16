@@ -11,10 +11,12 @@ RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-too
 # Pinned C libraries, built as static archives.
 ARG MATRIX_REV=6d137a4abea24dbb543844462862b508938670f7
 ARG WS281X_REV=1ecd80b800cbd2664e1781ce616b06762fee677a
+COPY patches /patches
 RUN set -e; \
     fetch() { git init -q "$3" && git -C "$3" fetch -q --depth 1 "$1" "$2" && git -C "$3" checkout -q FETCH_HEAD; }; \
     fetch https://github.com/hzeller/rpi-rgb-led-matrix "$MATRIX_REV" /src/matrix; \
     fetch https://github.com/jgarff/rpi_ws281x "$WS281X_REV" /src/ws281x; \
+    git -C /src/matrix apply /patches/fm6126-regs.patch; \
     mkdir -p /libs; \
     make -C /src/matrix/lib librgbmatrix.a CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ AR=aarch64-linux-gnu-ar -j"$(nproc)"; \
     cp /src/matrix/lib/librgbmatrix.a /libs/; \
@@ -34,10 +36,10 @@ ENV PIM_LIB_DIR=/libs
 RUN rustup component add clippy \
     && cargo clippy --locked --features hw --release --target aarch64-unknown-linux-gnu -- -D warnings
 RUN cargo build --release --locked --features hw --target aarch64-unknown-linux-gnu \
-    && mkdir /out && for b in pi-matrix pi-matrix-fans; do cp target/aarch64-unknown-linux-gnu/release/$b /out/; done \
+    && mkdir /out && for b in pi-matrix pi-matrix-fans pi-matrix-panel-test; do cp target/aarch64-unknown-linux-gnu/release/$b /out/; done \
     && cp -r install.sh systemd /out/ \
     && sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1 > /out/VERSION \
-    && aarch64-linux-gnu-objdump -T /out/pi-matrix /out/pi-matrix-fans | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 | tee /out/MAX_GLIBC
+    && aarch64-linux-gnu-objdump -T /out/pi-matrix /out/pi-matrix-fans /out/pi-matrix-panel-test | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 | tee /out/MAX_GLIBC
 
 FROM scratch AS out
 COPY --from=build /out/ /
