@@ -39,3 +39,28 @@ setup() {
   run "$L/app-exec"
   [ "$status" -ne 0 ]
 }
+
+mk_current() { # <version>
+  mkdir -p "$PIM_ROOT/data/app/$1"
+  printf '#!/bin/sh\necho "v%s"\n' "$1" >"$PIM_ROOT/data/app/$1/pi-matrix"
+  chmod +x "$PIM_ROOT/data/app/$1/pi-matrix"
+  ln -sfn "$1" "$PIM_ROOT/data/app/current"
+}
+factory_version() { mkdir -p "$PIM_ROOT/usr/share/pi-matrix"; echo "$1" >"$PIM_ROOT/usr/share/pi-matrix/app-version"; }
+
+@test "older_current_than_factory_is_ignored" {
+  factory_version 1.10.0
+  mk_current 1.9.0
+  run "$L/app-exec" pi-matrix
+  [ "$output" = "factory" ]
+}
+
+@test "equal_or_newer_current_runs" {
+  factory_version 1.9.0
+  mk_current 1.9.0
+  run "$L/app-exec" pi-matrix
+  [ "$output" = "v1.9.0" ]
+  mk_current 1.10.0
+  run "$L/app-exec" pi-matrix
+  [ "$output" = "v1.10.0" ]
+}

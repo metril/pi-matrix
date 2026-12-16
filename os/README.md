@@ -85,6 +85,11 @@ The app ships separately from the OS (no Buildroot build): the image carries a f
   repository secret `APP_SIGNING_KEY` (`gh secret set APP_SIGNING_KEY < key.pem`). `app.yml` fails on tags
   without the secret or if it does not match the committed public key. `os/build.sh` makes a throwaway
   key pair in `os/keys/dev` for dev builds without a committed public key (`--release` requires it).
+- Legacy bridge: OS 0.1.x units fetch `releases/latest/download/pi-matrix-rpi4.raucb`, and `latest` is now an
+  app release, so `app.yml` copies the newest `os-v*` bundle onto every `v*` release (skipped with a warning if
+  none exists yet). Remove this once no 0.1.x units remain.
+- `/usr/share/pi-matrix/app-version` (the Cargo version baked into the image) makes `app-exec` ignore a
+  `/data/app/current` older than the image's own build.
 - Release tags: `vX.Y.Z` app (`app.yml`), `os-vX.Y.Z` OS (`os.yml`). OS units from 0.1.x need one manual
   `rauc install https://github.com/metril/pi-matrix/releases/download/os-v0.2.0/pi-matrix-rpi4.raucb` first.
 

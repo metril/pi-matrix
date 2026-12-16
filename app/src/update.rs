@@ -170,8 +170,17 @@ fn triple(v: &str) -> Option<(u64, u64, u64)> {
 }
 
 /// `latest` is a newer X.Y.Z than `installed` (suffixes like `-3-gabc` are ignored).
+/// A pre-release (`-rc1`, `-beta.2`) ranks below the same plain version; `-3-gabc` (git describe) does not.
 pub fn is_newer(latest: &str, installed: &str) -> bool {
-    matches!((triple(latest), triple(installed)), (Some(l), Some(i)) if l > i)
+    fn pre(v: &str) -> bool {
+        let rest = v.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+        rest.strip_prefix('-')
+            .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphabetic()))
+    }
+    match (triple(latest), triple(installed)) {
+        (Some(l), Some(i)) => l > i || (l == i && pre(installed) && !pre(latest)),
+        _ => false,
+    }
 }
 
 fn day_key(t: &LocalTime) -> i32 {
@@ -566,6 +575,10 @@ mod tests {
         assert!(!is_newer("x", "0.1.0"));
         assert!(!is_newer("0.1.0", "y"));
         assert!(is_newer("0.10.0", "0.9.9"));
+        assert!(is_newer("0.3.0", "0.3.0-rc1"));
+        assert!(!is_newer("0.3.0-rc1", "0.3.0"));
+        assert!(!is_newer("0.3.0-rc2", "0.3.0-rc1"));
+        assert!(!is_newer("0.3.0", "0.3.0-3-gabc"));
     }
 
     #[test]

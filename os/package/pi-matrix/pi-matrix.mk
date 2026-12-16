@@ -23,6 +23,7 @@ endef
 define PI_MATRIX_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/pi-matrix $(TARGET_DIR)/usr/local/bin/pi-matrix
 	$(INSTALL) -D -m 0755 $(@D)/pi-matrix-fans $(TARGET_DIR)/usr/local/bin/pi-matrix-fans
+	$(INSTALL) -D -m 0644 $(@D)/VERSION $(TARGET_DIR)/usr/share/pi-matrix/app-version
 	$(foreach u,$(PI_MATRIX_UNITS),\
 		$(INSTALL) -D -m 0644 $(@D)/systemd/$(u) $(TARGET_DIR)/usr/lib/systemd/system/$(u)$(sep))
 	$(INSTALL) -d $(TARGET_DIR)/usr/lib/systemd/system-preset
