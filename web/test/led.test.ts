@@ -65,3 +65,15 @@ test('error reports and keeps retrying', async () => {
 test('previewLabel', () => {
   expect(previewLabel({ source: 'playlist', playlist: 'morning', page: 'clock', queued: 0 }, { morning: 'Morning', clock: 'Clock' })).toBe('Panels showing playlist Morning, page Clock');
 });
+
+test('hung fetch is aborted and polling continues', async () => {
+  const f = vi.fn((signal: AbortSignal) => new Promise<Blob>((_, rej) => signal.addEventListener('abort', () => rej(new Error('abort')))));
+  const onError = vi.fn();
+  const p = createPoller({ fetch: f, onFrame: () => {}, onError, visible: () => true });
+  p.start();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(onError).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(f).toHaveBeenCalledTimes(2);
+  p.stop();
+});
