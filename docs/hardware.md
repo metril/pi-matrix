@@ -22,7 +22,7 @@ Hardware: Raspberry Pi 4, RGB Matrix Adapter V3.8 (HUB75), two 64x64 HUB75 panel
 
 ## Requirements
 
-- Shifter OE (GPIO 26) must be driven high early in boot. A 10 k resistor to GND holds it low until then, so the strip and the fan signals are dead until it is high. The panel library's FM6126A init (all panel types that send an init sequence) writes every parallel chain's colour pins, and GPIO 26 is chain 3's R2 in the `regular` mapping: it is left low. Re-drive it high right after the matrix is created and hold it (bench: `fan::shifter_oe_high`).
+- Shifter OE (GPIO 26) must be driven high early in boot. A 10 k resistor to GND holds it low until then, so the strip and the fan signals are dead until it is high. The panel library's FM6126A init (all panel types that send an init sequence) writes every parallel chain's colour pins, and GPIO 26 is chain 3's R2 in the `regular` mapping: it is left low. The app masks GPIO 26 out of that init (`pim_set_fm6126_regs` keep bits), so neither startup nor the periodic panel reinit touches it, and holds it high after the matrix is created (bench: `fan::shifter_oe_high`). If it drops, the tach reads 0 (fan fault), the fan PWM floats to full speed and the strip goes dead.
 - The fan PWM lines must sit high (100 %) whenever nothing drives them, so the fans run at full speed during boot or after a software failure.
 - GPIO 1 and 13 stay unconnected.
 - Fan PWM is a 25 kHz 5 V signal through the shifter. The tach is open-collector, 2 pulses per revolution, also through the shifter.

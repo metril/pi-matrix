@@ -7,8 +7,11 @@ extern "C" void pim_set_luminance_correct(struct RGBLedMatrix *m, bool on) {
 }
 
 extern "C" uint16_t pim_fm6126_reg12, pim_fm6126_reg13;  // from the patched lib
+extern "C" uint32_t pim_fm6126_keep_bits;
 
-extern "C" void pim_set_fm6126_regs(uint16_t r12, uint16_t r13) {
+// keep: GPIO bits the FM6126A init (also each reinit) must never drive.
+extern "C" void pim_set_fm6126_regs(uint16_t r12, uint16_t r13, uint32_t keep) {
   pim_fm6126_reg12 = r12;
   pim_fm6126_reg13 = r13;
+  pim_fm6126_keep_bits = keep;
 }
