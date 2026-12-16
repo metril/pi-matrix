@@ -319,24 +319,55 @@ impl Validate for FanSettings {
     }
 }
 
+/// One calibration point: per-panel current at full white for a brightness.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub struct PanelCurvePoint {
+    /// Panel brightness, 0..=100.
+    pub brightness_pct: f32,
+    /// Current of one panel showing full white at that brightness (A).
+    pub amps: f32,
+}
+
+/// Measured on one 64x64 FM6126A panel, full white, linear mode.
+pub fn default_panel_curve() -> Vec<PanelCurvePoint> {
+    [
+        (0.0, 0.75),
+        (25.0, 1.5),
+        (50.0, 2.3),
+        (68.0, 2.8),
+        (85.0, 3.3),
+        (100.0, 3.75),
+    ]
+    .map(|(brightness_pct, amps)| PanelCurvePoint {
+        brightness_pct,
+        amps,
+    })
+    .to_vec()
+}
+
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
 #[serde(rename_all = "snake_case", default)]
 pub struct PowerSettings {
-    pub full_white_a_per_panel: f32,
+    /// Per-panel full-white current by brightness; 2-16 points, brightness and amps rising.
+    pub panel_curve: Vec<PanelCurvePoint>,
     pub strip_ma_per_led: f32,
     pub j1_budget_a: f32,
     pub pi_reserve_a: f32,
     pub lead_budget_a: f32,
+    /// When false the engine does not dim to stay within the budgets.
+    pub limiter_enabled: bool,
 }
 
 impl Default for PowerSettings {
     fn default() -> Self {
         Self {
-            full_white_a_per_panel: 4.0,
+            panel_curve: default_panel_curve(),
             strip_ma_per_led: 60.0,
             j1_budget_a: 7.0,
             pi_reserve_a: 1.5,
             lead_budget_a: 3.8,
+            limiter_enabled: true,
         }
     }
 }
@@ -344,7 +375,6 @@ impl Default for PowerSettings {
 impl Validate for PowerSettings {
     fn validate(&self) -> Result<(), FieldError> {
         let fields = [
-            ("full_white_a_per_panel", self.full_white_a_per_panel),
             ("strip_ma_per_led", self.strip_ma_per_led),
             ("j1_budget_a", self.j1_budget_a),
             ("pi_reserve_a", self.pi_reserve_a),
@@ -355,11 +385,34 @@ impl Validate for PowerSettings {
                 return Err(FieldError::new(name, "must be a non-negative number"));
             }
         }
-        if self.full_white_a_per_panel <= 0.0 {
-            return Err(FieldError::new(
-                "full_white_a_per_panel",
-                "must be positive",
-            ));
+        let c = &self.panel_curve;
+        if !(2..=16).contains(&c.len()) {
+            return Err(FieldError::new("panel_curve", "needs 2 to 16 points"));
+        }
+        for p in c {
+            if !p.brightness_pct.is_finite() || !(0.0..=100.0).contains(&p.brightness_pct) {
+                return Err(FieldError::new(
+                    "panel_curve",
+                    "brightness must be between 0 and 100",
+                ));
+            }
+            if !p.amps.is_finite() || p.amps < 0.0 {
+                return Err(FieldError::new("panel_curve", "amps must be 0 or more"));
+            }
+        }
+        for w in c.windows(2) {
+            if w[1].brightness_pct <= w[0].brightness_pct {
+                return Err(FieldError::new(
+                    "panel_curve",
+                    "brightness must be sorted with no repeats",
+                ));
+            }
+            if w[1].amps < w[0].amps {
+                return Err(FieldError::new(
+                    "panel_curve",
+                    "amps must not decrease as brightness rises",
+                ));
+            }
         }
         if self.lead_budget_a <= 0.0 {
             return Err(FieldError::new("lead_budget_a", "must be positive"));
@@ -482,10 +535,58 @@ mod tests {
             ),
             (
                 PowerSettings {
-                    full_white_a_per_panel: 0.0,
+                    panel_curve: vec![],
                     ..d()
                 },
-                "full_white_a_per_panel",
+                "panel_curve",
+            ),
+            (
+                PowerSettings {
+                    panel_curve: vec![
+                        PanelCurvePoint {
+                            brightness_pct: 0.0,
+                            amps: 2.0,
+                        },
+                        PanelCurvePoint {
+                            brightness_pct: 100.0,
+                            amps: 1.0,
+                        },
+                    ],
+                    ..d()
+                },
+                "panel_curve",
+            ),
+            (
+                PowerSettings {
+                    panel_curve: vec![
+                        PanelCurvePoint {
+                            brightness_pct: 50.0,
+                            amps: 1.0,
+                        },
+                        PanelCurvePoint {
+                            brightness_pct: 50.0,
+                            amps: 2.0,
+                        },
+                    ],
+                    ..d()
+                },
+                "panel_curve",
+            ),
+            (
+                PowerSettings {
+                    panel_curve: vec![
+                        PanelCurvePoint {
+                            brightness_pct: 0.0,
+                            amps: 1.0,
+                        },
+                        PanelCurvePoint {
+                            brightness_pct: 101.0,
+                            amps: 2.0,
+                        },
+                    ],
+                    ..d()
+                },
+                "panel_curve",
             ),
         ] {
             assert_eq!(p.validate().unwrap_err().field, f);
