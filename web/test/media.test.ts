@@ -25,3 +25,8 @@ it('blob queue never exceeds max', async () => {
   await Promise.all(Array.from({ length: 10 }, task));
   expect(peak).toBe(6);
 });
+
+it('media referrers are named page ids', async () => {
+  const { mediaReferrers } = await import('../src/lib/media');
+  expect(mediaReferrers(['intro', 'playlist:m', 'panel'], { intro: 'Intro' })).toEqual(['page Intro', 'playlist m', 'the panels']);
+});
