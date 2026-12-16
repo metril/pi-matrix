@@ -19,7 +19,7 @@ extern "C" fn on_signal(_: libc::c_int) {
 const USAGE: &str = "usage: pi-matrix-panel-test [--lsb-ns N] [--pwm-bits N] [--slowdown N]
   [--slowdown-data N] [--slowdown-clock N] [--reg12 HEX] [--reg13 HEX]
   [--pattern white|gray50|bars] [--brightness 1..100] [--seconds N] [--show-refresh]
-  [--no-limit]
+  [--no-limit] [--reinit-every SECONDS]
 Defaults come from the built-in tuning plus $PI_MATRIX_DATA/panel-tuning.json.";
 
 fn num<T: std::str::FromStr>(k: &str, v: Option<String>) -> Result<T, String> {
@@ -66,6 +66,7 @@ fn run() -> Result<(), String> {
     let (mut pat, mut brightness, mut secs) = ("white".to_string(), 100u8, 30u64);
     let mut extra = Vec::new();
     let mut no_limit = false;
+    let mut reinit_every = 0u64;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--show-refresh" {
@@ -87,6 +88,7 @@ fn run() -> Result<(), String> {
             "--reg13" => t.reg13 = hex(&a, v)?,
             "--pattern" => pat = v.ok_or("--pattern needs a name")?,
             "--brightness" => brightness = num(&a, v)?,
+            "--reinit-every" => reinit_every = num(&a, v)?,
             "--seconds" => secs = num(&a, v)?,
             _ => return Err(USAGE.into()),
         }
@@ -111,8 +113,14 @@ fn run() -> Result<(), String> {
     let mut panel = HzellerPanel::with_extra_flags(&t, &extra)?;
     panel.show(&frame, b);
     let end = Instant::now() + Duration::from_secs(secs);
+    let mut next = Instant::now() + Duration::from_secs(reinit_every);
     while Instant::now() < end && !SIGNALLED.load(Relaxed) {
         std::thread::sleep(Duration::from_millis(50));
+        if reinit_every > 0 && Instant::now() >= next {
+            eprintln!("reinit");
+            panel.reinit();
+            next += Duration::from_secs(reinit_every);
+        }
     }
     panel.off();
     drop(panel);

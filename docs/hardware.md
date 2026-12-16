@@ -59,6 +59,10 @@ The app's power limiter is applied to the pattern and brightness and the resulti
 
 Patterns: `white`, `gray50`, `bars`. Compare by eye or a phone camera at fixed exposure; keep the refresh from `--show-refresh` above about 100 Hz and watch for flicker, ghosting and colour shifts. Write the winner to `panel-tuning.json`.
 
+## Panel recovery
+
+The FM6126A chips cannot be read back, so after a power dip they can stay dark while the app runs. The app re-sends their config every `reinit_interval_s` seconds (default 60, 0 = off, set in `panel-tuning.json`; the refresh thread does it between frames) and immediately when the `rpi_volt` hwmon alarm (`in0_lcrit_alarm`, needs `CONFIG_SENSORS_RASPBERRYPI_HWMON`) clears. Dips are counted and shown as `undervoltage` in stats (web Health page, HA "Supply dip" sensor); absent hwmon reads as unknown. Check by eye that a reinit does not glitch: `pi-matrix-panel-test --reinit-every 2`.
+
 ## Strip
 
 46 WS2812B FCOB LEDs (287.5 mm, 23 segments), colour order GRB, data on GPIO 21, DMA channel 10.

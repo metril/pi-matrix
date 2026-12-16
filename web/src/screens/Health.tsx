@@ -155,6 +155,7 @@ export function Health() {
       <Group title="Power">
         <div class="pad">
           <p>Panels {power.estimate.panel_a.map(fmtAmps).join(' + ')}, strip {fmtAmps(power.estimate.strip_a)}</p>
+          {stats.undervoltage && <p class="help">{stats.undervoltage.active ? 'Supply dip in progress.' : `Supply dips since start: ${stats.undervoltage.count}.`}</p>}
           <p class="help">{power.scale < 1 ? `Dimmed to ${fmtPct(power.scale * 100)} to stay within the power budget` : 'Full brightness'}</p>
           <PowerBudget ps={ps} />
         </div>
