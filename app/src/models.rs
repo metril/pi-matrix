@@ -400,6 +400,18 @@ impl Validate for PowerSettings {
                 return Err(FieldError::new("panel_curve", "amps must be 0 or more"));
             }
         }
+        if c[0].brightness_pct != 0.0 || c[c.len() - 1].brightness_pct != 100.0 {
+            return Err(FieldError::new(
+                "panel_curve",
+                "must start at brightness 0 and end at 100",
+            ));
+        }
+        if c[c.len() - 1].amps <= 0.0 {
+            return Err(FieldError::new(
+                "panel_curve",
+                "amps at brightness 100 must be above 0",
+            ));
+        }
         for w in c.windows(2) {
             if w[1].brightness_pct <= w[0].brightness_pct {
                 return Err(FieldError::new(
@@ -532,6 +544,54 @@ mod tests {
                     ..d()
                 },
                 "lead_budget_a",
+            ),
+            (
+                PowerSettings {
+                    panel_curve: [(10.0, 1.0), (100.0, 2.0)]
+                        .map(|(brightness_pct, amps)| PanelCurvePoint {
+                            brightness_pct,
+                            amps,
+                        })
+                        .to_vec(),
+                    ..d()
+                },
+                "panel_curve",
+            ),
+            (
+                PowerSettings {
+                    panel_curve: [(0.0, 1.0), (90.0, 2.0)]
+                        .map(|(brightness_pct, amps)| PanelCurvePoint {
+                            brightness_pct,
+                            amps,
+                        })
+                        .to_vec(),
+                    ..d()
+                },
+                "panel_curve",
+            ),
+            (
+                PowerSettings {
+                    panel_curve: [(0.0, 0.0), (100.0, 0.0)]
+                        .map(|(brightness_pct, amps)| PanelCurvePoint {
+                            brightness_pct,
+                            amps,
+                        })
+                        .to_vec(),
+                    ..d()
+                },
+                "panel_curve",
+            ),
+            (
+                PowerSettings {
+                    panel_curve: [(0.0, 1.0), (100.0, f32::NAN)]
+                        .map(|(brightness_pct, amps)| PanelCurvePoint {
+                            brightness_pct,
+                            amps,
+                        })
+                        .to_vec(),
+                    ..d()
+                },
+                "panel_curve",
             ),
             (
                 PowerSettings {

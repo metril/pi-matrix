@@ -102,7 +102,12 @@ pub fn estimate(
 fn solve_scale(m: [f32; 2], brightness: u8, strip_a: f32, p: &PowerSettings) -> f32 {
     let req = f32::from(brightness);
     if req <= 0.0 {
-        return 1.0;
+        // Panels contribute nothing: only the strip loads J1 and lead B.
+        if strip_a <= 0.0 {
+            return 1.0;
+        }
+        let budget = (p.j1_budget_a - p.pi_reserve_a).min(p.lead_budget_a);
+        return (budget / strip_a).clamp(1e-3, 1.0);
     }
     let fits = |b: f32| {
         let s = strip_a * b / req;
@@ -285,6 +290,22 @@ mod tests {
             ..PowerSettings::default()
         };
         assert!(assess(&fr, 100, &OFF, 0, &z).scale > 0.0);
+    }
+
+    #[test]
+    fn strip_limited_when_panels_off() {
+        let p = PowerSettings::default();
+        let fr = frame_of(|_| WHITE);
+        let st = assess(&fr, 0, &[WHITE; STRIP_LEDS], 255, &p);
+        assert_eq!(st.estimate.panel_a, [0.0, 0.0]);
+        assert!(near(st.scale, 3.8 / 2.76) || st.scale == 1.0);
+        let hot = PowerSettings {
+            strip_ma_per_led: 120.0,
+            ..PowerSettings::default()
+        };
+        let st = assess(&fr, 0, &[WHITE; STRIP_LEDS], 255, &hot);
+        assert!(near(st.scale, 3.8 / 5.52), "{}", st.scale);
+        assert_eq!(assess(&fr, 0, &OFF, 0, &p).scale, 1.0);
     }
 
     #[test]
