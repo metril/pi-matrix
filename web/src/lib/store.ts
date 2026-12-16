@@ -85,13 +85,15 @@ export interface AppState {
   toast: string | null;
   /** The server dropped this browser's token: Pair shows the banner. */
   unauth: boolean;
+  /** After Shut down: pending until the link drops, then off (safe to unplug). */
+  power: 'pending' | 'off' | null;
 }
 
 const nameOf = (h: Health | null) => unitName(h, globalThis.location?.host ?? '');
 const lost = (c: ConnStatus) => c.kind === 'reconnecting' || c.kind === 'down';
 
 export function createStore() {
-  let s: AppState = { health: null, caps: null, full: null, conn: { kind: 'connecting' }, libRev: 0, toast: null, unauth: false };
+  let s: AppState = { health: null, caps: null, full: null, conn: { kind: 'connecting' }, libRev: 0, toast: null, unauth: false, power: null };
   let wasLost = false;
   const subs = new Set<() => void>();
   const set = (p: Partial<AppState>) => {
