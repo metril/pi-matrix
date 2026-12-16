@@ -55,6 +55,8 @@ pi-matrix-panel-test --pattern white --lsb-ns 200 --pwm-bits 9 --slowdown 5 \
   --brightness 100 --seconds 20 --show-refresh
 ```
 
+The app's power limiter is applied to the pattern and brightness and the resulting scale is printed; `--no-limit` bypasses it (prints a warning: full white can exceed the 8 A J1 rating). Ctrl-C ends the run cleanly and drives the panel outputs off.
+
 Patterns: `white`, `gray50`, `bars`. Compare by eye or a phone camera at fixed exposure; keep the refresh from `--show-refresh` above about 100 Hz and watch for flicker, ghosting and colour shifts. Write the winner to `panel-tuning.json`.
 
 ## Strip

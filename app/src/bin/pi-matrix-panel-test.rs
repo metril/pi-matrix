@@ -4,12 +4,22 @@
 use pi_matrix::hw::panel::HzellerPanel;
 use pi_matrix::hw::tuning::PanelTuning;
 use pi_matrix::hw::Panel;
-use pi_matrix::render::{Frame, PANEL_H, PANEL_W};
-use std::time::Duration;
+use pi_matrix::power::{estimate, limit};
+use pi_matrix::render::{Frame, PANEL_H, PANEL_W, STRIP_LEDS};
+use pi_matrix::settings::SettingsStore;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+static SIGNALLED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    SIGNALLED.store(true, Relaxed);
+}
 
 const USAGE: &str = "usage: pi-matrix-panel-test [--lsb-ns N] [--pwm-bits N] [--slowdown N]
   [--slowdown-data N] [--slowdown-clock N] [--reg12 HEX] [--reg13 HEX]
   [--pattern white|gray50|bars] [--brightness 1..100] [--seconds N] [--show-refresh]
+  [--no-limit]
 Defaults come from the built-in tuning plus $PI_MATRIX_DATA/panel-tuning.json.";
 
 fn num<T: std::str::FromStr>(k: &str, v: Option<String>) -> Result<T, String> {
@@ -55,10 +65,15 @@ fn run() -> Result<(), String> {
     let mut t = PanelTuning::load(std::path::Path::new(&data));
     let (mut pat, mut brightness, mut secs) = ("white".to_string(), 100u8, 30u64);
     let mut extra = Vec::new();
+    let mut no_limit = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--show-refresh" {
             extra.push("--led-show-refresh".to_string());
+            continue;
+        }
+        if a == "--no-limit" {
+            no_limit = true;
             continue;
         }
         let v = args.next();
@@ -78,15 +93,38 @@ fn run() -> Result<(), String> {
     }
     let frame = pattern(&pat)?;
     eprintln!("tuning: {t:?} pattern={pat} brightness={brightness} seconds={secs}");
+    let power = SettingsStore::open(std::path::Path::new(&data)).get().power;
+    let mut b = brightness.clamp(1, 100);
+    if no_limit {
+        eprintln!("WARNING: power limit bypassed; full white can exceed the 8 A J1 rating");
+    } else {
+        let est = estimate(&frame, b, &[[0; 3]; STRIP_LEDS], 0, &power);
+        let scale = limit(&est, &power);
+        b = ((f32::from(b) * scale).floor() as u8).max(1);
+        eprintln!("power limit scale {scale:.3}, brightness {b}");
+    }
+    // SAFETY: the handler only stores to an atomic.
+    unsafe {
+        libc::signal(libc::SIGTERM, on_signal as *const () as usize);
+        libc::signal(libc::SIGINT, on_signal as *const () as usize);
+    }
     let mut panel = HzellerPanel::with_extra_flags(&t, &extra)?;
-    panel.show(&frame, brightness.clamp(1, 100));
-    std::thread::sleep(Duration::from_secs(secs));
+    panel.show(&frame, b);
+    let end = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < end && !SIGNALLED.load(Relaxed) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     panel.off();
+    drop(panel);
     Ok(())
 }
 
 fn main() {
-    if let Err(e) = run() {
+    let r = run(); // the panel is dropped inside run
+    if let Err(e) = pi_matrix::hw::panel::panels_off() {
+        eprintln!("pi-matrix-panel-test: panels-off: {e}");
+    }
+    if let Err(e) = r {
         eprintln!("pi-matrix-panel-test: {e}");
         std::process::exit(1);
     }
