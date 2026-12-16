@@ -75,13 +75,21 @@ The FM6126A chips cannot be read back, so after a power dip they can stay dark w
 
 ### Panel current measurements and limiter model
 
-One 64x64 FM6126A panel, full white, linear mode:
+Raw readings were taken on the whole adapter board (both panels plus the Pi) powered from USB-C only, barrel jack unplugged, with the same full white on both panels, linear mode:
+
+| Brightness | 25 % | 50 % | 68 % | 85 % | 100 % |
+|---|---|---|---|---|---|
+| Total (A) | 1.5 | 2.3 | 2.8 | 3.3 | USB-C supply cut out |
+
+Per panel is about (total - 0.7 A Pi) / 2, so 25 % is 0.4 A, 50 % 0.8 A, 68 % 1.05 A and 85 % 1.3 A. The default curve adds about 10 % margin, extrapolates 100 % and sets a small fixed draw at 0:
 
 | Brightness | 0 (fixed) | 25 % | 50 % | 68 % | 85 % | 100 % (extrapolated) |
 |---|---|---|---|---|---|---|
-| Current (A) | 0.75 | 1.5 | 2.3 | 2.8 | 3.3 | 3.75 |
+| Per panel (A) | 0.1 | 0.5 | 0.85 | 1.15 | 1.4 | 1.7 |
 
-These are the default `panel_curve` points (settings `power`, editable on the web Health page). For content with mean pixel level m (0..1) at brightness b a panel draws `curve(0) + (curve(b) - curve(0)) * m` (piecewise-linear, clamped at the ends); a panel at brightness 0 is off. The limiter picks the largest brightness b' <= b for which every budget holds: J1 total (both panels + strip - Pi reserve) and each lead (panel A alone; panel B + strip). The brightness scale is b'/b; if even brightness 0 does not fit, the minimum is used. The curve needs 2-16 points with rising brightness (0-100) and non-decreasing amps. Example: two panels full white at 100 with no strip is limited to about 67 %.
+Adapter board (Seengreat RGB Matrix Adapter Board V3.8) schematic: each panel output P3/P4 is fused by F2/F3 (F-SMD1812-4A) from VM-IN. The Pi 5 V comes from VM-IN through 0R links R8/R9, unfused, so it shares the rail. Inputs are the DC-044 barrel jack and USB-C, ORed through an AO4407.
+
+These are the default `panel_curve` points (settings `power`, editable on the web Health page). For content with mean pixel level m (0..1) at brightness b a panel draws `curve(0) + (curve(b) - curve(0)) * m` (piecewise-linear, clamped at the ends); a panel at brightness 0 is off. The limiter picks the largest brightness b' <= b for which every budget holds: J1 total (both panels + strip - Pi reserve) and each lead (panel A alone; panel B + strip). The brightness scale is b'/b; if even brightness 0 does not fit, the minimum is used. The curve needs 2-16 points with rising brightness (0-100) and non-decreasing amps. Example: with the default curve, two panels full white at 100 with no strip draw about 3.4 A, inside the 5.5 A J1 allowance, so nothing is limited.
 
 `limiter_enabled` (default true; HA switch "Power limiter", web Health page) turns dimming off: the scale is then 1.0, the estimate is still shown, and the engine logs a warning. J1 is rated 8 A and full-bright content can exceed it.
 
