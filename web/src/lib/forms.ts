@@ -120,3 +120,22 @@ export function limiter(n: number): <T>(f: () => Promise<T>) => Promise<T> {
       next();
     });
 }
+
+export const DURATION = { min: 1, max: 600, def: 10 };
+export const NAME_MAX = 64;
+
+/** Slug of `name` not already in `existing`: `-2`, `-3`... on clash (kept within 32 chars). */
+export function uniqueId(name: string, existing: string[]): string {
+  const base = slugify(name) || 'page';
+  let id = base;
+  for (let n = 2; existing.includes(id); n++) {
+    const suf = `-${n}`;
+    id = base.slice(0, 32 - suf.length).replace(/-+$/, '') + suf;
+  }
+  return id;
+}
+
+/** "Value, 10 s": type and how long it shows. */
+export function pageSummary(p: Page): string {
+  return `${p.type.charAt(0).toUpperCase()}${p.type.slice(1)}, ${p.duration_s ?? DURATION.def} s`;
+}

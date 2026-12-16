@@ -10,7 +10,7 @@ import { Shell } from './components/Shell';
 import { Setup } from './screens/Setup';
 import { Pair } from './screens/Pair';
 import { Now } from './screens/Now';
-import { Library } from './screens/Library';
+import { Library } from './screens/library/Library';
 import { Health } from './screens/Health';
 import { System } from './screens/System';
 import './styles/tokens.css';
@@ -66,7 +66,7 @@ function App() {
   const retryNow = () => session?.retryNow();
   return (
     <Shell route={route} retryNow={retryNow}>
-      {route.name === 'setup' ? <Setup /> : route.name === 'pair' ? <Pair /> : route.name === 'library' ? <Library /> : route.name === 'health' ? <Health /> : route.name === 'system' ? <System /> : <Now />}
+      {route.name === 'setup' ? <Setup /> : route.name === 'pair' ? <Pair /> : route.name === 'library' ? <Library tab={route.tab} id={route.id} /> : route.name === 'health' ? <Health /> : route.name === 'system' ? <System /> : <Now />}
     </Shell>
   );
 }
