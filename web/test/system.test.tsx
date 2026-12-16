@@ -35,3 +35,9 @@ test('network and ssh status text', () => {
   expect(sshText({ enabled: false, keys: [] })).toBe('Off');
   expect(sshText({ enabled: true, keys: [{}, {}] as never })).toBe('On, 2 keys');
 });
+
+test('withGain keeps earlier channel edits', async () => {
+  const { withGain } = await import('../src/lib/system');
+  const a = withGain([1, 1, 1], 0, 80);
+  expect(withGain(a, 2, 70)).toEqual([0.8, 1, 0.7]);
+});

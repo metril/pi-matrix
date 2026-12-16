@@ -74,7 +74,7 @@ test('throttled_history_bits', () => {
 });
 
 const caps = { unit_id: 'u1' } as never;
-const health = { hostname: 'lyssa', ok: true, setup_mode: false, unit_id: 'u1', version: '1' } as never;
+const health = { hostname: 'unit', ok: true, setup_mode: false, unit_id: 'u1', version: '1' } as never;
 
 test('library_event_bumps_libRev', () => {
   const s = createStore();
@@ -92,7 +92,7 @@ test('reconnect_full_sets_toast', () => {
   expect(s.get().toast).toBeNull();
   s.set({ conn: { kind: 'reconnecting', retryAt: 1, since: 0 } });
   s.apply({ type: 'full', data: base });
-  expect(s.get().toast).toBe('Reconnected to lyssa');
+  expect(s.get().toast).toBe('Reconnected to unit');
   s.set({ conn: { kind: 'live' }, toast: null, caps });
   s.apply({ type: 'full', data: base });
   expect(s.get().toast).toBeNull();
