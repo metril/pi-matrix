@@ -92,11 +92,64 @@ impl Validate for Content {
 #[serde(rename_all = "snake_case", default)]
 pub struct PanelSettings {
     pub on: bool,
-    /// 1-100
+    /// 1-100, relative to brightness_cap
     pub brightness: u8,
+    /// 1-100 % of hardware maximum; above 50 exceeds the J1 rating of the case build
+    #[serde(default = "default_cap")]
+    pub brightness_cap: u8,
     /// Per-channel gain, 0.0-1.0
     pub white_balance: [f32; 3],
     pub content: Content,
+}
+
+fn default_cap() -> u8 {
+    50
+}
+
+impl PanelSettings {
+    /// Hardware brightness: `brightness` scaled by the cap, at least 1.
+    pub fn hw_brightness(&self) -> u8 {
+        (u16::from(self.brightness) * u16::from(self.brightness_cap) / 100).max(1) as u8
+    }
+}
+
+/// `PUT /panel` body: like `PanelSettings`, but an absent `brightness_cap` keeps the current one.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+#[serde(rename_all = "snake_case", default)]
+pub struct PanelUpdate {
+    pub on: bool,
+    /// 1-100, relative to brightness_cap
+    pub brightness: u8,
+    /// Absent keeps the current cap. 1-100 % of hardware maximum.
+    pub brightness_cap: Option<u8>,
+    /// Per-channel gain, 0.0-1.0
+    pub white_balance: [f32; 3],
+    pub content: Content,
+}
+
+impl Default for PanelUpdate {
+    fn default() -> Self {
+        let p = PanelSettings::default();
+        Self {
+            on: p.on,
+            brightness: p.brightness,
+            brightness_cap: None,
+            white_balance: p.white_balance,
+            content: p.content,
+        }
+    }
+}
+
+impl PanelUpdate {
+    pub fn into_settings(self, current_cap: u8) -> PanelSettings {
+        PanelSettings {
+            on: self.on,
+            brightness: self.brightness,
+            brightness_cap: self.brightness_cap.unwrap_or(current_cap),
+            white_balance: self.white_balance,
+            content: self.content,
+        }
+    }
 }
 
 impl Default for PanelSettings {
@@ -104,6 +157,7 @@ impl Default for PanelSettings {
         Self {
             on: true,
             brightness: 100,
+            brightness_cap: default_cap(),
             white_balance: [1.0, 1.0, 1.0],
             content: Content::Blank,
         }
@@ -114,6 +168,9 @@ impl Validate for PanelSettings {
     fn validate(&self) -> Result<(), FieldError> {
         if !(1..=100).contains(&self.brightness) {
             return Err(FieldError::new("brightness", "must be 1-100"));
+        }
+        if !(1..=100).contains(&self.brightness_cap) {
+            return Err(FieldError::new("brightness_cap", "must be 1-100"));
         }
         if self
             .white_balance
@@ -358,6 +415,43 @@ impl Validate for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hw_brightness_scales_by_cap() {
+        for (b, cap, hw) in [
+            (100, 50, 50),
+            (50, 50, 25),
+            (1, 50, 1),
+            (1, 1, 1),
+            (100, 100, 100),
+            (33, 70, 23),
+        ] {
+            let p = PanelSettings {
+                brightness: b,
+                brightness_cap: cap,
+                ..Default::default()
+            };
+            assert_eq!(p.hw_brightness(), hw, "({b},{cap})");
+        }
+    }
+
+    #[test]
+    fn brightness_cap_0_and_101_rejected() {
+        for cap in [0, 101] {
+            let p = PanelSettings {
+                brightness_cap: cap,
+                ..Default::default()
+            };
+            assert_eq!(p.validate().unwrap_err().field, "brightness_cap");
+        }
+        for cap in [1, 100] {
+            let p = PanelSettings {
+                brightness_cap: cap,
+                ..Default::default()
+            };
+            assert!(p.validate().is_ok());
+        }
+    }
 
     #[test]
     fn power_rejects_no_budget() {
