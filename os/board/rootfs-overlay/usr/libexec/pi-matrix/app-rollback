@@ -1,6 +1,6 @@
 #!/bin/sh
 # Undo an app update the new version did not survive.
-#   app-rollback            service failed (OnFailure): roll back if an update is pending, restart
+#   app-rollback            service failed (OnFailure): roll back if an update is pending, else nothing
 #   app-rollback --arm      after a start: if an update is pending, schedule --check in 120 s
 #   app-rollback --check    still pending and /health not OK: roll back; healthy: confirm it
 # Rolling back repoints `current` to `previous` (or removes it, which means the OS's own build),
@@ -32,10 +32,8 @@ case ${1:-} in
     ;;
 esac
 
-if [ ! -e "$pending" ]; then
-  restart
-  exit 0
-fi
+# Nothing pending: not an app update's fault, leave the start limit in charge.
+[ -e "$pending" ] || exit 0
 
 bad=$(cat "$pending")
 if [ -L "$base/previous" ]; then

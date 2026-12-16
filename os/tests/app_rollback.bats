@@ -40,14 +40,14 @@ pending_update() { # <new> [<previous>]
   [ "$(logged 'systemctl restart')" -eq 1 ]
 }
 
-@test "failure_without_pending_only_restarts" {
+@test "failure_without_pending_does_nothing" {
   ln -s 1.1.0 "$A/current"
   ln -s 1.0.0 "$A/previous"
   run "$L/app-rollback"
   [ "$status" -eq 0 ]
   [ "$(readlink "$A/current")" = 1.1.0 ]
   [ ! -e "$A/failed" ]
-  [ "$(logged 'systemctl restart')" -eq 1 ]
+  [ "$(logged .)" -eq 0 ]
 }
 
 @test "arm_schedules_check_only_when_pending" {
