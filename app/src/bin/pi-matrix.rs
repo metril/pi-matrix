@@ -37,15 +37,17 @@ async fn wait_signalled(flag: &AtomicBool) {
 async fn run_until_drained<F, E>(
     serve: F,
     flag: &'static AtomicBool,
-    blank: impl FnOnce() + Send + 'static,
+    blank: impl Fn() + Send + Sync + 'static,
     grace: Duration,
 ) -> Result<(), E>
 where
     F: std::future::IntoFuture<Output = Result<(), E>>,
 {
+    let blank = Arc::new(blank);
+    let b = blank.clone();
     let blanker = tokio::spawn(async move {
         wait_signalled(flag).await;
-        let _ = tokio::task::spawn_blocking(blank).await;
+        let _ = tokio::task::spawn_blocking(move || b()).await;
     });
     let res = tokio::select! {
         r = serve.into_future() => r,
@@ -54,7 +56,13 @@ where
             tokio::time::sleep(grace).await;
         } => Ok(()),
     };
-    let _ = blanker.await;
+    if flag.load(Relaxed) {
+        let _ = blanker.await;
+    } else {
+        // Server ended on its own: blank now instead of waiting for a signal.
+        blanker.abort();
+        let _ = tokio::task::spawn_blocking(move || blank()).await;
+    }
     res
 }
 
@@ -173,6 +181,19 @@ fn main() {
         .ok()
         .and_then(|v| v.parse::<u16>().ok())
         .unwrap_or(80);
+    // Idempotent: runs from the signal path, an early server exit or a bind failure.
+    let blank = {
+        let st = state.clone();
+        let engine = std::sync::Mutex::new(Some(engine));
+        Arc::new(move || {
+            let e = engine.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(mut e) = e {
+                st.shutdown();
+                e.stop();
+                panels_off();
+            }
+        })
+    };
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let res = rt.block_on(async {
         watcher.spawn();
@@ -193,20 +214,16 @@ fn main() {
             listen_port(std::env::var("PI_MATRIX_PORT").ok().as_deref()),
         ))
         .await?;
-        let st = state.clone();
+        let bl = blank.clone();
         run_until_drained(
             axum::serve(l, app).with_graceful_shutdown(wait_signalled(&SIGNALLED)),
             &SIGNALLED,
-            move || {
-                st.shutdown();
-                let mut engine = engine;
-                engine.stop();
-                panels_off();
-            },
+            move || bl(),
             DRAIN_GRACE,
         )
         .await
     });
+    blank();
     if let Err(e) = res {
         eprintln!("pi-matrix: {e}");
         std::process::exit(1);
@@ -231,6 +248,22 @@ mod tests {
             &FLAG,
             move || b.store(true, Relaxed),
             Duration::from_millis(100),
+        )
+        .await;
+        assert!(r.is_ok());
+        assert!(blanked.load(Relaxed));
+    }
+
+    #[tokio::test]
+    async fn blanks_when_server_ends_without_signal() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let blanked = Arc::new(AtomicBool::new(false));
+        let b = blanked.clone();
+        let r: Result<(), ()> = run_until_drained(
+            std::future::ready(Ok(())),
+            &FLAG,
+            move || b.store(true, Relaxed),
+            Duration::from_secs(60),
         )
         .await;
         assert!(r.is_ok());

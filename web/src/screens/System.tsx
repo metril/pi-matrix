@@ -254,7 +254,6 @@ export function System() {
   const unit = health?.hostname || 'this unit';
   const [askReboot, setAskReboot] = useState(false);
   const [askOff, setAskOff] = useState(false);
-  const [off, setOff] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [sawLost, setSawLost] = useState(false);
   const [copied, setCopied] = useState('');
@@ -282,7 +281,7 @@ export function System() {
     setAskOff(false);
     try {
       const r = await client.POST('/system/shutdown');
-      if (r.response.status === 202) setOff(true);
+      if (r.response.status === 202) st.set({ power: 'pending' });
       else st.set({ toast: errorText('generic', r.response.status, unit) });
     } catch { st.set({ toast: errorText('generic', 'network', unit) }); }
   };
@@ -290,14 +289,6 @@ export function System() {
     try { await navigator.clipboard.writeText(host); setCopied('Copied'); } catch { setCopied("Couldn't copy"); }
   };
 
-  if (off) {
-    return (
-      <div class="restart" role="status">
-        <h1 class="title">{cap1(unit)} is shut down.</h1>
-        <p>It's safe to unplug.</p>
-      </div>
-    );
-  }
   if (restarting) {
     return (
       <div class="restart" role="status">

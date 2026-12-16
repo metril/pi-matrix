@@ -90,6 +90,26 @@ async function boot() {
       identity();
     }
   });
+  let dropped = false;
+  let fallback: ReturnType<typeof setTimeout> | undefined;
+  appStore.sub(() => {
+    const { power, conn } = appStore.get();
+    if (power !== 'pending') return;
+    const fin = () => {
+      session?.stop();
+      session = null;
+      appStore.set({ power: 'off' });
+    };
+    fallback ??= setTimeout(fin, 30000);
+    // Link dropped: stop reconnecting, show the final screen shortly after.
+    if (!dropped && (conn.kind === 'reconnecting' || conn.kind === 'down')) {
+      dropped = true;
+      clearTimeout(fallback);
+      session?.stop();
+      session = null;
+      setTimeout(fin, 5000);
+    }
+  });
   subscribe(syncSession);
   syncSession();
   try {
