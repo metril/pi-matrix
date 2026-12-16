@@ -1,4 +1,4 @@
-import { useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { addInWidestGap, addPoint, curveError, interp, MAX_PTS, MIN_PTS, movePoint, removePoint, X, Y, type CurvePoint } from '../lib/curve';
 import { fmtPct, fmtTemp, TS } from '../lib/format';
 
@@ -16,6 +16,10 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
   const drag = useRef(-1);
   const [err, setErr] = useState<string | null>(null);
   const [sel, setSel] = useState<number | null>(null);
+  const last = useRef(curve);
+  const emit = (n: CurvePoint[]) => { last.current = n; onChange(n); };
+  // A curve replaced from outside (reload, preset) invalidates the selection.
+  useEffect(() => { if (curve !== last.current) { last.current = curve; setSel(null); } }, [curve]);
   const start = useRef<[number, number]>([0, 0]);
 
   const toData = (e: PointerEvent): [number, number] => {
@@ -43,7 +47,7 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
       const t = Math.round((curve[j].temp_c + curve[j + 1].temp_c) / 2);
       next = addPoint(curve, t, interp(curve, t));
     }
-    if (next) { e.preventDefault(); if (next !== curve) { onChange(next); setErr(null); } }
+    if (next) { e.preventDefault(); if (next !== curve) { emit(next); setErr(null); } }
   };
 
   const canAdd = curve.length < MAX_PTS && addInWidestGap(curve) !== curve;
@@ -53,19 +57,19 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
     const next = addInWidestGap(curve);
     if (next === curve) return;
     const t = next.find((q, j) => curve[j]?.temp_c !== q.temp_c)!.temp_c;
-    onChange(next); setErr(null); setSel(next.findIndex((q) => q.temp_c === t));
+    emit(next); setErr(null); setSel(next.findIndex((q) => q.temp_c === t));
   };
   const remove = (i: number) => {
     const next = removePoint(curve, i);
     if (next === curve) return;
-    onChange(next); setErr(null); setSel(null);
+    emit(next); setErr(null); setSel(null);
   };
 
   const cell = (i: number, k: 'temp_c' | 'percent', e: Event) => {
     const el = e.currentTarget as HTMLInputElement;
     const next = curve.map((q, j) => (j === i ? { ...q, [k]: Number(el.value) } : q));
     const m = el.value === '' ? 'Enter a number.' : curveError(next);
-    if (m) { setErr(m); el.value = String(curve[i][k]); } else { setErr(null); onChange(next); }
+    if (m) { setErr(m); el.value = String(curve[i][k]); } else { setErr(null); emit(next); }
   };
 
   const pts = curve.map((q) => `${px(q.temp_c)},${py(q.percent)}`).join(' ');
@@ -84,7 +88,7 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
           clearTimeout(press.current);
           const [t, p] = toData(e);
           const next = movePoint(curve, drag.current, t, p);
-          if (next !== curve) onChange(next);
+          if (next !== curve) emit(next);
         }}
         onPointerUp={stop}
         onPointerCancel={stop}
@@ -111,7 +115,7 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
             if (moved(e)) return;
             const [t, p] = toData(e);
             const next = addPoint(curve, t, p);
-            if (next !== curve) { onChange(next); setErr(null); }
+            if (next !== curve) { emit(next); setErr(null); }
           }}
         />
         <polyline class="cl" points={pts} fill="none" />
@@ -128,7 +132,7 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
           <g
             key={i}
             class={sel1 === i ? 'cp sel' : 'cp'}
-            aria-current={sel1 === i ? 'true' : undefined}
+            onFocus={() => setSel(i)}
             role="slider"
             tabIndex={0}
             aria-label={`Point ${i + 1} of ${curve.length}`}
@@ -147,7 +151,7 @@ export function CurveEditor({ curve, onChange, tempC, actualPct }: P) {
               (e.target as Element).setPointerCapture?.(e.pointerId);
               drag.current = i;
               clearTimeout(press.current);
-              press.current = setTimeout(() => { drag.current = -1; const n = removePoint(curve, i); if (n !== curve) onChange(n); }, 700);
+              press.current = setTimeout(() => { drag.current = -1; const n = removePoint(curve, i); if (n !== curve) { emit(n); setSel(null); } }, 700);
             }}
           >
             <circle cx={px(q.temp_c)} cy={py(q.percent)} r="22" fill="transparent" />
