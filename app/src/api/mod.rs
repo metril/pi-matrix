@@ -204,6 +204,7 @@ impl Modify for Security {
         crate::display::Notification, crate::display::NotificationInfo, notify::Queued,
         crate::backup::Backup, crate::backup::BackupMedia, crate::models::Settings,
         crate::models::UpdateSettings, crate::update::UpdateStatus, crate::update::UpdateState,
+        crate::update::ChannelStatus, crate::update::UpdateTarget, crate::update::InstallRequest,
         crate::system::SetupRequest, crate::system::WifiCreds, setup::SshKeys,
         crate::system::SshStatus, crate::system::SshKeyInfo, crate::system::NetworkStatus,
         crate::system::NetInterface

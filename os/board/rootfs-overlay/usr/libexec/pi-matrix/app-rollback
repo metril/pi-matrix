@@ -1,0 +1,60 @@
+#!/bin/sh
+# Undo an app update the new version did not survive.
+#   app-rollback            service failed (OnFailure): roll back if an update is pending, else restart the failed units after 30 s
+#   app-rollback --arm      after a start: if an update is pending, schedule --check in 120 s
+#   app-rollback --check    still pending and /health not OK: roll back; healthy: confirm it
+# Rolling back repoints `current` to `previous` (or removes it, which means the OS's own build),
+# records the bad version in `failed` and restarts the services.
+# shellcheck source=lib.sh source-path=SCRIPTDIR
+. "$(dirname "$0")/lib.sh"
+
+base=$PIM_ROOT/data/app
+pending=$base/pending
+
+restart() {
+  systemctl reset-failed pi-matrix.service pi-matrix-fans.service || true
+  systemctl restart pi-matrix-fans.service pi-matrix.service
+}
+
+case ${1:-} in
+  --arm)
+    [ -e "$pending" ] || exit 0
+    systemd-run --quiet --collect --on-active=120 --unit=pi-matrix-app-check "$0" --check
+    exit 0
+    ;;
+  --check)
+    [ -e "$pending" ] || exit 0
+    if curl -fsS --max-time 5 http://127.0.0.1:8080/api/v1/health >/dev/null; then
+      rm -f "$pending"
+      echo "app-rollback: pending app update is healthy, confirmed"
+      exit 0
+    fi
+    ;;
+esac
+
+# Nothing pending: not an app update's fault. Keep the services trying, but slowly.
+if [ ! -e "$pending" ]; then
+  sleep 30
+  for u in pi-matrix-fans.service pi-matrix.service; do
+    if systemctl is-failed --quiet "$u"; then
+      systemctl reset-failed "$u" || true
+      systemctl restart "$u"
+    fi
+  done
+  exit 0
+fi
+
+bad=$(cat "$pending")
+if [ -L "$base/previous" ]; then
+  prev=$(readlink "$base/previous")
+  ln -sfn "$prev" "$base/current"
+  rm -f "$base/previous"
+  echo "app-rollback: app $bad failed, back to $prev" >&2
+else
+  rm -f "$base/current"
+  echo "app-rollback: app $bad failed, back to the OS's own build" >&2
+fi
+echo "$bad" >"$base/failed"
+rm -f "$pending"
+sync
+restart

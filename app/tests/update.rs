@@ -6,8 +6,10 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
-const HDR: &str =
-    "HTTP/2 302\r\nlocation: https://github.com/metril/pi-matrix/releases/tag/v0.3.0\r\n";
+/// OS 0.3.0 and app 99.0.0 are newer than the test OS (0.2.0) and this crate.
+const HDR: &str = r#"[{"tag_name":"os-v0.3.0","draft":false,"prerelease":false},
+  {"tag_name":"v99.0.0","draft":false,"prerelease":false},
+  {"tag_name":"v0.1.0","draft":false,"prerelease":false}]"#;
 
 fn rauc(bad: bool) -> String {
     let b = if bad { "bad" } else { "good" };
@@ -31,6 +33,8 @@ fn at(hour: u8) -> UpdaterOpts {
     }
 }
 
+const PUB: &str = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAAHkktVH2P5RfgbUfsO1Su3FM7jNougSsbvtrg1lBumI=\n-----END PUBLIC KEY-----\n";
+
 async fn srv(release: bool, latest: &str, bad: bool, hour: u8) -> Srv {
     let latest = latest.to_string();
     start_full(
@@ -38,6 +42,7 @@ async fn srv(release: bool, latest: &str, bad: bool, hour: u8) -> Srv {
         move |ops, os| {
             if release {
                 std::fs::write(&os.os_release, "VERSION_ID=\"v0.2.0\"\n").unwrap();
+                std::fs::write(&os.app_pub, PUB).unwrap();
             }
             let mut o = ops.outputs.lock().unwrap();
             o.push(("curl".into(), Ok(latest)));
@@ -63,7 +68,7 @@ async fn get(s: &Srv, t: &str) -> Value {
 async fn until_latest(s: &Srv, t: &str) -> Value {
     for _ in 0..200 {
         let v = get(s, t).await;
-        if !v["latest"].is_null() {
+        if !v["os"]["latest"].is_null() {
             return v;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -81,16 +86,27 @@ fn installs(s: &Srv) -> usize {
         .count()
 }
 
+async fn post(s: &Srv, t: &str, body: Option<Value>) -> reqwest::Response {
+    let r = s.http.post(s.url("/system/update")).bearer_auth(t);
+    match body {
+        Some(b) => r.json(&b),
+        None => r,
+    }
+    .send()
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn get_reports_versions() {
     let s = srv(true, HDR, false, 12).await;
     let t = s.token().await;
     let v = until_latest(&s, &t).await;
-    assert_eq!(v["installed"], "0.2.0");
-    assert_eq!(v["latest"], "0.3.0");
-    assert_eq!(v["state"], "idle");
+    assert_eq!(v["os"]["installed"], "0.2.0");
+    assert_eq!(v["os"]["latest"], "0.3.0");
+    assert_eq!(v["os"]["state"], "idle");
     assert_eq!(v["auto"], true);
-    assert!(v["failed"].is_null());
+    assert!(v["os"]["failed"].is_null());
 }
 
 #[tokio::test]
@@ -154,7 +170,7 @@ async fn post_newer_installs() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(installs(&s), 1);
-    assert_eq!(get(&s, &t).await["state"], "installing");
+    assert_eq!(get(&s, &t).await["os"]["state"], "installing");
     let r = s
         .http
         .post(s.url("/system/update"))
@@ -184,8 +200,8 @@ async fn failed_install_sets_error_and_idles() {
     assert_eq!(r.status(), 202);
     for _ in 0..100 {
         let v = get(&s, &t).await;
-        if v["error"].as_str() == Some("timed out") {
-            assert_eq!(v["state"], "idle");
+        if v["os"]["error"].as_str() == Some("timed out") {
+            assert_eq!(v["os"]["state"], "idle");
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -205,7 +221,7 @@ async fn failed_install_can_be_retried() {
     let post = || s.http.post(s.url("/system/update")).bearer_auth(&t).send();
     assert_eq!(post().await.unwrap().status(), 202);
     for _ in 0..100 {
-        if get(&s, &t).await["error"].is_string() {
+        if get(&s, &t).await["os"]["error"].is_string() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -274,7 +290,8 @@ async fn post_reuses_recent_check() {
 async fn unsupported_without_os_release() {
     let s = srv(false, HDR, false, 12).await;
     let t = s.token().await;
-    assert_eq!(get(&s, &t).await["state"], "unsupported");
+    assert_eq!(get(&s, &t).await["os"]["state"], "unsupported");
+    assert_eq!(get(&s, &t).await["app"]["state"], "unsupported");
     let r = s
         .http
         .post(s.url("/system/update"))
@@ -290,7 +307,7 @@ async fn rollback_is_reported_and_not_retried_nightly() {
     let s = srv(true, HDR, true, 3).await;
     let t = s.token().await;
     let v = until_latest(&s, &t).await;
-    assert_eq!(v["failed"], "0.3.0");
+    assert_eq!(v["os"]["failed"], "0.3.0");
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(installs(&s), 0);
 }
@@ -306,4 +323,128 @@ async fn nightly_installs_once() {
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(installs(&s), 1);
+}
+
+#[tokio::test]
+async fn get_reports_both_channels() {
+    let s = srv(true, HDR, false, 12).await;
+    let t = s.token().await;
+    let v = until_latest(&s, &t).await;
+    assert_eq!(v["app"]["installed"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(v["app"]["latest"], "99.0.0");
+    assert_eq!(v["app"]["state"], "idle");
+    assert_eq!(v["os"]["latest"], "0.3.0");
+}
+
+#[tokio::test]
+async fn os_install_passes_versioned_bundle_url() {
+    let s = srv(true, HDR, false, 12).await;
+    let t = s.token().await;
+    assert_eq!(
+        post(&s, &t, Some(json!({"target": "os"}))).await.status(),
+        202
+    );
+    for _ in 0..100 {
+        if installs(&s) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let calls = s.ops.calls.lock().unwrap();
+    let c = calls.iter().find(|c| c[0] == "pi-matrix-update").unwrap();
+    assert_eq!(
+        c[1],
+        "https://github.com/metril/pi-matrix/releases/download/os-v0.3.0/pi-matrix-rpi4.raucb"
+    );
+}
+
+#[tokio::test]
+async fn app_install_failure_is_reported_on_the_app_channel() {
+    let s = srv(true, HDR, false, 12).await;
+    let t = s.token().await;
+    until_latest(&s, &t).await;
+    assert_eq!(
+        post(&s, &t, Some(json!({"target": "app"}))).await.status(),
+        202
+    );
+    for _ in 0..100 {
+        let v = get(&s, &t).await;
+        if v["app"]["error"].is_string() {
+            // FakeOps downloads nothing, so reading the bundle fails.
+            assert!(v["app"]["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("download failed"));
+            assert_eq!(v["app"]["state"], "idle");
+            assert_eq!(v["os"]["state"], "idle");
+            assert_eq!(installs(&s), 0);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("no error");
+}
+
+#[tokio::test]
+async fn app_updates_off_without_public_key() {
+    let s = start_full(
+        |f| f,
+        |ops, os| {
+            std::fs::write(&os.os_release, "VERSION_ID=\"v0.2.0\"\n").unwrap();
+            ops.outputs
+                .lock()
+                .unwrap()
+                .push(("curl".into(), Ok(HDR.into())));
+        },
+        at(12),
+    )
+    .await;
+    let t = s.token().await;
+    let v = get(&s, &t).await;
+    assert_eq!(v["app"]["state"], "unsupported");
+    assert_eq!(v["os"]["state"], "idle");
+    assert_eq!(
+        post(&s, &t, Some(json!({"target": "app"}))).await.status(),
+        503
+    );
+}
+
+#[tokio::test]
+async fn unconfirmed_app_refuses_app_but_not_os() {
+    let s = start_full(
+        |f| f,
+        |ops, os| {
+            std::fs::write(&os.os_release, "VERSION_ID=\"v0.2.0\"\n").unwrap();
+            std::fs::write(&os.app_pub, PUB).unwrap();
+            std::fs::create_dir_all(&os.app).unwrap();
+            std::fs::write(os.app.join("pending"), "98.0.0\n").unwrap();
+            ops.outputs
+                .lock()
+                .unwrap()
+                .push(("curl".into(), Ok(HDR.into())));
+        },
+        at(12),
+    )
+    .await;
+    let t = s.token().await;
+    let r = post(&s, &t, Some(json!({"target": "app"}))).await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(
+        post(&s, &t, Some(json!({"target": "os"}))).await.status(),
+        202
+    );
+}
+
+#[tokio::test]
+async fn no_body_means_os() {
+    let s = srv(true, HDR, false, 12).await;
+    let t = s.token().await;
+    assert_eq!(post(&s, &t, None).await.status(), 202);
+    for _ in 0..100 {
+        if installs(&s) == 1 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("OS install not started");
 }

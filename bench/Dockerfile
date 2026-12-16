@@ -1,6 +1,6 @@
 # Cross-build for Raspberry Pi 4 (aarch64, glibc of Debian trixie).
 #   docker build --target out -o dist .
-FROM --platform=linux/amd64 debian:trixie AS build
+FROM --platform=linux/amd64 public.ecr.aws/docker/library/debian:trixie AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl git make gcc libc6-dev gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross \
     && rm -rf /var/lib/apt/lists/*
