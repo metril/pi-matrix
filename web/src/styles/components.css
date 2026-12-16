@@ -66,7 +66,7 @@ h1.title{font:var(--t-title);margin:4px 0 16px;letter-spacing:-.01em}
 .muted{color:var(--text-2)}
 .rowtop{display:flex;justify-content:space-between;align-items:center;gap:12px}
 .is-dis>*{opacity:.45}.is-dis>.help{opacity:1}
-.tgw{position:relative;display:inline-flex;flex:none}
+.tgw{position:relative;display:inline-flex;align-items:center;flex:none;min-width:52px;min-height:44px}
 .tg{appearance:none;-webkit-appearance:none;width:52px;height:32px;margin:0;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);position:relative;cursor:pointer;transition:background-color var(--d-toggle),border-color var(--d-toggle)}
 .tg::before{content:"";position:absolute;top:1px;left:1px;width:28px;height:28px;border-radius:50%;background:var(--text-2);transition:transform var(--d-toggle)}
 .tg:checked{background:var(--accent);border-color:var(--accent)}
@@ -147,3 +147,4 @@ textarea.inp{height:auto;padding:10px 12px;resize:vertical;min-height:120px}
 .meter.warn i{background:var(--warn)}.meter.danger i{background:var(--danger)}
 .chip{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 9px 0 7px;border-radius:999px;background:var(--surface-2);font:var(--t-micro);white-space:nowrap;flex:none}
 .chip.acc{background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--accent-text)}
+.sheet-in{padding:0}.sheet{padding:0}.sheet-in{padding:8px 16px 32px}@media (min-width:960px){.sheet-in{padding:8px 24px 24px}}

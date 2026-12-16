@@ -17,7 +17,8 @@ export const rgbToHex = ({ r, g, b }: Rgb): string =>
   '#' + [r, g, b].map((x) => Math.max(0, Math.min(255, x)).toString(16).padStart(2, '0')).join('').toUpperCase();
 
 export function ColourPicker({ value, onChange, disabled }: { value: Rgb; onChange: (v: Rgb) => void; disabled?: boolean }) {
-  const dis = !!disabled || useOffline();
+  const off = useOffline();
+  const dis = !!disabled || off;
   const hex = rgbToHex(value);
   const preset = PRESETS.some(([c]) => c === hex);
   return (
@@ -29,9 +30,9 @@ export function ColourPicker({ value, onChange, disabled }: { value: Rgb; onChan
           </button>
         ))}
         {!preset && (
-          <button type="button" class="swb sel" aria-label={`Custom colour ${hex}`} aria-pressed="true" disabled={dis}>
+          <span class="swb sel" role="img" aria-label={`Custom colour ${hex}`}>
             <i ref={(el) => el?.style.setProperty('--c', hex)} />
-          </button>
+          </span>
         )}
         <label class="swb cust" title="Custom colour">
           <input type="color" value={hex.toLowerCase()} disabled={dis} aria-label={`Custom colour, ${hex}`} onInput={(e) => onChange(hexToRgb((e.currentTarget as HTMLInputElement).value))} />
