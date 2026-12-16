@@ -1,4 +1,4 @@
-import type { components } from './schema.d.ts';
+import type { components } from '../schema.d.ts';
 
 export type Event = components['schemas']['Event'];
 
@@ -19,7 +19,16 @@ function defaultUrl(token: string): string {
   return `${proto}//${l.host}/api/v1/events?token=${encodeURIComponent(token)}`;
 }
 
-/** Event stream with reconnect (1 s doubling to 30 s). Stops on an auth close. Returns a stopper. */
+export type ConnStatus =
+  | { kind: 'connecting' }
+  | { kind: 'live' }
+  | { kind: 'reconnecting'; retryAt: number; since: number }
+  | { kind: 'down'; since: number; retryAt?: number }
+  | { kind: 'busy' };
+
+export const DOWN_AFTER = 30_000;
+
+/** Event stream with reconnect (1 s doubling to 30 s). Stops on an auth close; a 503 probe parks it as `busy` until `retryNow`. */
 export function connect(
   token: string,
   onEvent: (e: Event) => void,
@@ -28,21 +37,54 @@ export function connect(
     onAuthClose?: () => void;
     /** Called when a socket closes before it ever opened (a rejected handshake looks like 1006): returns the HTTP status of a protected request. */
     probe?: () => Promise<number>;
+    onStatus?: (s: ConnStatus) => void;
+    now?: () => number;
   } = {},
-): () => void {
+): { stop(): void; retryNow(): void } {
   const make = opts.make ?? ((u: string) => new WebSocket(u) as unknown as Sock);
+  const now = opts.now ?? Date.now;
   let delay = MIN_DELAY;
   let stopped = false;
+  let busy = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let downTimer: ReturnType<typeof setTimeout> | undefined;
   let sock: Sock | undefined;
   let opened = false;
+  let since = 0;
+  let retryAt = 0;
+  let down = false;
+  const emit = (s: ConnStatus) => opts.onStatus?.(s);
+  const clearTimers = () => {
+    if (timer) clearTimeout(timer);
+    if (downTimer) clearTimeout(downTimer);
+    timer = downTimer = undefined;
+  };
+  const lost = () => {
+    if (!since) {
+      since = now();
+      downTimer = setTimeout(() => {
+        down = true;
+        if (!stopped && !busy) emit({ kind: 'down', since, retryAt });
+      }, DOWN_AFTER + 1);
+    }
+    retryAt = now() + delay;
+    emit(down ? { kind: 'down', since, retryAt } : { kind: 'reconnecting', retryAt, since });
+  };
 
   const open = () => {
+    timer = undefined;
+    if (!since) emit({ kind: 'connecting' });
     sock = make(defaultUrl(token));
     opened = false;
     sock.onopen = () => {
       opened = true;
       delay = MIN_DELAY;
+      since = 0;
+      down = false;
+      busy = false;
+      if (downTimer) clearTimeout(downTimer);
+      downTimer = undefined;
+      emit({ kind: 'live' });
     };
     sock.onmessage = (m) => {
       try {
@@ -55,11 +97,13 @@ export function connect(
       if (stopped) return;
       if (AUTH_CLOSE.has(c.code)) {
         stopped = true;
+        clearTimers();
         opts.onAuthClose?.();
         return;
       }
       const retry = () => {
         if (stopped) return;
+        lost();
         timer = setTimeout(open, delay);
         delay = Math.min(delay * 2, MAX_DELAY);
       };
@@ -69,7 +113,14 @@ export function connect(
           if (stopped) return;
           if (status === 401) {
             stopped = true;
+            clearTimers();
             opts.onAuthClose?.();
+          } else if (status === 503) {
+            busy = true;
+            clearTimers();
+            since = 0;
+            down = false;
+            emit({ kind: 'busy' });
           } else retry();
         },
         retry,
@@ -78,9 +129,18 @@ export function connect(
   };
   open();
 
-  return () => {
-    stopped = true;
-    if (timer) clearTimeout(timer);
-    sock?.close();
+  return {
+    stop() {
+      stopped = true;
+      clearTimers();
+      sock?.close();
+    },
+    retryNow() {
+      if (stopped || (!timer && !busy)) return;
+      busy = false;
+      delay = MIN_DELAY;
+      if (timer) clearTimeout(timer);
+      open();
+    },
   };
 }

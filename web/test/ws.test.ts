@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { connect, type Sock } from '../src/ws';
+import { connect, type ConnStatus, type Sock } from '../src/lib/ws';
 
 class Fake implements Sock {
   onopen: Sock['onopen'] = null;
@@ -78,7 +78,7 @@ test('ws_stopper_halts_reconnect_and_token_in_url', () => {
   });
   expect(urls[0]).toBe('ws://h/api/v1/events?token=a%20b');
   socks[0].onclose!({ code: 1006 });
-  stop();
+  stop.stop();
   vi.advanceTimersByTime(60000);
   expect(socks.length).toBe(1);
 });
@@ -109,5 +109,59 @@ test('ws_probe_skipped_after_open', async () => {
   socks[0].onclose!({ code: 1006 });
   await vi.advanceTimersByTimeAsync(1000);
   expect(probe).not.toHaveBeenCalled();
+  expect(socks.length).toBe(2);
+});
+
+const last = <T extends unknown>(a: T[]): T => a[a.length - 1];
+
+function track() {
+  const st: ConnStatus[] = [];
+  return { st, onStatus: (s: ConnStatus) => st.push(s) };
+}
+
+test('ws_status_connecting_live_reconnecting', () => {
+  const t = track();
+  vi.setSystemTime(10_000);
+  connect('t', () => {}, { make, ...t });
+  socks[0].onopen!({});
+  socks[0].onclose!({ code: 1006 });
+  expect(t.st).toEqual([
+    { kind: 'connecting' },
+    { kind: 'live' },
+    { kind: 'reconnecting', retryAt: 11_000, since: 10_000 },
+  ]);
+});
+
+test('ws_down_after_30s_without_open', () => {
+  const t = track();
+  connect('t', () => {}, { make, ...t });
+  socks[0].onclose!({ code: 1006 });
+  vi.advanceTimersByTime(30_000);
+  expect(last(t.st).kind).toBe('reconnecting');
+  vi.advanceTimersByTime(1_000);
+  expect(last(t.st).kind).toBe('down');
+  socks[socks.length - 1].onopen!({});
+  expect(last(t.st)).toEqual({ kind: 'live' });
+});
+
+test('ws_probe_503_is_busy_no_timer_and_retry_now_opens', async () => {
+  const t = track();
+  const probe = vi.fn().mockResolvedValue(503);
+  const c = connect('t', () => {}, { make, probe, ...t });
+  socks[0].onclose!({ code: 1006 });
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(last(t.st)).toEqual({ kind: 'busy' });
+  expect(socks.length).toBe(1);
+  c.retryNow();
+  expect(socks.length).toBe(2);
+  expect(last(t.st)).toEqual({ kind: 'connecting' });
+});
+
+test('ws_retry_now_opens_immediately', () => {
+  const c = connect('t', () => {}, { make });
+  socks[0].onclose!({ code: 1006 });
+  c.retryNow();
+  expect(socks.length).toBe(2);
+  vi.advanceTimersByTime(60_000);
   expect(socks.length).toBe(2);
 });

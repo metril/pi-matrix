@@ -1,7 +1,8 @@
 import { createContext } from 'preact';
-import { useContext } from 'preact/hooks';
-import type { components } from './schema.d.ts';
-import type { Event } from './ws';
+import { useContext, useEffect, useReducer, useRef } from 'preact/hooks';
+import type { components } from '../schema.d.ts';
+import { unitName } from './unit';
+import type { ConnStatus, Event } from './ws';
 
 export type FullState = components['schemas']['FullState'];
 export type FieldError = components['schemas']['FieldError'];
@@ -67,5 +68,65 @@ export function throttledHistory(bits?: number | null): string[] {
 /** Snap a percent to 10 % steps within 10-100. */
 export const snap10 = (n: number): number => Math.min(100, Math.max(10, Math.round(n / 10) * 10));
 
-export const StateCtx = createContext<FullState | null>(null);
-export const useFullState = (): FullState | null => useContext(StateCtx);
+export type Health = components['schemas']['Health'];
+export type Capabilities = components['schemas']['Capabilities'];
+
+export interface AppState {
+  health: Health | null;
+  caps: Capabilities | null;
+  full: FullState | null;
+  conn: ConnStatus;
+  libRev: number;
+  toast: string | null;
+  /** The server dropped this browser's token: Pair shows the banner. */
+  unauth: boolean;
+}
+
+const nameOf = (h: Health | null) => unitName(h, globalThis.location?.host ?? '');
+const lost = (c: ConnStatus) => c.kind === 'reconnecting' || c.kind === 'down';
+
+export function createStore() {
+  let s: AppState = { health: null, caps: null, full: null, conn: { kind: 'connecting' }, libRev: 0, toast: null, unauth: false };
+  let wasLost = false;
+  const subs = new Set<() => void>();
+  const set = (p: Partial<AppState>) => {
+    if (p.conn && lost(p.conn)) wasLost = true;
+    s = { ...s, ...p };
+    subs.forEach((f) => f());
+  };
+  return {
+    get: () => s,
+    set,
+    sub(fn: () => void) {
+      subs.add(fn);
+      return () => void subs.delete(fn);
+    },
+    apply(e: Event) {
+      if (e.type === 'full') {
+        const toast = wasLost ? `Reconnected to ${nameOf(s.health)}` : s.toast;
+        wasLost = false;
+        set({ full: e.data, toast, libRev: s.full && s.full.library_revision === e.data.library_revision ? s.libRev : s.libRev + 1 });
+      } else if (s.full) {
+        set({ full: applyEvent(s.full, e), libRev: e.type === 'library' ? s.libRev + 1 : s.libRev });
+      }
+    },
+  };
+}
+
+export type Store = ReturnType<typeof createStore>;
+export const appStore: Store = createStore();
+export const AppCtx = createContext<Store>(appStore);
+
+export function useApp<T>(sel: (s: AppState) => T): T {
+  const st = useContext(AppCtx);
+  const [, bump] = useReducer((n: number) => n + 1, 0);
+  const v = sel(st.get());
+  const cur = useRef({ sel, v });
+  cur.current = { sel, v };
+  useEffect(() => st.sub(() => !Object.is(cur.current.sel(st.get()), cur.current.v) && bump(0)), [st]);
+  return v;
+}
+
+/** True unless the event stream is live: controls disable and show "Waiting for {name}". */
+export const useOffline = (): boolean => useApp((s) => s.conn.kind !== 'live');
+export const useUnitName = (): string => nameOf(useApp((s) => s.health));

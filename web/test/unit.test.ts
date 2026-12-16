@@ -36,6 +36,8 @@ describe('unit identity', () => {
     expect(u.startsWith('data:image/svg+xml,')).toBe(true);
     expect(u).toContain(encodeURIComponent('#7CC4FF'));
     expect(faviconHref('#7CC4FF', 'down')).toContain(encodeURIComponent('#FF7B72'));
+    expect(faviconHref('#7CC4FF', 'busy')).toContain(encodeURIComponent('#FF7B72'));
+    expect(faviconHref('#7CC4FF', 'connecting')).toContain(encodeURIComponent('#F2D04B'));
     expect(faviconHref('#7CC4FF', 'reconnecting')).toContain(encodeURIComponent('#F2D04B'));
   });
 });
