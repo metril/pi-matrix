@@ -69,3 +69,10 @@ mkdtb() { # $1 = compatible string list for the nodes
   c=$(sed -n 's/^ARG RPI_FIRMWARE_COMMIT=//p' "$BATS_TEST_DIRNAME/../Dockerfile")
   grep -q "rpi-firmware-$c.tar.gz" "$B/patches/rpi-firmware/rpi-firmware.hash"
 }
+
+@test "rauc_bundle_image_uses_extension_raw_slots_accept" {
+  # RAUC 1.13 picks the image type from the file name; a raw slot rejects *.erofs.
+  grep -qx 'filename=rootfs.img' "$B/rauc/manifest.raucm.in"
+  grep -q 'type=raw' "$B/rauc/system.conf"
+  grep -q '"$work/bundle/rootfs.img"' "$B/post-image.sh"
+}

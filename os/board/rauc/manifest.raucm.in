@@ -6,4 +6,4 @@ version=@VERSION@
 format=verity
 
 [image.rootfs]
-filename=rootfs.erofs
+filename=rootfs.img
