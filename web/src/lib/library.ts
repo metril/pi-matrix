@@ -1,0 +1,66 @@
+import { useEffect, useReducer } from 'preact/hooks';
+import type { components } from '../schema.d.ts';
+import { client } from './api';
+import { useApp } from './store';
+
+export type Page = components['schemas']['Page'];
+export type Playlist = components['schemas']['Playlist'];
+export type MediaInfo = components['schemas']['MediaInfo'];
+export type LibKey = 'pages' | 'playlists' | 'media';
+
+type Data = { pages: Page[]; playlists: Playlist[]; media: MediaInfo[] };
+type Slot<K extends LibKey> = { rev: number; data: Data[K] | null; failed: boolean; inflight: boolean };
+
+const slot = <K extends LibKey>(): Slot<K> => ({ rev: -1, data: null, failed: false, inflight: false });
+const cache: { [K in LibKey]: Slot<K> } = { pages: slot(), playlists: slot(), media: slot() };
+const subs = new Set<() => void>();
+const notify = () => subs.forEach((f) => f());
+
+const fetchers: { [K in LibKey]: () => Promise<Data[K] | undefined> } = {
+  pages: async () => (await client.GET('/pages')).data,
+  playlists: async () => (await client.GET('/playlists')).data,
+  media: async () => (await client.GET('/media')).data,
+};
+
+/** One request per list per revision; concurrent callers share it. */
+async function load(k: LibKey, rev: number): Promise<void> {
+  const s = cache[k] as Slot<LibKey>;
+  if (s.inflight || (s.rev === rev && !s.failed)) return;
+  s.inflight = true;
+  let data: Data[LibKey] | undefined;
+  try { data = await fetchers[k](); } catch { /* flagged below */ }
+  s.inflight = false;
+  s.rev = rev;
+  s.failed = data === undefined;
+  if (data !== undefined) s.data = data as never;
+  notify();
+}
+
+/** Lists cached per library revision; only the lists named in `want` are fetched. */
+export function useLibrary(want: LibKey[] = ['pages', 'playlists', 'media']) {
+  const rev = useApp((s) => s.libRev);
+  const [, bump] = useReducer((n: number) => n + 1, 0);
+  const key = want.join();
+  useEffect(() => {
+    subs.add(bump as () => void);
+    return () => void subs.delete(bump as () => void);
+  }, []);
+  useEffect(() => {
+    // a failed list is retried only by reload() or the next revision, never in a loop
+    for (const k of want) if (cache[k].rev !== rev && !cache[k].inflight) void load(k, rev);
+  }, [rev, key]);
+  return {
+    pages: cache.pages.data,
+    playlists: cache.playlists.data,
+    media: cache.media.data,
+    error: want.some((k) => cache[k].failed),
+    reload() {
+      for (const k of want) { cache[k].rev = -1; cache[k].failed = false; void load(k, rev); }
+    },
+  };
+}
+
+const map = (a: { id: string; name: string }[] | null) => Object.fromEntries((a ?? []).map((x) => [x.id, x.name]));
+export function nameMaps(): { pages: Record<string, string>; playlists: Record<string, string> } {
+  return { pages: map(cache.pages.data), playlists: map(cache.playlists.data) };
+}

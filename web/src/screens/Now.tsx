@@ -1,3 +1,106 @@
+import { useContext, useState } from 'preact/hooks';
+import { IconBolt, IconFan, IconThermometer, IconWarning } from '../icons';
+import { Button, Group, Row, Segmented, Slider, Toggle } from '../components/controls';
+import { ColourPicker } from '../components/ColourPicker';
+import { LedPreview } from '../components/LedPreview';
+import { Skeleton, SourceChip } from '../components/misc';
+import { fmtAmps, fmtPct, fmtTemp, stripPct, stripRaw, TS } from '../lib/format';
+import { nameMaps, useLibrary } from '../lib/library';
+import { putPanel, putStrip } from '../lib/panel';
+import { href } from '../lib/router';
+import { AppCtx, useApp, useUnitName } from '../lib/store';
+import { client } from '../lib/api';
+import { ContentSheet } from './ContentSheet';
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+function useBusy(): [string | null, (k: string, f: () => Promise<unknown>) => void] {
+  const [k, set] = useState<string | null>(null);
+  return [k, (key, f) => { set(key); void f().finally(() => set(null)); }];
+}
+
 export function Now() {
-  return <h1 class="title">Now</h1>;
+  const st = useContext(AppCtx);
+  const name = useUnitName();
+  const full = useApp((s) => s.full);
+  const caps = useApp((s) => s.caps);
+  const conn = useApp((s) => s.conn.kind);
+  const [sheet, setSheet] = useState(false);
+  const [busy, run] = useBusy();
+  useLibrary(['pages', 'playlists']);
+
+  if (!full) {
+    if (conn === 'down') {
+      return (
+        <div class="banner danger" role="alert">
+          <IconWarning />
+          <p>Can't load {name}'s state.</p>
+          <Button kind="secondary" onClick={() => void client.GET('/state').then((r) => r.data && st.apply({ type: 'full', data: r.data }))}>Retry</Button>
+        </div>
+      );
+    }
+    return <Skeleton rows={6} />;
+  }
+
+  const { panel, strip, display, power, power_settings: ps, stats, fans } = full;
+  const names = nameMaps();
+  const draw = power.estimate.panel_a.reduce((a, b) => a + b, 0) + power.estimate.strip_a + ps.pi_reserve_a;
+  const shown =
+    display.source === 'page' ? names.pages[display.page ?? ''] ?? display.page
+    : display.source === 'playlist' ? names.playlists[display.playlist ?? ''] ?? display.playlist
+    : display.source === 'notification' ? 'Message'
+    : display.source === 'content' ? 'Custom content'
+    : 'Override';
+  const effects = (caps?.strip_effects ?? ['solid']).map((e) => [e, cap(e)] as [string, string]);
+  const rpms = fans?.fans.map((f) => `${f.rpm}${TS}rpm`).join(', ');
+  const fanMode = fans?.fans[0]?.mode.mode;
+  const flag = stats.under_voltage_now ? 'Under-voltage right now. Check the power supply.' : stats.throttled_now ? 'Throttled right now' : null;
+
+  return (
+    <div class="nowgrid">
+      <div class="nowl">
+        <LedPreview src={{ mode: 'live' }} names={{ ...names.pages, ...names.playlists }} />
+        <Group>
+          <Row label={<><SourceChip source={display.source} /> <span>{shown}</span></>} secondary={display.queued > 0 && <a href={'#/notify'}>{`${display.queued} ${display.queued === 1 ? 'message' : 'messages'} waiting`}</a>}>
+            <Button kind="secondary" onClick={() => setSheet(true)}>Change</Button>
+          </Row>
+        </Group>
+        <p class="help draw">Estimated draw {fmtAmps(draw)} of {fmtAmps(ps.j1_budget_a)}</p>
+      </div>
+      <div class="nowr">
+        <Group title="Panels" footer={power.scale < 1 ? `Dimmed to ${Math.round(power.scale * 100)}${TS}% to stay within the power budget` : undefined}>
+          <Row label="Power"><Toggle label="Panel power" checked={panel.on} pending={busy === 'pp'} onChange={(on) => run('pp', () => putPanel(st, { on }))} /></Row>
+          <div class="pad">
+            <Slider label="Brightness" unit="%" min={1} max={100} value={panel.brightness} onInput={() => {}} onCommit={(brightness) => putPanel(st, { brightness })} />
+            <p class="help">Limited to {fmtPct(panel.brightness_cap)} of the panels' maximum. <a href={href({ name: 'system' })}>Change it in System.</a></p>
+          </div>
+        </Group>
+        <Group title="Light strip">
+          <Row label="Power"><Toggle label="Strip power" checked={strip.on} pending={busy === 'sp'} onChange={(on) => run('sp', () => putStrip(st, { on }))} /></Row>
+          <div class="pad">
+            <Slider label="Brightness" unit="%" min={1} max={100} value={stripPct(strip.brightness)} onInput={() => {}} onCommit={(v) => putStrip(st, { brightness: stripRaw(v) })} />
+          </div>
+          <div class="pad">
+            <Segmented name="strip-effect" label="Effect" options={effects} value={strip.effect} onChange={(effect) => void putStrip(st, { effect: effect as typeof strip.effect })} />
+          </div>
+          <div class="pad">
+            <ColourPicker value={strip.color} disabled={strip.effect === 'rainbow'} onChange={(color) => void putStrip(st, { color })} />
+            {strip.effect === 'rainbow' && <p class="help">Rainbow sets its own colours.</p>}
+          </div>
+        </Group>
+        <Group>
+          <Row
+            href={href({ name: 'health' })}
+            label="Health"
+            secondary={<>
+              {stats.temp_c != null && <><IconThermometer size={14} /> {fmtTemp(stats.temp_c)} </>}
+              {fans && <><IconFan size={14} /> {cap(fanMode ?? 'auto')}, {rpms}</>}
+              {flag && <span class="wl"><br /><IconBolt size={14} /> {flag}</span>}
+            </>}
+          />
+        </Group>
+      </div>
+      <ContentSheet open={sheet} onClose={() => setSheet(false)} />
+    </div>
+  );
 }
