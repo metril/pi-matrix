@@ -1,4 +1,4 @@
-export type Ctx = 'pair-start' | 'pair' | 'setup' | 'delete' | 'notify' | 'update' | 'media' | 'restore' | 'generic';
+export type Ctx = 'pair-start' | 'pair' | 'setup' | 'delete' | 'page' | 'notify' | 'update' | 'media' | 'restore' | 'generic';
 type Extra = { referrers?: string[] };
 
 export function referrerText(refs: string[], names: Record<string, string>): string[] {
@@ -16,6 +16,7 @@ export function errorText(ctx: Ctx, status: number | 'network', unit: string, ex
   switch (k) {
     case 'pair-start:409': return 'A code is already on the panels. Enter it below.';
     case 'pair:422': return 'Enter the 6 digits from the panels.';
+    case 'page:507': return `${unit}'s storage is full. Delete media or pages first.`;
     case 'media:413': return 'Too large';
     case 'media:422': return `Not an image ${unit} can show (use PNG, GIF or JPEG)`;
     case 'media:507': return 'Storage full. Delete something first.';
