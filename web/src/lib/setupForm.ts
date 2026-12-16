@@ -9,12 +9,13 @@ export const HOST_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 export const hostInput = (s: string): string => s.toLowerCase();
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 
-export function validateSetup(d: SetupDraft, o: { embedded: boolean }): Record<string, string> {
+export function validateSetup(d: SetupDraft, o: { embedded: boolean; initial?: NetworkStatus }): Record<string, string> {
   const e: Record<string, string> = {};
   if (d.useWifi) {
     const n = bytes(d.ssid);
     if (n < 1 || n > 32) e.ssid = 'Enter the Wi-Fi name (up to 32 bytes).';
-    if (d.psk && (d.psk.length < 8 || bytes(d.psk) > 63)) e.psk = 'Use 8 to 63 characters, or leave empty for an open network.';
+    const keep = o.embedded && !!o.initial && d.ssid === o.initial.ssid && !d.psk;
+    if (!keep && (d.psk.length < 8 || d.psk.length > 63 || !/^[\x20-\x7e]+$/.test(d.psk))) e.psk = 'Use 8 to 63 letters, numbers or symbols (ASCII only).';
   }
   if (d.hostname && !HOST_RE.test(d.hostname)) e.hostname = 'Use lowercase letters, numbers and dashes; no dash at the start or end.';
   if (!o.embedded && !/^\d{6}$/.test(d.code)) e.code = 'Enter the 6 digits from the panels.';

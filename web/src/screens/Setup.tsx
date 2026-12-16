@@ -34,8 +34,8 @@ export function Setup({ embedded = false, initial, onDone }: Props) {
     useWifi: initial ? initial.interface !== 'ethernet' : true,
     ssid: initial?.ssid ?? '',
     psk: '',
-    country: initial?.country || defaultCountry(navigator.language),
-    timezone: initial?.timezone || browserZone(),
+    country: embedded ? (initial?.country ?? '') : defaultCountry(navigator.language),
+    timezone: embedded ? (initial?.timezone ?? '') : browserZone(),
     hostname: '',
     code: '',
   }));
@@ -62,7 +62,7 @@ export function Setup({ embedded = false, initial, onDone }: Props) {
 
   async function submit(ev: Event) {
     ev.preventDefault();
-    const v = validateSetup(d, { embedded });
+    const v = validateSetup(d, { embedded, initial });
     setErrs(v);
     setFormErr([]);
     setNoSetup(false);
@@ -108,7 +108,7 @@ export function Setup({ embedded = false, initial, onDone }: Props) {
           <h1 class="title">{embedded ? 'Saved' : 'Settings saved'}</h1>
           <p>{name}{joining}{done === 'net' && ` ${name} may already be switching networks.`}</p>
           <ol>
-            {d.useWifi && d.ssid && <li>Reconnect this device to {d.ssid}.</li>}
+            {d.useWifi && d.ssid && <li>Reconnect this phone to {d.ssid}.</li>}
             <li>
               Open <span class="addr">{addr}</span>
               <div class="mt12">
@@ -138,11 +138,10 @@ export function Setup({ embedded = false, initial, onDone }: Props) {
             <div class="inwrap">
               <TextField
                 label="Password"
-                {...({ type: reveal ? 'text' : 'password' } as object)}
+                type={(reveal ? 'text' : 'password') as 'password'}
                 value={d.psk}
                 maxLength={63}
                 autocomplete="off"
-                helper="Leave empty for an open network."
                 error={errs.psk}
                 onInput={(e) => set({ psk: e.currentTarget.value })}
               />
