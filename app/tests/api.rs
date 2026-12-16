@@ -68,6 +68,7 @@ async fn routes_need_token() {
         ("GET", "/fans/1"),
         ("PUT", "/power"),
         ("POST", "/system/reboot"),
+        ("POST", "/system/shutdown"),
         ("GET", "/events"),
     ] {
         let r = s
@@ -361,6 +362,20 @@ async fn reboot_is_accepted() {
     assert_eq!(r.status(), 202);
 }
 
+#[tokio::test]
+async fn shutdown_is_accepted() {
+    let s = start().await;
+    let t = s.token().await;
+    let r = s
+        .http
+        .post(s.url("/system/shutdown"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+}
+
 #[test]
 fn openapi_is_fresh() {
     let mut want = pi_matrix::api::openapi_json();
@@ -588,6 +603,7 @@ fn corrupt_tokens_file_moved_aside() {
         data_dir: dir.path().to_path_buf(),
         unit_id: "u".into(),
         reboot: Arc::new(|| {}),
+        shutdown: Arc::new(|| {}),
         os: OsPaths::from_env(),
         ops: ops.clone(),
         updater: pi_matrix::update::Updater::spawn(st.clone(), ops, OsPaths::from_env()),

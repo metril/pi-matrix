@@ -4,6 +4,7 @@ import { DotName } from './DotName';
 import { IconBell, IconGear, IconLayers, IconLock, IconMatrix, IconPulse, IconWifioff } from '../icons';
 import { href, openNotify, type Route } from '../lib/router';
 import { appStore, useApp, useOffline, useUnitName } from '../lib/store';
+import { cap1 } from '../lib/system';
 import { TS } from '../lib/format';
 import type { ConnStatus } from '../lib/ws';
 
@@ -100,6 +101,7 @@ const go = openNotify;
 
 export function Shell({ route, children, retryNow }: { route: Route; children: ComponentChildren; retryNow?: () => void }) {
   const conn = useApp((s) => s.conn);
+  const power = useApp((s) => s.power);
   const health = useApp((s) => s.health);
   const name = useUnitName();
   const offline = useOffline();
@@ -118,6 +120,15 @@ export function Shell({ route, children, retryNow }: { route: Route; children: C
         <span>{label}</span>
       </a>
     ));
+  if (power) {
+    return (
+      <div class="restart" role="status">
+        <h1 class="title">{power === 'off' ? `${cap1(name)} is shut down.` : 'Shutting down…'}</h1>
+        {power === 'off' ? <p>It's safe to unplug.</p> : <div class="meter ind" aria-hidden="true"><i /></div>}
+        <button type="button" class="btn ghost" onClick={() => location.reload()}>Reconnect</button>
+      </div>
+    );
+  }
   return (
     <div class={`app${bare ? ' bare' : ''}`}>
       {!bare && (

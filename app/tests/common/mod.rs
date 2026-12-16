@@ -70,6 +70,7 @@ pub async fn start_full(
         data_dir: data,
         unit_id: "unit-test".into(),
         reboot: Arc::new(|| {}),
+        shutdown: Arc::new(|| {}),
         os: os.clone(),
         ops: wrapped,
         updater,

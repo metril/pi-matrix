@@ -193,3 +193,14 @@ pub async fn reboot(State(c): State<Shared>) -> StatusCode {
     });
     StatusCode::ACCEPTED
 }
+
+#[utoipa::path(post, path = "/system/shutdown", tag = "system", security(("bearer" = [])),
+    responses((status = 202, description = "Powering off in about 1 s"), (status = 401, body = ErrorBody)))]
+pub async fn shutdown(State(c): State<Shared>) -> StatusCode {
+    let f = c.cfg.shutdown.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let _ = tokio::task::spawn_blocking(move || f()).await;
+    });
+    StatusCode::ACCEPTED
+}
