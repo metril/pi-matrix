@@ -6,10 +6,10 @@ import { AppCtx, createStore } from '../src/lib/store';
 const health = { hostname: 'unit', ok: true, setup_mode: false, unit_id: 'u1', version: '1.4.0' } as never;
 vi.stubGlobal('fetch', () => new Promise(() => {}));
 
-function html(cap = 50) {
+function html(cap = 50, update?: object) {
   const full = {
     panel: { on: true, brightness: 80, brightness_cap: cap, white_balance: [1, 0.9, 0.8], content: { type: 'off' } },
-    update: { auto: true, state: 'idle', installed: '1.4.0', latest: '1.4.0' },
+    update: update ?? { auto: true, app: { state: 'idle', installed: '1.4.0', latest: '1.4.0' }, os: { state: 'idle', installed: '0.2.0', latest: '0.2.0' } },
   } as never;
   const st = createStore();
   st.set({ health, full, conn: { kind: 'live' } as never });
@@ -55,4 +55,13 @@ test('shut-down overlay replaces the shell and keeps the unit name', async () =>
   expect(h).toContain('Unit is shut down.');
   expect(h).toContain("It's safe to unplug.");
   expect(h).not.toContain('Reconnecting');
+});
+
+test('app and OS update rows each get an install button', () => {
+  const h = html(50, { auto: true, app: { state: 'idle', installed: '1.4.0', latest: '1.5.0' }, os: { state: 'idle', installed: '0.2.0', latest: '0.3.0' } });
+  expect(h).toContain('Install App 1.5.0');
+  expect(h).toContain('Install OS 0.3.0');
+  const only = html(50, { auto: true, app: { state: 'unsupported', installed: '1.4.0' }, os: { state: 'idle', installed: '0.2.0', latest: '0.3.0' } });
+  expect(only).not.toContain('Install App');
+  expect(only).toContain('Install OS 0.3.0');
 });

@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { backupName, cap1, capWarning, newer, updateView } from '../src/lib/system';
 
-const base = { auto: false, state: 'idle' as const, installed: '1.4.0', latest: '1.4.0' };
+const base = { state: 'idle' as const, installed: '1.4.0', latest: '1.4.0' };
 test('up to date', () => expect(updateView(base, '1.4.0')).toEqual({ kind: 'uptodate', text: 'Up to date' }));
 test('available', () => expect(updateView({ ...base, latest: '1.5.0' }, '1.4.0').kind).toBe('available'));
 test('installing', () => expect(updateView({ ...base, latest: '1.5.0', state: 'installing' }, '1.4.0', 'unit').text).toBe('Installing 1.5.0. Unit will restart.'));
