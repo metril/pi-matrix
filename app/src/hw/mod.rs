@@ -6,8 +6,10 @@ pub mod fan_io;
 pub mod panel;
 #[cfg(feature = "hw")]
 pub mod strip;
+pub mod tuning;
 
 use crate::render::{Frame, STRIP_LEDS};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The HUB75 panel pair (128x64 total).
@@ -15,6 +17,8 @@ pub trait Panel: Send {
     /// Show `f` at `brightness` (1..=100).
     fn show(&mut self, f: &Frame, brightness: u8);
     fn off(&mut self);
+    /// Ask the panel driver to re-send the chip configuration. No-op by default.
+    fn reinit(&mut self) {}
 }
 
 /// The WS281x strip.
@@ -22,22 +26,6 @@ pub trait Strip: Send {
     /// Show `px` at `brightness` (1..=255).
     fn show(&mut self, px: &[[u8; 3]; STRIP_LEDS], brightness: u8);
     fn off(&mut self);
-}
-
-/// Flags for the hzeller matrix library (linear output is set separately).
-pub fn default_panel_flags() -> Vec<String> {
-    [
-        "--led-gpio-mapping=regular",
-        "--led-rows=64",
-        "--led-cols=64",
-        "--led-chain=2",
-        "--led-slowdown-gpio=5",
-        "--led-panel-type=FM6126A",
-        "--led-pwm-lsb-nanoseconds=130",
-        "--led-no-drop-privs",
-    ]
-    .map(String::from)
-    .to_vec()
 }
 
 /// Drive the shifter OE (GPIO 26) and HUB75 OE (GPIO 18) high, hold ~100 ms, then
@@ -67,7 +55,7 @@ pub enum StripCall {
 
 /// Test doubles: clones share the last call.
 #[derive(Clone, Default)]
-pub struct FakePanel(Arc<Mutex<Option<PanelCall>>>);
+pub struct FakePanel(Arc<Mutex<Option<PanelCall>>>, Arc<AtomicUsize>);
 
 #[derive(Clone, Default)]
 pub struct FakeStrip(Arc<Mutex<Option<StripCall>>>);
@@ -81,6 +69,13 @@ impl FakePanel {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+}
+
+impl FakePanel {
+    /// Reinit requests seen so far.
+    pub fn reinits(&self) -> usize {
+        self.1.load(Relaxed)
     }
 }
 
@@ -104,6 +99,9 @@ impl Panel for FakePanel {
     fn off(&mut self) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(PanelCall::Off);
     }
+    fn reinit(&mut self) {
+        self.1.fetch_add(1, Relaxed);
+    }
 }
 
 impl Strip for FakeStrip {
@@ -118,15 +116,6 @@ impl Strip for FakeStrip {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn default_flags_match_constraints() {
-        let f = super::default_panel_flags();
-        assert_eq!(f.len(), 8);
-        assert!(f.contains(&"--led-panel-type=FM6126A".to_string()));
-        assert!(f.contains(&"--led-chain=2".to_string()));
-        assert!(f.contains(&"--led-no-drop-privs".to_string()));
-    }
-
     #[cfg(not(feature = "hw"))]
     #[test]
     fn panels_off_errors_without_hw() {

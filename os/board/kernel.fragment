@@ -10,6 +10,8 @@ CONFIG_NO_HZ_FULL=y
 CONFIG_RCU_NOCB_CPU=y
 CONFIG_CPU_ISOLATION=y
 CONFIG_BCM2835_WDT=y
+# rpi_volt hwmon: under-voltage alarm.
+CONFIG_SENSORS_RASPBERRYPI_HWMON=y
 # No initramfs: everything needed to mount the EROFS root is built in.
 CONFIG_EROFS_FS=y
 CONFIG_EROFS_FS_ZIP=y
