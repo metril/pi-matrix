@@ -17,3 +17,9 @@
 .success li{margin-bottom:10px}
 .addr{font-variant-numeric:tabular-nums;font-weight:600}
 .mt12{margin-top:12px}.mt16{margin-top:16px}.mt24{margin-top:24px}
+.pairname{margin:12px 0}.pairname p{margin:8px 0 0}
+.coderow{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.ring{position:relative;width:56px;height:56px;flex:none}
+.ring svg{display:block;transform:rotate(-90deg)}
+.ring .rt{position:absolute;inset:0;display:grid;place-items:center;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.ring .trk{stroke:var(--surface-2)}.ring .bar{stroke:var(--accent);transition:stroke-dashoffset 1s linear}
