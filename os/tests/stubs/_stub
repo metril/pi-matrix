@@ -9,6 +9,12 @@ case $n in
   e2fsck) exit "${STUB_E2FSCK_RC:-0}" ;;
   mountpoint) echo "${STUB_MOUNTPOINT_D:-}" ;;
   sleep) u=${PIM_ROOT:-}/proc/uptime; [ ! -f "$u" ] || echo "$(( $(cut -d. -f1 "$u") + ${1:-0} )).00 0" >"$u" ;;
+  sfdisk)
+    case $1 in --verify|-V) cat "${STUB_SFDISK_VERIFY:-/dev/null}" >&2 ;; esac
+    if [ -n "${STUB_SFDISK_CLOBBER:-}" ]; then
+      for last; do :; done
+      case " $* " in *" -N "*) printf X | dd of="$last" conv=notrunc 2>/dev/null ;; esac
+    fi ;;
   nmcli) cat "${STUB_NMCLI:-/dev/null}" ;;
 esac
 exit 0

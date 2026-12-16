@@ -61,8 +61,8 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
   printf 'Block count: 100\nBlock size: 4096\n' >"$BATS_TEST_TMPDIR/d"
   STUB_DUMPE2FS=$BATS_TEST_TMPDIR/d prep
   [ "$status" -eq 0 ]
-  grep -q '^sfdisk --relocate gpt-bak-std ' "$STUB_LOG"
-  grep -q '^sfdisk --no-reread -N 5 ' "$STUB_LOG"
+  [ "$(logged 'sfdisk --relocate')" -eq 0 ]   # backup GPT already at the end
+  grep -q '^sfdisk --no-reread --no-tell-kernel -N 5 ' "$STUB_LOG"
   grep -q '^partx -u ' "$STUB_LOG"
   grep -q '^e2fsck -fy ' "$STUB_LOG"
   grep -q '^resize2fs ' "$STUB_LOG"
@@ -132,7 +132,7 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
   echo 7 >"$PIM_ROOT/sys/block/mmcblk0/mmcblk0p5/partition"
   disk 20000 1000 8000
   prep
-  grep -q '^sfdisk --no-reread -N 7 ' "$STUB_LOG"
+  grep -q '^sfdisk --no-reread --no-tell-kernel -N 7 ' "$STUB_LOG"
 }
 
 @test "clone_card_on_another_disk_is_never_reset" {
@@ -165,4 +165,37 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
   STUB_E2FSCK_RC=4 prep
   [ "$status" -eq 0 ]
   grep -q '^mkfs.ext4 -F -L data ' "$STUB_LOG"
+}
+
+@test "grow_never_tells_kernel_and_restarts_device_units" {
+  disk 20000 1000 8000
+  printf 'The backup GPT table is not on the end of the device.\n' >"$BATS_TEST_TMPDIR/v"
+  printf 'Block count: 100\nBlock size: 4096\n' >"$BATS_TEST_TMPDIR/d"
+  STUB_SFDISK_VERIFY=$BATS_TEST_TMPDIR/v STUB_DUMPE2FS=$BATS_TEST_TMPDIR/d prep
+  [ "$status" -eq 0 ]
+  grep -q '^sfdisk --no-reread --no-tell-kernel --relocate gpt-bak-std ' "$STUB_LOG"
+  grep -q '^sfdisk --no-reread --no-tell-kernel -N 5 ' "$STUB_LOG"
+  lineof() { grep -n -m1 -e "$1" "$STUB_LOG" | cut -d: -f1; }
+  [ "$(lineof '^sfdisk .*--relocate')" -lt "$(lineof '^sfdisk .* -N 5 ')" ]
+  [ "$(lineof '^sfdisk .* -N 5 ')" -lt "$(lineof '^sfdisk -V')" ]
+  [ "$(lineof '^sfdisk -V')" -lt "$(lineof '^partx -u')" ]
+  [ "$(lineof '^partx -u')" -lt "$(lineof '^udevadm settle')" ]
+  [ "$(lineof '^udevadm settle')" -lt "$(lineof '^systemctl start')" ]
+  [ "$(lineof '^systemctl start')" -lt "$(lineof '^resize2fs')" ]
+  grep -F 'systemctl start dev-disk-by\x2dpartlabel-data.device' "$STUB_LOG"
+}
+
+@test "mbr_is_restored_if_sfdisk_rewrites_it" {
+  disk 20000 1000 8000
+  printf 'HYBRID' >"$PIM_ROOT/dev/mmcblk0"
+  STUB_SFDISK_CLOBBER=1 prep
+  [ "$status" -eq 0 ]
+  [ "$(head -c6 "$PIM_ROOT/dev/mmcblk0")" = HYBRID ]
+}
+
+@test "mbr_untouched_when_sfdisk_leaves_it" {
+  disk 20000 1000 8000
+  printf 'HYBRID' >"$PIM_ROOT/dev/mmcblk0"
+  prep
+  [ "$(cat "$PIM_ROOT/dev/mmcblk0")" = HYBRID ]
 }
