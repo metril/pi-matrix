@@ -1,21 +1,31 @@
-//! OS update status, manual trigger and the nightly auto-update, all through `SystemOps`.
+//! App and OS update status, manual trigger and the nightly auto-update, all through `SystemOps`.
+//!
+//! Two channels: the app (signed bundle in `/data/app`, tags `vX.Y.Z`) and the OS (RAUC bundle,
+//! tags `os-vX.Y.Z`). Both are discovered from the GitHub releases list.
 
+use crate::appbundle;
 use crate::models::UpdateSettings;
 use crate::pages::LocalTime;
 use crate::settings::SettingsError;
 use crate::state::AppState;
 use crate::system::{OsPaths, SystemOps};
+use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use utoipa::ToSchema;
 
-const LATEST_URL: &str = "https://github.com/metril/pi-matrix/releases/latest";
+const RELEASES_URL: &str = "https://api.github.com/repos/metril/pi-matrix/releases?per_page=30";
+const DOWNLOAD_URL: &str = "https://github.com/metril/pi-matrix/releases/download";
+const APP_ASSET: &str = "pi-matrix-app-aarch64.tar.gz";
+const OS_ASSET: &str = "pi-matrix-rpi4.raucb";
 const CHECK_EVERY: Duration = Duration::from_secs(3600);
 const NIGHT_HOUR: u8 = 3;
 const REUSE_CHECK: Duration = Duration::from_secs(300);
 const INSTALL_DEADLINE: Duration = Duration::from_secs(1800);
+const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(700);
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -26,18 +36,55 @@ pub enum UpdateState {
     Unsupported,
 }
 
+/// Which part of the unit to update.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateTarget {
+    App,
+    Os,
+}
+
+#[derive(Deserialize, ToSchema, Clone, Copy, Debug)]
+pub struct InstallRequest {
+    pub target: UpdateTarget,
+}
+
+/// One update channel.
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq, Default)]
-pub struct UpdateStatus {
-    /// Running OS version (no leading `v`).
+pub struct ChannelStatus {
+    /// Running version (no leading `v`).
     pub installed: Option<String>,
     /// Newest release found, if the last check worked.
     pub latest: Option<String>,
     pub state: UpdateState,
-    pub auto: bool,
     /// Version that was installed but rolled back; not retried automatically.
     pub failed: Option<String>,
     /// Why the last install failed.
     pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq, Default)]
+pub struct UpdateStatus {
+    /// Install updates nightly (app first, then OS).
+    pub auto: bool,
+    pub app: ChannelStatus,
+    pub os: ChannelStatus,
+}
+
+impl UpdateStatus {
+    fn chan_mut(&mut self, t: UpdateTarget) -> &mut ChannelStatus {
+        match t {
+            UpdateTarget::App => &mut self.app,
+            UpdateTarget::Os => &mut self.os,
+        }
+    }
+
+    fn chan(&self, t: UpdateTarget) -> &ChannelStatus {
+        match t {
+            UpdateTarget::App => &self.app,
+            UpdateTarget::Os => &self.os,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,17 +109,25 @@ pub fn parse_os_version(os_release: &str) -> Option<String> {
     version_id(os_release)
 }
 
-/// Version from the `Location` header of `releases/latest` (`.../tag/vX.Y.Z`).
-pub fn parse_latest(curl_headers: &str) -> Option<String> {
-    curl_headers.lines().find_map(|l| {
-        let (k, v) = l.split_once(':')?;
-        if !k.trim().eq_ignore_ascii_case("location") {
-            return None;
-        }
-        let tag = v.trim().rsplit_once("/tag/")?.1;
-        let tag = tag.strip_prefix('v').unwrap_or(tag);
-        (!tag.is_empty()).then(|| tag.to_string())
-    })
+/// Whether `json` is a releases list at all (a failed check must not erase `latest`).
+pub fn is_releases(json: &str) -> bool {
+    serde_json::from_str::<Vec<serde_json::Value>>(json).is_ok()
+}
+
+/// Newest published (not draft, not prerelease) `X.Y.Z` among tags starting with `prefix`
+/// (`v` for the app, `os-v` for the OS). Returns it without the prefix.
+pub fn latest_release(json: &str, prefix: &str) -> Option<String> {
+    let v: Vec<serde_json::Value> = serde_json::from_str(json).ok()?;
+    v.iter()
+        .filter(|r| {
+            !r["draft"].as_bool().unwrap_or(false) && !r["prerelease"].as_bool().unwrap_or(false)
+        })
+        .filter_map(|r| {
+            let rest = r["tag_name"].as_str()?.strip_prefix(prefix)?;
+            Some((triple(rest)?, rest))
+        })
+        .max_by_key(|(t, _)| *t)
+        .map(|(_, rest)| rest.to_string())
 }
 
 /// Bundle version of a non-booted slot marked bad (a failed update that rolled back).
@@ -146,9 +201,15 @@ impl Default for UpdaterOpts {
 struct Inner {
     state: Arc<AppState>,
     ops: Arc<dyn SystemOps>,
-    supported: bool,
-    /// Exists while the booted slot is not yet confirmed good.
-    pending: std::path::PathBuf,
+    os_supported: bool,
+    os_version: Option<String>,
+    /// Exists while the booted OS slot is not yet confirmed good.
+    os_pending: PathBuf,
+    /// Base of the app versions (`/data/app`); `pending` inside it marks an unconfirmed app.
+    app_dir: PathBuf,
+    /// `None` disables app updates.
+    app_key: Option<VerifyingKey>,
+    /// One install at a time, either channel.
     installing: AtomicBool,
     book: Mutex<Book>,
     now: Arc<dyn Fn() -> LocalTime + Send + Sync>,
@@ -180,28 +241,48 @@ impl Updater {
         paths: OsPaths,
         opts: UpdaterOpts,
     ) -> UpdaterHandle {
-        let installed = std::fs::read_to_string(&paths.os_release)
+        let os_version = std::fs::read_to_string(&paths.os_release)
             .ok()
             .and_then(|s| parse_os_version(&s));
-        let supported = installed.is_some();
-        state.modify_update(|u| {
-            u.installed = installed;
-            u.state = if supported {
+        let os_supported = os_version.is_some();
+        let app_key =
+            std::fs::read_to_string(&paths.app_pub).ok().and_then(
+                |p| match appbundle::parse_pubkey(&p) {
+                    Ok(k) => Some(k),
+                    Err(e) => {
+                        eprintln!("pi-matrix: {}: {e}", paths.app_pub.display());
+                        None
+                    }
+                },
+            );
+        let app_supported = app_key.is_some();
+        let idle = |ok| {
+            if ok {
                 UpdateState::Idle
             } else {
                 UpdateState::Unsupported
-            };
+            }
+        };
+        state.modify_update(|u| {
+            u.os.installed = os_version.clone();
+            u.os.state = idle(os_supported);
+            u.app.installed = Some(env!("CARGO_PKG_VERSION").to_string());
+            u.app.state = idle(app_supported);
+            u.app.failed = appbundle::failed(&paths.app);
         });
         let inner = Arc::new(Inner {
             state,
             ops,
-            supported,
-            pending: paths.state.join("update-pending"),
+            os_supported,
+            os_version,
+            os_pending: paths.state.join("update-pending"),
+            app_dir: paths.app,
+            app_key,
             installing: AtomicBool::new(false),
             book: Mutex::default(),
             now: opts.now,
         });
-        if supported {
+        if os_supported || app_supported {
             let weak = Arc::downgrade(&inner);
             let tick = opts.tick;
             std::thread::spawn(move || run(weak, tick));
@@ -220,6 +301,37 @@ fn run(weak: Weak<Inner>, tick: Duration) {
 }
 
 impl Inner {
+    fn supported(&self, t: UpdateTarget) -> bool {
+        match t {
+            UpdateTarget::App => self.app_key.is_some(),
+            UpdateTarget::Os => self.os_supported,
+        }
+    }
+
+    /// An earlier install of this channel is still waiting for confirmation.
+    fn unconfirmed(&self, t: UpdateTarget) -> bool {
+        match t {
+            UpdateTarget::App => appbundle::pending(&self.app_dir).is_some(),
+            UpdateTarget::Os => self.os_pending.exists(),
+        }
+    }
+
+    fn newer(&self, t: UpdateTarget) -> bool {
+        let s = self.state.update_status();
+        let c = s.chan(t);
+        matches!((&c.latest, &c.installed), (Some(l), Some(i)) if is_newer(l, i))
+    }
+
+    /// Newer than installed, not a rolled-back version, and nothing waiting for confirmation.
+    fn wanted(&self, t: UpdateTarget) -> bool {
+        let s = self.state.update_status();
+        let c = s.chan(t);
+        self.supported(t)
+            && self.newer(t)
+            && c.failed.as_deref() != c.latest.as_deref()
+            && !self.unconfirmed(t)
+    }
+
     fn step(&self) {
         if self.installing.load(SeqCst) {
             return;
@@ -239,70 +351,136 @@ impl Inner {
                 return;
             }
             lock(&self.book).last_attempt_day = Some(today);
-            let s = self.state.update_status();
-            let wanted = match (&s.latest, &s.installed) {
-                (Some(l), Some(i)) => is_newer(l, i) && s.failed.as_deref() != Some(l),
-                _ => false,
-            };
-            if wanted && !self.pending.exists() && !self.installing.swap(true, SeqCst) {
-                self.start_install();
+            // App first: it restarts only the app, the OS install reboots the unit.
+            for t in [UpdateTarget::App, UpdateTarget::Os] {
+                if self.wanted(t) && !self.installing.swap(true, SeqCst) && self.start_install(t) {
+                    return;
+                }
             }
         }
     }
 
-    /// Re-read the latest release and rollback state. Returns whether the release check worked.
+    /// Re-read the releases and rollback state. Returns whether the release check worked.
     fn refresh(&self) -> bool {
         lock(&self.book).last_check = Some(Instant::now());
-        let latest = self
+        let releases = self
             .ops
-            .output(&["curl", "-fsSI", "--max-time", "20", LATEST_URL])
+            .output(&[
+                "curl",
+                "-fsS",
+                "--max-time",
+                "20",
+                "-H",
+                "Accept: application/vnd.github+json",
+                RELEASES_URL,
+            ])
             .ok()
-            .map(|h| parse_latest(&h));
+            .filter(|j| is_releases(j));
         let rauc = self
             .ops
             .output(&["rauc", "status", "--output-format=json"])
             .ok();
-        let ok = latest.is_some();
+        let ok = releases.is_some();
+        let app_failed = appbundle::failed(&self.app_dir);
         self.state.modify_update(|u| {
-            if let Some(l) = latest {
-                u.latest = l;
+            if let Some(j) = &releases {
+                u.app.latest = latest_release(j, "v");
+                u.os.latest = latest_release(j, "os-v");
             }
             if let Some(r) = rauc {
-                u.failed = rolled_back(&r)
-                    .filter(|f| u.installed.as_deref().is_none_or(|i| is_newer(f, i)));
+                u.os.failed = rolled_back(&r)
+                    .filter(|f| u.os.installed.as_deref().is_none_or(|i| is_newer(f, i)));
             }
+            u.app.failed = app_failed;
         });
         ok
     }
 
-    /// Run the installer (blocking). The caller holds the `installing` flag.
-    fn start_install(&self) {
+    /// Run the installer (blocking); false if it failed. The caller holds the `installing` flag.
+    fn start_install(&self, t: UpdateTarget) -> bool {
         self.state.modify_update(|u| {
-            u.state = UpdateState::Installing;
-            u.error = None;
+            let c = u.chan_mut(t);
+            c.state = UpdateState::Installing;
+            c.error = None;
         });
-        if let Err(e) = self
-            .ops
-            .run_deadline(&["pi-matrix-update"], INSTALL_DEADLINE)
-        {
+        let latest = self.state.update_status().chan(t).latest.clone();
+        let r = match (t, latest) {
+            (_, None) => Err("no release to install".to_string()),
+            (UpdateTarget::Os, Some(l)) => self.install_os(&l),
+            (UpdateTarget::App, Some(l)) => self.install_app(&l),
+        };
+        let ok = r.is_ok();
+        if let Err(e) = r {
             self.installing.store(false, SeqCst);
             self.state.modify_update(|u| {
-                u.state = UpdateState::Idle;
-                u.error = Some(e);
+                let c = u.chan_mut(t);
+                c.state = UpdateState::Idle;
+                c.error = Some(e);
             });
         }
+        ok
+    }
+
+    fn install_os(&self, latest: &str) -> Result<(), String> {
+        let url = format!("{DOWNLOAD_URL}/os-v{latest}/{OS_ASSET}");
+        self.ops
+            .run_deadline(&["pi-matrix-update", &url], INSTALL_DEADLINE)
+    }
+
+    /// Download, verify and activate the app bundle, then restart the services onto it.
+    fn install_app(&self, latest: &str) -> Result<(), String> {
+        let key = self.app_key.as_ref().ok_or("app updates are disabled")?;
+        let stage = self.app_dir.join(".staging");
+        let _ = std::fs::remove_dir_all(&stage);
+        std::fs::create_dir_all(&stage).map_err(|e| format!("{}: {e}", stage.display()))?;
+        let res = (|| {
+            let mut got = Vec::new();
+            for (name, url) in [
+                ("bundle", format!("{DOWNLOAD_URL}/v{latest}/{APP_ASSET}")),
+                ("sig", format!("{DOWNLOAD_URL}/v{latest}/{APP_ASSET}.sig")),
+            ] {
+                let path = stage.join(name);
+                let p = path.to_string_lossy();
+                self.ops
+                    .run_deadline(
+                        &["curl", "-fsSL", "--max-time", "600", "-o", &p, &url],
+                        DOWNLOAD_DEADLINE,
+                    )
+                    .map_err(|e| format!("download failed: {e}"))?;
+                got.push(std::fs::read(&path).map_err(|e| format!("download failed: {e}"))?);
+            }
+            appbundle::install(
+                &self.app_dir,
+                &got[0],
+                &got[1],
+                key,
+                self.os_version.as_deref(),
+                appbundle::system_glibc().as_deref(),
+                Some(latest),
+            )
+        })();
+        let _ = std::fs::remove_dir_all(&stage);
+        res?;
+        // Fans first; the restart also stops this process.
+        self.ops.run(&[
+            "systemctl",
+            "--no-block",
+            "restart",
+            "pi-matrix-fans.service",
+            "pi-matrix.service",
+        ])
     }
 }
 
 impl UpdaterHandle {
-    /// Start an install of the latest release (blocking while it checks for one).
-    pub fn install(&self) -> Result<(), UpdateError> {
+    /// Start an install of the latest release of `t` (blocking while it checks for one).
+    pub fn install(&self, t: UpdateTarget) -> Result<(), UpdateError> {
         let i = &self.0;
-        if !i.supported {
+        if !i.supported(t) {
             return Err(UpdateError::Unsupported);
         }
-        // The other slot is the only known-good fallback until this one is confirmed.
-        if i.pending.exists() {
+        // The previous version is the only known-good fallback until this one is confirmed.
+        if i.unconfirmed(t) {
             return Err(UpdateError::Unconfirmed);
         }
         if i.installing.swap(true, SeqCst) {
@@ -310,18 +488,18 @@ impl UpdaterHandle {
         }
         let fresh = lock(&i.book)
             .last_check
-            .is_some_and(|t| t.elapsed() < REUSE_CHECK);
+            .is_some_and(|c| c.elapsed() < REUSE_CHECK);
         if !fresh {
             i.refresh();
         }
-        let s = i.state.update_status();
-        let newer = matches!((&s.latest, &s.installed), (Some(l), Some(c)) if is_newer(l, c));
-        if !newer {
+        if !i.newer(t) {
             i.installing.store(false, SeqCst);
             return Err(UpdateError::NothingNewer);
         }
         let inner = self.0.clone();
-        std::thread::spawn(move || inner.start_install());
+        std::thread::spawn(move || {
+            inner.start_install(t);
+        });
         Ok(())
     }
 
@@ -350,15 +528,22 @@ mod tests {
         }
     }
 
+    const RELEASES: &str = r#"[
+      {"tag_name":"os-v0.4.0","draft":false,"prerelease":false},
+      {"tag_name":"v0.3.1-rc1","draft":false,"prerelease":true},
+      {"tag_name":"v0.10.0","draft":true,"prerelease":false},
+      {"tag_name":"v0.3.0","draft":false,"prerelease":false},
+      {"tag_name":"v0.9.2","draft":false,"prerelease":false},
+      {"tag_name":"os-v0.2.0","draft":false,"prerelease":false},
+      {"tag_name":"vjunk","draft":false,"prerelease":false}]"#;
+
     #[test]
-    fn latest_from_redirect_headers() {
-        let h = "HTTP/2 302 \r\nserver: GitHub.com\r\nLocation: https://github.com/metril/pi-matrix/releases/tag/v0.3.0\r\n\r\n";
-        assert_eq!(parse_latest(h), Some("0.3.0".into()));
-        assert_eq!(
-            parse_latest("HTTP/2 302\r\nlocation: https://x/tag/v1.2.3\r\n"),
-            Some("1.2.3".into())
-        );
-        assert_eq!(parse_latest("HTTP/2 404 \r\nserver: GitHub.com\r\n"), None);
+    fn newest_release_per_channel() {
+        assert_eq!(latest_release(RELEASES, "v"), Some("0.9.2".into()));
+        assert_eq!(latest_release(RELEASES, "os-v"), Some("0.4.0".into()));
+        assert_eq!(latest_release("[]", "v"), None);
+        assert_eq!(latest_release("nope", "v"), None);
+        assert!(is_releases("[]") && !is_releases("{\"message\":\"rate limited\"}"));
     }
 
     #[test]

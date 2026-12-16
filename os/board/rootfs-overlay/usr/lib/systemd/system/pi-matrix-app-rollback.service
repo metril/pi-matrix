@@ -1,0 +1,6 @@
+[Unit]
+Description=Roll back an unconfirmed app update
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/pi-matrix/app-rollback

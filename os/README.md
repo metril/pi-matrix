@@ -30,7 +30,7 @@ the app on `debian:bookworm` instead (change the base in `app/Dockerfile`).
 
 ## Outputs (`os/output/images/`)
 
-- `pi-matrix-rpi4-<version>.img.xz`: the card image (`<version>` is `git describe --tags --always --dirty`).
+- `pi-matrix-rpi4-<version>.img.xz`: the card image (`<version>` is `git describe --tags --match 'os-v*' --always --dirty` without the `os-`).
 - `pi-matrix-rpi4.raucb`: signed verity update bundle (contains the EROFS root as `rootfs.img`; the kernel lives in the rootfs slot).
 
 ## Flash
@@ -55,12 +55,38 @@ If no slot loads, both tries reset to 3 and the board resets.
 bootloader state is the `bootstate` partition, read by `fw_printenv`/`fw_setenv` through
 `/etc/fw_env.config` (CRC32 + data, 0x4000 bytes, same blob as U-Boot's `env import/export -c`).
 
-- `pi-matrix-update [url]` streams a bundle (default: latest GitHub release `pi-matrix-rpi4.raucb`)
+- `pi-matrix-update <bundle-url>` streams a bundle (the app passes `.../releases/download/os-vX.Y.Z/pi-matrix-rpi4.raucb`)
   into the inactive slot and reboots.
 - `rauc-post-install` writes `/var/lib/pi-matrix-os/update-pending` (the new slot's name).
 - `rauc-mark-good.service` runs `mark-good` after boot: app and fan services active and `/api/v1/health`
   OK within 300 s; the first boot of a new slot also needs an uplink. Pass: `rauc status mark-good`.
   Fail on that first boot: `mark-bad` and reboot into the old slot (U-Boot tries also run out after 3 boots).
+
+## App updates
+
+The app ships separately from the OS (no Buildroot build): the image carries a factory copy in
+`/usr/local/bin`, and signed bundles from `vX.Y.Z` releases are installed under `/data/app`.
+
+- Bundle `pi-matrix-app-aarch64.tar.gz`: `pi-matrix`, `pi-matrix-fans` and `manifest.json`
+  `{"version", "min_os", "max_glibc"}`, plus a raw Ed25519 detached signature `*.tar.gz.sig`
+  (`openssl pkeyutl -sign -rawin`). `min_os` comes from `app/MIN_OS`: raise it when an app needs a
+  newer OS (units, glibc, `/etc` files). `max_glibc` is the highest glibc symbol the build needs.
+- Install (in the app, `src/appbundle.rs`): download to `/data/app/.staging`, verify against
+  `/etc/pi-matrix/app-signing.pub`, check `min_os` and `max_glibc`, unpack (only plain files, no path
+  tricks), `previous` = old `current`, write `/data/app/pending`, repoint `current`, then restart fans and app.
+  Without the public key app updates are off.
+- `usr/libexec/pi-matrix/app-exec <bin>` is what the units run: `/data/app/current/<bin>` if executable, else `/usr/local/bin/<bin>`.
+- Rollback: the app deletes `pending` after 15 s of serving. If it crashes five times in a minute,
+  `pi-matrix-app-rollback.service` (OnFailure) runs `app-rollback`; a `pending` still there 120 s after start
+  with `/health` failing is rolled back too. Rollback repoints `current` to `previous` (or removes it: factory build),
+  records the bad version in `/data/app/failed` (not retried) and restarts the services.
+- Signing key: `os/scripts/gen-app-key.sh key.pem` makes the Ed25519 pair and writes the public key to
+  `board/rootfs-overlay/etc/pi-matrix/app-signing.pub`. Commit that file, store the private key as the
+  repository secret `APP_SIGNING_KEY` (`gh secret set APP_SIGNING_KEY < key.pem`). `app.yml` fails on tags
+  without the secret or if it does not match the committed public key. `os/build.sh` makes a throwaway
+  key pair in `os/keys/dev` for dev builds without a committed public key (`--release` requires it).
+- Release tags: `vX.Y.Z` app (`app.yml`), `os-vX.Y.Z` OS (`os.yml`). OS units from 0.1.x need one manual
+  `rauc install https://github.com/metril/pi-matrix/releases/download/os-v0.2.0/pi-matrix-rpi4.raucb` first.
 
 ## Tests
 
@@ -71,9 +97,9 @@ shellcheck -x os/build.sh os/board/*.sh os/scripts/*.sh os/board/rootfs-overlay/
 
 ## CI (`.github/workflows/os.yml`)
 
-Runs on pushes to `main`, PRs, `v*` tags and manual dispatch, only when `os/**`, `app/**` or the
+Runs on pushes to `main`, PRs, `os-v*` tags and manual dispatch, only when `os/**`, `app/**` or the
 workflow change. Jobs: `os-test` (shellcheck, bats, `mkimage`, no private keys), `image` (full build,
-uploads artifact `pi-matrix-rpi4`), `release` (tags only; uploads `pi-matrix-rpi4.img.xz` and
+uploads artifact `pi-matrix-rpi4`), `release` (`os-v*` tags only; not marked latest; uploads `pi-matrix-rpi4.img.xz` and
 `pi-matrix-rpi4.raucb` to the GitHub release), and the `os` aggregator.
 
 - `os` is path-filtered, so do not add it to required checks (it would never report on PRs that
