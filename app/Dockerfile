@@ -1,6 +1,6 @@
 # Cross-build for Raspberry Pi 4 (aarch64, glibc of Debian trixie).
 #   docker build --target out -o dist .
-FROM --platform=linux/amd64 debian:trixie AS build
+FROM --platform=linux/amd64 public.ecr.aws/docker/library/debian:trixie AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl git make gcc libc6-dev gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross \
     && rm -rf /var/lib/apt/lists/*
@@ -38,6 +38,7 @@ RUN rustup component add clippy \
 RUN cargo build --release --locked --features hw --target aarch64-unknown-linux-gnu \
     && mkdir /out && for b in pi-matrix pi-matrix-fans pi-matrix-panel-test; do cp target/aarch64-unknown-linux-gnu/release/$b /out/; done \
     && cp -r install.sh systemd /out/ \
+    && sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1 > /out/VERSION \
     && aarch64-linux-gnu-objdump -T /out/pi-matrix /out/pi-matrix-fans /out/pi-matrix-panel-test | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 | tee /out/MAX_GLIBC
 
 FROM scratch AS out

@@ -159,6 +159,7 @@ fn main() {
     let engine = Engine::spawn(state.clone(), panel, strip);
     let ops: Arc<dyn pi_matrix::system::SystemOps> = Arc::new(CommandOps);
     let os = OsPaths::from_env();
+    let app_dir = os.app.clone();
     let updater = pi_matrix::update::Updater::spawn(state.clone(), ops.clone(), os.clone());
     let cfg = ApiConfig {
         data_dir: data,
@@ -215,6 +216,11 @@ fn main() {
             listen_port(std::env::var("PI_MATRIX_PORT").ok().as_deref()),
         ))
         .await?;
+        // A new app version stays on probation until it has kept serving for a while.
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            pi_matrix::appbundle::confirm(&app_dir, env!("CARGO_PKG_VERSION"));
+        });
         let bl = blank.clone();
         run_until_drained(
             axum::serve(l, app).with_graceful_shutdown(wait_signalled(&SIGNALLED)),

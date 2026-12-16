@@ -12,7 +12,7 @@ import { countryOptions } from '../lib/country';
 import { TS } from '../lib/format';
 import { putPanel } from '../lib/panel';
 import { AppCtx, useApp, useUnitName } from '../lib/store';
-import { backupName, capWarning, cap1, withGain, updateView, type UpdateStatus } from '../lib/system';
+import { backupName, capWarning, cap1, withGain, updateView, type ChannelStatus, type UpdateStatus } from '../lib/system';
 import type { components } from '../schema.d.ts';
 
 type Net = components['schemas']['NetworkStatus'];
@@ -22,40 +22,27 @@ type Backup = components['schemas']['Backup'];
 export const connText = (n: Net) => (n.interface === 'wifi' ? `Wi-Fi ${n.ssid ?? ''}${n.signal_pct != null ? `, ${n.signal_pct}${TS}%` : ''}`.trim() : n.interface === 'ethernet' ? 'Ethernet' : 'Not connected');
 export const sshText = (s: Ssh) => (s.enabled ? `On, ${s.keys.length} ${s.keys.length === 1 ? 'key' : 'keys'}` : 'Off');
 
-function Updates({ unit, installed }: { unit: string; installed: string }) {
-  const st = useContext(AppCtx);
-  const live = useApp((s) => s.full?.update);
-  const [u, setU] = useState<UpdateStatus | null>(live ?? null);
+type Target = 'app' | 'os';
+
+function Channel({ title, target, c, unit, fallback, onInstalling }: { title: string; target: Target; c: ChannelStatus; unit: string; fallback: string; onInstalling: () => void }) {
   const [ask, setAsk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  useEffect(() => { if (live) setU(live); }, [live]);
-  useEffect(() => {
-    void client.GET('/system/update').then((r) => r.data && setU(r.data)).catch(() => {});
-  }, []);
-  if (!u) return <Group title="Updates"><div class="pad"><Skeleton rows={2} /></div></Group>;
-  const v = updateView(u, installed, unit);
-  const inst = u.installed || installed;
+  const v = updateView(c, fallback, unit);
+  const inst = c.installed || fallback;
   const install = async () => {
     setBusy(true);
     setErr('');
     try {
-      const r = await client.POST('/system/update');
-      if (r.response.status === 202) { setU({ ...u, state: 'installing' }); setAsk(false); }
+      const r = await client.POST('/system/update', { body: { target } });
+      if (r.response.status === 202) { onInstalling(); setAsk(false); }
       else { setAsk(false); setErr(errorText('update', r.response.status, unit)); }
     } catch { setErr(errorText('update', 'network', unit)); }
     setBusy(false);
   };
-  const auto = async (a: boolean) => {
-    try {
-      const r = await client.PUT('/system/update', { body: { auto: a } });
-      if (r.data) setU(r.data);
-      else st.set({ toast: errorText('update', r.response.status, unit) });
-    } catch { st.set({ toast: errorText('update', 'network', unit) }); }
-  };
   return (
-    <Group title="Updates">
-      <Row label="Installed" secondary={v.kind === 'uptodate' ? v.text : undefined}><span class="num">{inst || 'Unknown'}</span></Row>
+    <>
+      <Row label={title} secondary={v.kind === 'uptodate' ? v.text : undefined}><span class="num">{inst || 'Unknown'}</span></Row>
       {v.kind === 'installing' && (
         <div class="pad" role="status">
           <p>{v.text}</p>
@@ -63,17 +50,44 @@ function Updates({ unit, installed }: { unit: string; installed: string }) {
         </div>
       )}
       {v.kind === 'failed' && <div class="pad"><div class="alert warn"><IconWarning /><p>{v.text}</p></div></div>}
-      {u.error && <div class="pad"><p class="help">{u.error}</p></div>}
+      {c.error && <div class="pad"><p class="help">{c.error}</p></div>}
       {(v.kind === 'unsupported' || v.kind === 'unknown') && <div class="pad"><p class="help">{v.text}</p></div>}
-      {v.kind === 'available' && u.latest && (
-        <div class="pad"><Button kind="primary" block onClick={() => setAsk(true)}>Install {u.latest}</Button></div>
+      {v.kind === 'available' && c.latest && (
+        <div class="pad"><Button kind="primary" block onClick={() => setAsk(true)}>Install {title} {c.latest}</Button></div>
       )}
       {err && <div class="pad"><p class="errmsg" role="alert">{err}</p></div>}
-      <Row label="Install updates nightly"><Toggle label="Install updates nightly" checked={u.auto} disabled={u.state === 'unsupported'} reason="Not available on this system" onChange={(a) => void auto(a)} /></Row>
-      <Sheet open={ask} onClose={() => setAsk(false)} title={`Install ${u.latest}?`}>
-        <p>{cap1(unit)} restarts when done and is offline for about a minute. If it doesn't start properly, it returns to {inst}.</p>
-        <div class="acts"><Button kind="primary" busy={busy} onClick={() => void install()}>Install {u.latest}</Button><Button onClick={() => setAsk(false)}>Cancel</Button></div>
-      </Sheet>
+      {c.latest && (
+        <Sheet open={ask} onClose={() => setAsk(false)} title={`Install ${title} ${c.latest}?`}>
+          <p>{target === 'os' ? `${cap1(unit)} restarts when done and is offline for about a minute.` : `${cap1(unit)} restarts the app when done and is offline for a few seconds.`} If it doesn't start properly, it returns to {inst}.</p>
+          <div class="acts"><Button kind="primary" busy={busy} onClick={() => void install()}>Install {c.latest}</Button><Button onClick={() => setAsk(false)}>Cancel</Button></div>
+        </Sheet>
+      )}
+    </>
+  );
+}
+
+function Updates({ unit, installed }: { unit: string; installed: string }) {
+  const st = useContext(AppCtx);
+  const live = useApp((s) => s.full?.update);
+  const [u, setU] = useState<UpdateStatus | null>(live ?? null);
+  useEffect(() => { if (live) setU(live); }, [live]);
+  useEffect(() => {
+    void client.GET('/system/update').then((r) => r.data && setU(r.data)).catch(() => {});
+  }, []);
+  if (!u) return <Group title="Updates"><div class="pad"><Skeleton rows={2} /></div></Group>;
+  const auto = async (a: boolean) => {
+    try {
+      const r = await client.PUT('/system/update', { body: { auto: a } });
+      if (r.data) setU(r.data);
+      else st.set({ toast: errorText('update', r.response.status, unit) });
+    } catch { st.set({ toast: errorText('update', 'network', unit) }); }
+  };
+  const busy = (t: Target) => () => setU({ ...u, [t]: { ...u[t], state: 'installing' } });
+  return (
+    <Group title="Updates">
+      <Channel title="App" target="app" c={u.app} unit={unit} fallback={installed} onInstalling={busy('app')} />
+      <Channel title="OS" target="os" c={u.os} unit={unit} fallback="" onInstalling={busy('os')} />
+      <Row label="Install updates nightly"><Toggle label="Install updates nightly" checked={u.auto} disabled={u.app.state === 'unsupported' && u.os.state === 'unsupported'} reason="Not available on this system" onChange={(a) => void auto(a)} /></Row>
     </Group>
   );
 }
