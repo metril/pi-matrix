@@ -1,5 +1,5 @@
 import { useContext, useEffect, useRef, useState } from 'preact/hooks';
-import { IconCopy, IconDownload, IconReboot, IconUpload, IconWarning } from '../icons';
+import { IconCopy, IconDownload, IconPower, IconReboot, IconUpload, IconWarning } from '../icons';
 import { Button, Group, Row, Slider, Textarea, Toggle } from '../components/controls';
 import { ConfirmInline } from '../components/ConfirmInline';
 import { Sheet } from '../components/Sheet';
@@ -253,6 +253,8 @@ export function System() {
   const full = useApp((s) => s.full);
   const unit = health?.hostname || 'this unit';
   const [askReboot, setAskReboot] = useState(false);
+  const [askOff, setAskOff] = useState(false);
+  const [off, setOff] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [sawLost, setSawLost] = useState(false);
   const [copied, setCopied] = useState('');
@@ -276,10 +278,26 @@ export function System() {
       else st.set({ toast: errorText('generic', r.response.status, unit) });
     } catch { st.set({ toast: errorText('generic', 'network', unit) }); }
   };
+  const shutdown = async () => {
+    setAskOff(false);
+    try {
+      const r = await client.POST('/system/shutdown');
+      if (r.response.status === 202) setOff(true);
+      else st.set({ toast: errorText('generic', r.response.status, unit) });
+    } catch { st.set({ toast: errorText('generic', 'network', unit) }); }
+  };
   const copy = async () => {
     try { await navigator.clipboard.writeText(host); setCopied('Copied'); } catch { setCopied("Couldn't copy"); }
   };
 
+  if (off) {
+    return (
+      <div class="restart" role="status">
+        <h1 class="title">{cap1(unit)} is shut down.</h1>
+        <p>It's safe to unplug.</p>
+      </div>
+    );
+  }
   if (restarting) {
     return (
       <div class="restart" role="status">
@@ -315,10 +333,15 @@ export function System() {
       </Group>
       <div class="pad">
         <Button kind="danger" icon={<IconReboot />} onClick={() => setAskReboot(true)}>Reboot {unit}</Button>
+        <Button kind="danger" icon={<IconPower />} onClick={() => setAskOff(true)}>Shut down {unit}</Button>
       </div>
       <Sheet open={askReboot} onClose={() => setAskReboot(false)} title={`Reboot ${unit}?`}>
         <p>{cap1(unit)} is offline for about a minute while it restarts.</p>
         <div class="acts"><Button kind="danger" onClick={() => void reboot()}>Reboot {unit}</Button><Button onClick={() => setAskReboot(false)}>Cancel</Button></div>
+      </Sheet>
+      <Sheet open={askOff} onClose={() => setAskOff(false)} title={`Shut down ${unit}?`}>
+        <p>The panels, strip and web page stop. To start it again, unplug it and plug it back in.</p>
+        <div class="acts"><Button kind="danger" onClick={() => void shutdown()}>Shut down</Button><Button onClick={() => setAskOff(false)}>Cancel</Button></div>
       </Sheet>
     </div>
   );
