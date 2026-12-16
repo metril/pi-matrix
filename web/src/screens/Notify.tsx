@@ -35,7 +35,7 @@ export function WaitingList({ items, onRemove, onClear, disabled }: { items: Inf
       {items.length === 0 ? <p class="help">Nothing waiting.</p> : (
         <Group>
           {items.map((m) => {
-            const label = m.notification.text?.trim() || 'Image';
+            const label = m.notification.text?.trim() || (m.notification.image ? 'Image' : 'Icon');
             return (
               <Row
                 key={m.id}
@@ -89,15 +89,19 @@ function Form() {
     setBusy(false);
     if (r?.response.status === 202) {
       st.set({ toast: 'Message sent' });
-      setText(''); setIcon(null); setImage(null); setErr(null); setLocalErr(null);
+      setText(''); setUrgent(false); setIcon(null); setImage(null); setErr(null); setLocalErr(null);
       setRev((n) => n + 1);
     } else if (r?.response.status === 422) setErr(r.error as FieldError);
     else st.set({ toast: errorText('notify', r?.response.status ?? 'network', unit) });
   }
 
   const reload = () => setRev((n) => n + 1);
-  const remove = (id: number) => void client.DELETE('/notifications/{id}', { params: { path: { id } } }).catch(() => null).then(reload);
-  const clear = () => void client.DELETE('/notifications').catch(() => null).then(reload);
+  const done = (r: { response: Response } | null) => {
+    if (!r?.response.ok) st.set({ toast: errorText('generic', r?.response.status ?? 'network', unit) });
+    reload();
+  };
+  const remove = (id: number) => void client.DELETE('/notifications/{id}', { params: { path: { id } } }).catch(() => null).then(done);
+  const clear = () => void client.DELETE('/notifications').catch(() => null).then(done);
   const touch = () => { setErr(null); setLocalErr(null); };
 
   return (
