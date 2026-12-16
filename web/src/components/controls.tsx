@@ -128,8 +128,8 @@ export function Slider({ value, min, max, step = 1, unit, onInput, onCommit, dis
         onKeyDown={(e) => {
           if (e.key === 'PageUp' || e.key === 'PageDown') {
             e.preventDefault();
-            st.current.releasedAt = Date.now();
             set(Math.min(max, Math.max(min, local + (e.key === 'PageUp' ? 10 : -10))));
+            release();
           }
         }}
         onInput={(e) => set(Number((e.currentTarget as HTMLInputElement).value))}
