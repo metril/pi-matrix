@@ -1,6 +1,7 @@
 import type { components } from '../schema.d.ts';
 
 export type Page = components['schemas']['Page'];
+export type Playlist = components['schemas']['Playlist'];
 export type PageType = Page['type'];
 export type FieldError = components['schemas']['FieldError'];
 
@@ -149,4 +150,21 @@ const norm = (v: unknown): unknown =>
       ? Object.fromEntries(Object.entries(v).filter(([, x]) => x != null).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, norm(x)]))
       : v;
 /** Equal ignoring null/undefined fields and key order. */
-export const samePage = (a: Page, b: Page): boolean => JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+export const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+export const samePage = (a: Page, b: Page): boolean => sameJson(a, b);
+
+/** "4 pages, 55 s": override ?? the page's own duration; items whose page is missing are excluded. */
+export function playlistSummary(pl: Playlist, pages: Record<string, Page>): string {
+  const ok = pl.items.filter((i) => pages[i.page]);
+  const total = ok.reduce((a, i) => a + (i.duration_s ?? pages[i.page].duration_s ?? DURATION.def), 0);
+  return `${ok.length} ${ok.length === 1 ? 'page' : 'pages'}, ${total} s`;
+}
+
+/** Copy of `xs` with item `i` swapped one place up (-1) or down (1); unchanged at the ends. */
+export function moveItem<T>(xs: T[], i: number, d: -1 | 1): T[] {
+  const j = i + d;
+  if (i < 0 || i >= xs.length || j < 0 || j >= xs.length) return xs;
+  const out = xs.slice();
+  [out[i], out[j]] = [out[j], out[i]];
+  return out;
+}

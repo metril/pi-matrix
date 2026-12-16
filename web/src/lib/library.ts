@@ -79,3 +79,7 @@ export function nameMaps(): { pages: Record<string, string>; playlists: Record<s
 export function patchPages(f: (a: Page[]) => Page[]): void {
   if (cache.pages.data) { cache.pages.data = f(cache.pages.data); notify(); }
 }
+
+export function patchPlaylists(f: (a: Playlist[]) => Playlist[]): void {
+  if (cache.playlists.data) { cache.playlists.data = f(cache.playlists.data); notify(); }
+}
