@@ -21,6 +21,8 @@ fn rauc(bad: bool) -> String {
 fn at(hour: u8) -> UpdaterOpts {
     UpdaterOpts {
         tick: Duration::from_millis(20),
+        retry_base: Duration::from_millis(50),
+        every: Duration::from_secs(3600),
         now: Arc::new(move || LocalTime {
             year: 2026,
             month: 12,
@@ -447,4 +449,37 @@ async fn no_body_means_os() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("OS install not started");
+}
+
+fn curl_calls(s: &Srv) -> usize {
+    s.ops
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c[0] == "curl")
+        .count()
+}
+
+#[tokio::test]
+async fn failed_check_retries_then_waits() {
+    // The first checks fail (bad reply, as with TLS errors before the clock is set).
+    let s = srv(true, "nope", false, 12).await;
+    let t = s.token().await;
+    let set = |r: Result<String, String>| {
+        let mut o = s.ops.outputs.lock().unwrap();
+        o.iter_mut().find(|(c, _)| c == "curl").unwrap().1 = r;
+    };
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    // Retried with backoff instead of waiting an hour.
+    assert!(curl_calls(&s) >= 3, "{}", curl_calls(&s));
+    assert!(get(&s, &t).await["os"]["latest"].is_null());
+    set(Ok(HDR.into()));
+    let v = until_latest(&s, &t).await;
+    assert_eq!(v["os"]["latest"], "0.3.0");
+    // Success: back to the long cadence, no more checks.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let n = curl_calls(&s);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(curl_calls(&s), n);
 }
