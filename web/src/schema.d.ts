@@ -827,6 +827,19 @@ export interface components {
             /** @description 64 hex characters; send as `Authorization: Bearer <token>` */
             token: string;
         };
+        /** @description One calibration point: per-panel current at full white for a brightness. */
+        PanelCurvePoint: {
+            /**
+             * Format: float
+             * @description Current of one panel showing full white at that brightness (A).
+             */
+            amps: number;
+            /**
+             * Format: float
+             * @description Panel brightness, 0..=100.
+             */
+            brightness_pct: number;
+        };
         PanelSettings: {
             /**
              * Format: int32
@@ -914,11 +927,6 @@ export interface components {
         PowerSettings: {
             /**
              * Format: float
-             * @default 4
-             */
-            full_white_a_per_panel: number;
-            /**
-             * Format: float
              * @default 7
              */
             j1_budget_a: number;
@@ -927,6 +935,41 @@ export interface components {
              * @default 3.799999952316284
              */
             lead_budget_a: number;
+            /**
+             * @description When false the engine does not dim to stay within the budgets.
+             * @default true
+             */
+            limiter_enabled: boolean;
+            /**
+             * @description Per-panel full-white current by brightness; 2-16 points, brightness and amps rising.
+             * @default [
+             *       {
+             *         "amps": 0.75,
+             *         "brightness_pct": 0
+             *       },
+             *       {
+             *         "amps": 1.5,
+             *         "brightness_pct": 25
+             *       },
+             *       {
+             *         "amps": 2.299999952316284,
+             *         "brightness_pct": 50
+             *       },
+             *       {
+             *         "amps": 2.799999952316284,
+             *         "brightness_pct": 68
+             *       },
+             *       {
+             *         "amps": 3.299999952316284,
+             *         "brightness_pct": 85
+             *       },
+             *       {
+             *         "amps": 3.75,
+             *         "brightness_pct": 100
+             *       }
+             *     ]
+             */
+            panel_curve: components["schemas"]["PanelCurvePoint"][];
             /**
              * Format: float
              * @default 1.5
@@ -1017,9 +1060,35 @@ export interface components {
             panel: components["schemas"]["PanelSettings"];
             /**
              * @default {
-             *       "full_white_a_per_panel": 4,
              *       "j1_budget_a": 7,
              *       "lead_budget_a": 3.799999952316284,
+             *       "limiter_enabled": true,
+             *       "panel_curve": [
+             *         {
+             *           "amps": 0.75,
+             *           "brightness_pct": 0
+             *         },
+             *         {
+             *           "amps": 1.5,
+             *           "brightness_pct": 25
+             *         },
+             *         {
+             *           "amps": 2.299999952316284,
+             *           "brightness_pct": 50
+             *         },
+             *         {
+             *           "amps": 2.799999952316284,
+             *           "brightness_pct": 68
+             *         },
+             *         {
+             *           "amps": 3.299999952316284,
+             *           "brightness_pct": 85
+             *         },
+             *         {
+             *           "amps": 3.75,
+             *           "brightness_pct": 100
+             *         }
+             *       ],
              *       "pi_reserve_a": 1.5,
              *       "strip_ma_per_led": 60
              *     }

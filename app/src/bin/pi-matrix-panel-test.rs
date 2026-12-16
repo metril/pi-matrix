@@ -4,7 +4,7 @@
 use pi_matrix::hw::panel::HzellerPanel;
 use pi_matrix::hw::tuning::PanelTuning;
 use pi_matrix::hw::Panel;
-use pi_matrix::power::{estimate, limit};
+use pi_matrix::power::assess;
 use pi_matrix::render::{Frame, PANEL_H, PANEL_W, STRIP_LEDS};
 use pi_matrix::settings::SettingsStore;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -100,8 +100,7 @@ fn run() -> Result<(), String> {
     if no_limit {
         eprintln!("WARNING: power limit bypassed; full white can exceed the 8 A J1 rating");
     } else {
-        let est = estimate(&frame, b, &[[0; 3]; STRIP_LEDS], 0, &power);
-        let scale = limit(&est, &power);
+        let scale = assess(&frame, b, &[[0; 3]; STRIP_LEDS], 0, &power).scale;
         b = ((f32::from(b) * scale).floor() as u8).max(1);
         eprintln!("power limit scale {scale:.3}, brightness {b}");
     }
