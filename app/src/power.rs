@@ -180,12 +180,12 @@ mod tests {
     #[test]
     fn curve_interpolates_and_clamps() {
         let c = default_panel_curve();
-        assert!(near(curve_a(&c, 0.0), 0.75));
-        assert!(near(curve_a(&c, 25.0), 1.5));
-        assert!(near(curve_a(&c, 37.5), 1.9));
-        assert!(near(curve_a(&c, 100.0), 3.75));
-        assert!(near(curve_a(&c, 150.0), 3.75));
-        assert!(near(curve_a(&c, -5.0), 0.75));
+        assert!(near(curve_a(&c, 0.0), 0.1));
+        assert!(near(curve_a(&c, 25.0), 0.5));
+        assert!(near(curve_a(&c, 37.5), 0.675));
+        assert!(near(curve_a(&c, 100.0), 1.7));
+        assert!(near(curve_a(&c, 150.0), 1.7));
+        assert!(near(curve_a(&c, -5.0), 0.1));
         assert_eq!(curve_a(&[], 50.0), 0.0);
     }
 
@@ -193,7 +193,7 @@ mod tests {
     fn documented_measurements() {
         let p = PowerSettings::default();
         let fr = frame_of(|_| WHITE);
-        for (b, a) in [(25, 1.5), (50, 2.3), (68, 2.8), (85, 3.3), (100, 3.75)] {
+        for (b, a) in [(25, 0.5), (50, 0.85), (68, 1.15), (85, 1.4), (100, 1.7)] {
             let e = estimate(&fr, b, &OFF, 0, &p);
             assert!(near(e.panel_a[0], a) && near(e.panel_a[1], a), "{b}: {e:?}");
         }
@@ -211,8 +211,8 @@ mod tests {
             }
         });
         let e = estimate(&fr, 50, &OFF, 0, &p);
-        assert!(near(e.panel_a[0], 0.75 + (2.3 - 0.75) * 0.5), "{e:?}");
-        assert!(near(e.panel_a[1], 0.75), "{e:?}");
+        assert!(near(e.panel_a[0], 0.1 + (0.85 - 0.1) * 0.5), "{e:?}");
+        assert!(near(e.panel_a[1], 0.1), "{e:?}");
         // brightness 0: panels are off
         let e = estimate(&fr, 0, &OFF, 0, &p);
         assert_eq!(e.panel_a, [0.0, 0.0]);
@@ -223,7 +223,10 @@ mod tests {
 
     #[test]
     fn full_white_100_is_limited() {
-        let p = PowerSettings::default();
+        let p = PowerSettings {
+            j1_budget_a: 4.5,
+            ..PowerSettings::default()
+        };
         let fr = frame_of(|_| WHITE);
         let st = assess(&fr, 100, &[WHITE; STRIP_LEDS], 255, &p);
         let s = st.scale;
@@ -245,10 +248,16 @@ mod tests {
     fn no_strip_full_white_known_scale() {
         let p = PowerSettings::default();
         let fr = frame_of(|_| WHITE);
-        // 2 panels, J1 5.5 A, lead 3.8 A: J1 binds at 2.75 A/panel -> b ~ 66.9 %.
+        // Defaults fit 2 x 1.7 A within J1 5.5 A: no limiting.
+        assert_eq!(assess(&fr, 100, &OFF, 0, &p).scale, 1.0);
+        // J1 4.5 A, reserve 1.5 A: 1.5 A/panel -> b = 90 %.
+        let p = PowerSettings {
+            j1_budget_a: 4.5,
+            ..p
+        };
         let st = assess(&fr, 100, &OFF, 0, &p);
-        let b = 2.75;
-        let want = (50.0 + (b - 2.3) / (2.8 - 2.3) * 18.0) / 100.0;
+        let b = 1.5;
+        let want = (85.0 + (b - 1.4) / (1.7 - 1.4) * 15.0) / 100.0;
         assert!(near(st.scale, want), "{} vs {want}", st.scale);
     }
 
@@ -278,7 +287,7 @@ mod tests {
     #[test]
     fn budget_below_fixed_uses_minimum() {
         let p = PowerSettings {
-            j1_budget_a: 2.0,
+            j1_budget_a: 1.1,
             pi_reserve_a: 1.0,
             ..PowerSettings::default()
         };
@@ -317,6 +326,6 @@ mod tests {
         let fr = frame_of(|_| WHITE);
         let st = assess(&fr, 100, &[WHITE; STRIP_LEDS], 255, &p);
         assert_eq!(st.scale, 1.0);
-        assert!(near(st.estimate.panel_a[0], 3.75));
+        assert!(near(st.estimate.panel_a[0], 1.7));
     }
 }

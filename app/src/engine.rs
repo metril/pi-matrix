@@ -450,7 +450,10 @@ mod tests {
 
     #[test]
     fn engine_applies_limit() {
-        let pw = PowerSettings::default();
+        let pw = PowerSettings {
+            j1_budget_a: 4.5,
+            ..PowerSettings::default()
+        };
         let ps = PanelSettings {
             brightness_cap: 100,
             content: white(),
