@@ -19,7 +19,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$app" ] || usage
 app=$(cd "$app" && pwd)
-for f in pi-matrix pi-matrix-fans MAX_GLIBC systemd/pi-matrix.service systemd/pi-matrix-fans.service; do
+for f in pi-matrix pi-matrix-fans MAX_GLIBC VERSION systemd/pi-matrix.service systemd/pi-matrix-fans.service; do
   [ -e "$app/$f" ] || { echo "build: $app/$f missing (docker build --target out -o dist app)" >&2; exit 1; }
 done
 

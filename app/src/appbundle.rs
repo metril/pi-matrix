@@ -286,8 +286,11 @@ pub fn failed(base: &Path) -> Option<String> {
 }
 
 /// Called by the app once it is serving: the version it runs is good.
-pub fn confirm(base: &Path) {
-    let _ = fs::remove_file(base.join("pending"));
+/// Only the version that was installed may confirm it; the old process never confirms a new install.
+pub fn confirm(base: &Path, running: &str) {
+    if pending(base).as_deref() == Some(running) {
+        let _ = fs::remove_file(base.join("pending"));
+    }
 }
 
 #[cfg(test)]
@@ -446,7 +449,13 @@ mod tests {
         assert!(!base.join("previous").exists());
         assert_eq!(pending(&base).as_deref(), Some("1.0.0"));
         assert!(base.join("current/pi-matrix").is_file());
-        confirm(&base);
+        confirm(&base, "0.9.9");
+        assert_eq!(
+            pending(&base).as_deref(),
+            Some("1.0.0"),
+            "other versions do not confirm"
+        );
+        confirm(&base, "1.0.0");
         assert_eq!(pending(&base), None);
 
         assert_eq!(go("1.1.0").unwrap(), "1.1.0");
@@ -458,7 +467,7 @@ mod tests {
             fs::read_link(base.join("previous")).unwrap(),
             Path::new("1.0.0")
         );
-        confirm(&base);
+        confirm(&base, "1.1.0");
         assert_eq!(go("1.2.0").unwrap(), "1.2.0");
         assert_eq!(
             fs::read_link(base.join("previous")).unwrap(),
@@ -478,7 +487,7 @@ mod tests {
         let b = good("1.0.0", "");
         let mut s = k.sign(&b).to_bytes();
         assert!(install(&base, &b, &s, &vk, None, None, None).is_ok());
-        confirm(&base);
+        confirm(&base, "1.0.0");
         s[0] ^= 1;
         let e = install(&base, &b, &s, &vk, None, None, None).unwrap_err();
         assert!(e.contains("signature"));

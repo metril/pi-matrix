@@ -218,7 +218,7 @@ fn main() {
         // A new app version stays on probation until it has kept serving for a while.
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(15)).await;
-            pi_matrix::appbundle::confirm(&app_dir);
+            pi_matrix::appbundle::confirm(&app_dir, env!("CARGO_PKG_VERSION"));
         });
         let bl = blank.clone();
         run_until_drained(
