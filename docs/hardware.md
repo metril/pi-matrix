@@ -73,6 +73,18 @@ The FM6126A chips cannot be read back, so after a power dip they can stay dark w
 - Each VH-4 lead is rated 4 A: lead A feeds panel 1 and both fans, lead B feeds panel 2, the strip and the shifter.
 - Hence the panel brightness cap of about 50 %.
 
+### Panel current measurements and limiter model
+
+One 64x64 FM6126A panel, full white, linear mode:
+
+| Brightness | 0 (fixed) | 25 % | 50 % | 68 % | 85 % | 100 % (extrapolated) |
+|---|---|---|---|---|---|---|
+| Current (A) | 0.75 | 1.5 | 2.3 | 2.8 | 3.3 | 3.75 |
+
+These are the default `panel_curve` points (settings `power`, editable on the web Health page). For content with mean pixel level m (0..1) at brightness b a panel draws `curve(0) + (curve(b) - curve(0)) * m` (piecewise-linear, clamped at the ends); a panel at brightness 0 is off. The limiter picks the largest brightness b' <= b for which every budget holds: J1 total (both panels + strip - Pi reserve) and each lead (panel A alone; panel B + strip). The brightness scale is b'/b; if even brightness 0 does not fit, the minimum is used. The curve needs 2-16 points with rising brightness (0-100) and non-decreasing amps. Example: two panels full white at 100 with no strip is limited to about 67 %.
+
+`limiter_enabled` (default true; HA switch "Power limiter", web Health page) turns dimming off: the scale is then 1.0, the estimate is still shown, and the engine logs a warning. J1 is rated 8 A and full-bright content can exceed it.
+
 ## Safety
 
 - Never take power from the Pi 5 V pin. Only the 3.3 V wire to the shifter's VCCA comes from the Pi.
