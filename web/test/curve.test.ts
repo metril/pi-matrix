@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { addPoint, interp, levelFor, movePoint, removePoint, RingBuffer, MAX_PTS } from '../src/lib/curve';
+import { addInWidestGap, addPoint, interp, levelFor, movePoint, removePoint, RingBuffer, MAX_PTS } from '../src/lib/curve';
 
 const c = [{ temp_c: 30, percent: 20 }, { temp_c: 50, percent: 50 }, { temp_c: 70, percent: 100 }];
 
@@ -43,4 +43,23 @@ test('movePoint no-op when no integer fits between neighbours', () => {
   expect(movePoint(t, 1, 31, 70)).toBe(t);
   const f = [{ temp_c: 30.5, percent: 20 }, { temp_c: 40, percent: 50 }, { temp_c: 80, percent: 60 }];
   expect(movePoint(f, 1, 10, 50)[1].temp_c).toBe(31);
+});
+
+test('addInWidestGap inserts at the midpoint of the widest gap, interpolated and snapped', () => {
+  const a = [{ temp_c: 30, percent: 20 }, { temp_c: 40, percent: 30 }, { temp_c: 80, percent: 100 }];
+  expect(addInWidestGap(a).map((p) => p.temp_c)).toEqual([30, 40, 60, 80]);
+  expect(addInWidestGap(a)[2].percent).toBe(70);
+  expect(addInWidestGap(c)[1].temp_c).toBe(40); // tie: first gap
+});
+test('addInWidestGap respects limits', () => {
+  const full = Array.from({ length: MAX_PTS }, (_, i) => ({ temp_c: 20 + i * 5, percent: 10 }));
+  expect(addInWidestGap(full)).toBe(full);
+  const tight = [{ temp_c: 30, percent: 0 }, { temp_c: 31, percent: 10 }];
+  expect(addInWidestGap(tight)).toBe(tight);
+  expect(addInWidestGap([{ temp_c: 30, percent: 0 }])).toHaveLength(1);
+});
+test('removePoint keeps at least MIN_PTS', () => {
+  const two = c.slice(0, 2);
+  expect(removePoint(two, 0)).toBe(two);
+  expect(removePoint(c, 1)).toHaveLength(2);
 });
