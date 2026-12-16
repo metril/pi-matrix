@@ -1,8 +1,12 @@
 import { createContext } from 'preact';
 import { useContext, useEffect, useReducer, useRef } from 'preact/hooks';
 import type { components } from '../schema.d.ts';
+import { RingBuffer } from './curve';
 import { unitName } from './unit';
 import type { ConnStatus, Event } from './ws';
+
+/** 10-minute temperature history, fed from every `stats`/`full` event. */
+export const tempHistory = new RingBuffer(600);
 
 export type FullState = components['schemas']['FullState'];
 export type FieldError = components['schemas']['FieldError'];
@@ -107,6 +111,8 @@ export function createStore() {
       return () => void subs.delete(fn);
     },
     apply(e: Event) {
+      const t = e.type === 'stats' ? e.data.temp_c : e.type === 'full' ? e.data.stats.temp_c : null;
+      if (t != null) tempHistory.push(t);
       if (e.type === 'full') {
         const toast = wasLost ? `Reconnected to ${nameOf(s.health)}` : s.toast;
         wasLost = false;
