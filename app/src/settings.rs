@@ -29,6 +29,11 @@ pub struct SettingsStore {
 /// so hardware output is unchanged at cap 50. A panel with no brightness at all gets
 /// defaults (brightness 100, cap 50) on purpose (the safe direction).
 pub(crate) fn migrate_value(v: &mut serde_json::Value) {
+    // The single-slope power model is replaced by `panel_curve`; stored settings
+    // without a curve get the measured default one.
+    if let Some(p) = v.get_mut("power").and_then(|p| p.as_object_mut()) {
+        p.remove("full_white_a_per_panel");
+    }
     if let Some(p) = v.get_mut("panel").and_then(|p| p.as_object_mut()) {
         if !p.contains_key("brightness_cap") {
             if let Some(b) = p.get("brightness").and_then(serde_json::Value::as_u64) {
@@ -281,6 +286,25 @@ mod tests {
         fs::write(dir.path().join("settings.json"), v.to_string()).unwrap();
         let s = SettingsStore::open(dir.path()).get();
         assert_eq!((s.panel.brightness_cap, s.panel.brightness), (70, 40));
+    }
+
+    #[test]
+    fn old_power_slope_migrates_to_curve() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = serde_json::to_value(Settings::default()).unwrap();
+        let p = v["power"].as_object_mut().unwrap();
+        p.remove("panel_curve");
+        p.remove("limiter_enabled");
+        p.insert("full_white_a_per_panel".into(), 4.0.into());
+        p.insert("j1_budget_a".into(), 6.5.into());
+        fs::write(dir.path().join("settings.json"), v.to_string()).unwrap();
+        let s = SettingsStore::open(dir.path()).get();
+        assert_eq!(s.power.panel_curve, crate::models::default_panel_curve());
+        assert!(s.power.limiter_enabled);
+        assert_eq!(s.power.j1_budget_a, 6.5);
+        assert!(!dir.path().join("settings.json.bad").exists());
+        let out = serde_json::to_value(&s).unwrap();
+        assert!(out["power"].get("full_white_a_per_panel").is_none());
     }
 
     #[test]

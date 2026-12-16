@@ -5,7 +5,7 @@ use crate::hw::{Panel, Strip};
 use crate::library::PageKind;
 use crate::models::{PanelSettings, PowerSettings, StripSettings};
 use crate::pages::{draw_media, render_page, LocalTime, MediaSource, RenderCtx};
-use crate::power::{estimate, limit, PowerStatus};
+use crate::power::{assess, PowerStatus};
 use crate::render::{
     apply_white_balance, render_content, strip_pixels, Frame, PANEL_H, PANEL_W, STRIP_LEDS,
 };
@@ -128,8 +128,10 @@ fn tick(
     } else {
         spx.fill([0; 3]);
     }
-    let est = estimate(frame, ps.hw_brightness(), spx, ss.brightness, pw);
-    let scale = limit(&est, pw);
+    let hw = if ps.on { ps.hw_brightness() } else { 0 };
+    let status = assess(frame, hw, spx, ss.brightness, pw);
+    let scale = status.scale;
+    note_limiter(pw.limiter_enabled);
     let pb = scaled(ps.hw_brightness(), scale);
     if ps.on && pb > 0 {
         panel.show(frame, pb);
@@ -142,13 +144,22 @@ fn tick(
     } else {
         strip.off();
     }
-    (
-        PowerStatus {
-            estimate: est,
-            scale,
-        },
-        preview,
-    )
+    (status, preview)
+}
+
+static LIMITER_ON: AtomicBool = AtomicBool::new(true);
+
+/// Log once whenever the limiter is switched off or back on.
+fn note_limiter(enabled: bool) {
+    if LIMITER_ON.swap(enabled, Relaxed) != enabled {
+        if enabled {
+            eprintln!("power: limiter enabled");
+        } else {
+            eprintln!(
+                "power: WARNING limiter disabled; full-bright content can exceed the 8 A J1 rating"
+            );
+        }
+    }
 }
 
 impl Engine {
@@ -431,7 +442,7 @@ mod tests {
         let ss = StripSettings::default();
         let mut spx = [[0u8; 3]; STRIP_LEDS];
         spx.fill([0; 3]);
-        let want = estimate(&f, 40, &spx, ss.brightness, &pw);
+        let want = crate::power::estimate(&f, 40, &spx, ss.brightness, &pw);
         assert_eq!(st.estimate, want);
         assert_eq!(b, scaled(40, st.scale));
         assert!(b <= 40);
@@ -468,7 +479,7 @@ mod tests {
         assert!(st.scale < 1.0);
         assert_eq!(b, (100.0 * st.scale).floor() as u8);
         assert!(
-            f32::from(b) / 100.0 * 2.0 * pw.full_white_a_per_panel
+            2.0 * crate::power::curve_a(&pw.panel_curve, f32::from(b))
                 <= pw.j1_budget_a - pw.pi_reserve_a + 1e-3
         );
     }

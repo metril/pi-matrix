@@ -4,7 +4,7 @@
 use pi_matrix::hw::panel::HzellerPanel;
 use pi_matrix::hw::tuning::PanelTuning;
 use pi_matrix::hw::Panel;
-use pi_matrix::power::{estimate, limit};
+use pi_matrix::power::assess;
 use pi_matrix::render::{Frame, PANEL_H, PANEL_W, STRIP_LEDS};
 use pi_matrix::settings::SettingsStore;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -60,6 +60,12 @@ fn pattern(name: &str) -> Result<Frame, String> {
     Ok(f)
 }
 
+/// This tool always limits unless --no-limit is given, whatever is stored.
+fn forced_limiter(mut p: pi_matrix::models::PowerSettings) -> pi_matrix::models::PowerSettings {
+    p.limiter_enabled = true;
+    p
+}
+
 fn run() -> Result<(), String> {
     let data = std::env::var("PI_MATRIX_DATA").unwrap_or_else(|_| "/var/lib/pi-matrix".into());
     let mut t = PanelTuning::load(std::path::Path::new(&data));
@@ -95,13 +101,12 @@ fn run() -> Result<(), String> {
     }
     let frame = pattern(&pat)?;
     eprintln!("tuning: {t:?} pattern={pat} brightness={brightness} seconds={secs}");
-    let power = SettingsStore::open(std::path::Path::new(&data)).get().power;
+    let power = forced_limiter(SettingsStore::open(std::path::Path::new(&data)).get().power);
     let mut b = brightness.clamp(1, 100);
     if no_limit {
         eprintln!("WARNING: power limit bypassed; full white can exceed the 8 A J1 rating");
     } else {
-        let est = estimate(&frame, b, &[[0; 3]; STRIP_LEDS], 0, &power);
-        let scale = limit(&est, &power);
+        let scale = assess(&frame, b, &[[0; 3]; STRIP_LEDS], 0, &power).scale;
         b = ((f32::from(b) * scale).floor() as u8).max(1);
         eprintln!("power limit scale {scale:.3}, brightness {b}");
     }
@@ -135,5 +140,22 @@ fn main() {
     if let Err(e) = r {
         eprintln!("pi-matrix-panel-test: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_limiter_off_is_ignored() {
+        let off = pi_matrix::models::PowerSettings {
+            limiter_enabled: false,
+            ..Default::default()
+        };
+        let p = forced_limiter(off);
+        let mut f = Frame::blank();
+        f.px.fill([255; 3]);
+        assert!(assess(&f, 100, &[[0; 3]; STRIP_LEDS], 0, &p).scale < 1.0);
     }
 }

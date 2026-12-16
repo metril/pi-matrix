@@ -1,6 +1,7 @@
 import { useContext, useEffect, useState } from 'preact/hooks';
 import { IconBolt, IconClock, IconCpu, IconDisk, IconFan, IconMemory, IconThermometer, IconWarning } from '../icons';
 import { Button, Group, TextField } from '../components/controls';
+import { ConfirmInline } from '../components/ConfirmInline';
 import { FanControl } from '../components/FanControl';
 import { Skeleton, StatTile } from '../components/misc';
 import { client } from '../lib/api';
@@ -24,47 +25,78 @@ const PFIELDS: [keyof PowerSettings, string][] = [
   ['j1_budget_a', 'J1 budget (A)'],
   ['lead_budget_a', 'Lead budget (A)'],
   ['pi_reserve_a', 'Pi reserve (A)'],
-  ['full_white_a_per_panel', 'Full-white current per panel (A)'],
   ['strip_ma_per_led', 'Strip current per LED (mA)'],
 ];
+const DEFAULT_CURVE: [number, number][] = [[0, 0.75], [25, 1.5], [50, 2.3], [68, 2.8], [85, 3.3], [100, 3.75]];
+const toRows = (c: PowerSettings['panel_curve']): string[][] => (c ?? []).map((p) => [String(p.brightness_pct), String(p.amps)]);
 
 function PowerBudget({ ps }: { ps: PowerSettings }) {
   const st = useContext(AppCtx);
   const name = useUnitName();
   const [vals, setVals] = useState<Record<string, string>>({});
+  const [rows, setRows] = useState<string[][] | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   const cur = (k: keyof PowerSettings) => vals[k] ?? String(ps[k]);
-  const save = async () => {
-    const body = { ...ps } as PowerSettings;
-    for (const [k] of PFIELDS) {
-      const n = Number(cur(k));
-      const min = k === 'full_white_a_per_panel' || k === 'lead_budget_a';
-      if (!Number.isFinite(n) || (min ? n <= 0 : n < 0)) { setErr({ field: k, message: min ? 'Enter a number above 0.' : 'Enter 0 or more.' }); return; }
-      body[k] = n;
-    }
-    if (body.j1_budget_a <= body.pi_reserve_a) { setErr({ field: 'j1_budget_a', message: 'Must be more than the Pi reserve.' }); return; }
+  const curve = rows ?? toRows(ps.panel_curve);
+  const send = async (body: PowerSettings, done: string): Promise<boolean> => {
     setBusy(true);
     setErr(null);
+    let ok = false;
     try {
       const r = await client.PUT('/power', { body });
-      if (r.data) { st.apply({ type: 'power_settings', data: r.data }); setVals({}); st.set({ toast: 'Power budget saved' }); }
+      if (r.data) { st.apply({ type: 'power_settings', data: r.data }); setVals({}); setRows(null); st.set({ toast: done }); ok = true; }
       else if (r.response.status === 422) setErr(r.error);
       else st.set({ toast: errorText('generic', r.response.status, name) });
     } catch { st.set({ toast: errorText('generic', 'network', name) }); }
     setBusy(false);
+    return ok;
   };
-  const other = err && !PFIELDS.some(([k]) => fieldMsg(err, k)) ? (err as Partial<FieldError>).message ?? (err as { error?: string }).error : undefined;
+  const save = async () => {
+    const body = { ...ps } as PowerSettings;
+    for (const [k] of PFIELDS) {
+      const n = Number(cur(k));
+      const min = k === 'lead_budget_a';
+      if (!Number.isFinite(n) || (min ? n <= 0 : n < 0)) { setErr({ field: k, message: min ? 'Enter a number above 0.' : 'Enter 0 or more.' }); return; }
+      (body[k] as number) = n;
+    }
+    if (body.j1_budget_a <= body.pi_reserve_a) { setErr({ field: 'j1_budget_a', message: 'Must be more than the Pi reserve.' }); return; }
+    const pts = curve.map(([b, a]) => ({ brightness_pct: Number(b), amps: Number(a) }));
+    if (curve.some(([b, a]) => b.trim() === '' || a.trim() === '' || !Number.isFinite(Number(b)) || !Number.isFinite(Number(a)))) { setErr({ field: 'panel_curve', message: 'Enter a number in every cell.' }); return; }
+    body.panel_curve = pts;
+    await send(body, 'Power budget saved');
+  };
+  const setLimiter = (on: boolean) => void send({ ...ps, limiter_enabled: on }, on ? 'Power limiter on' : 'Power limiter off');
+  const setCell = (i: number, j: number, v: string) => setRows(curve.map((r, n) => (n === i ? r.map((c, m) => (m === j ? v : c)) : r)));
+  const other = err && !PFIELDS.some(([k]) => fieldMsg(err, k)) && !fieldMsg(err, 'panel_curve') ? (err as Partial<FieldError>).message ?? (err as { error?: string }).error : undefined;
   return (
-    <details class="disc">
-      <summary>Power budget (advanced)</summary>
-      <p class="help">Change only if the wiring differs from the case build.</p>
-      {PFIELDS.map(([k, label]) => (
-        <TextField key={k} label={label} type="number" inputMode="decimal" step="any" value={cur(k)} error={fieldMsg(err, k)} onInput={(e) => setVals({ ...vals, [k]: (e.currentTarget as HTMLInputElement).value })} />
-      ))}
-      {other && <p class="errmsg" role="alert">{other}</p>}
-      <Button kind="primary" class="mt12" busy={busy} onClick={() => void save()}>Save power budget</Button>
-    </details>
+    <>
+      {ps.limiter_enabled ? (
+        <ConfirmInline label="Turn power limiter off" question="Turn the power limiter off? The J1 connector is rated 8 A and full-bright content can exceed it." confirmLabel="Turn off" onConfirm={() => setLimiter(false)} />
+      ) : (
+        <div class="alert" role="alert"><IconWarning /><p><strong>Power limiter off.</strong> Brightness is not reduced; full-bright content can exceed the 8{TS}A J1 rating.</p><Button kind="secondary" busy={busy} onClick={() => setLimiter(true)}>Turn on</Button></div>
+      )}
+      <details class="disc">
+        <summary>Power budget (advanced)</summary>
+        <p class="help">Change only if the wiring differs from the case build.</p>
+        <p class="help">Panel current at full white, measured per brightness. Points must rise in brightness and not fall in amps.</p>
+        {curve.map(([b, a], i) => (
+          <div key={i} class="row">
+            <TextField label="Brightness (%)" type="number" inputMode="decimal" step="any" value={b} onInput={(e) => setCell(i, 0, (e.currentTarget as HTMLInputElement).value)} />
+            <TextField label="Amps" type="number" inputMode="decimal" step="any" value={a} onInput={(e) => setCell(i, 1, (e.currentTarget as HTMLInputElement).value)} />
+            <Button kind="secondary" aria-label={`Remove point ${i + 1}`} onClick={() => setRows(curve.filter((_, n) => n !== i))}>Remove</Button>
+          </div>
+        ))}
+        {fieldMsg(err, 'panel_curve') && <p class="errmsg" role="alert">{fieldMsg(err, 'panel_curve')}</p>}
+        <Button kind="secondary" onClick={() => setRows([...curve, ['', '']])}>Add point</Button>
+        <Button kind="secondary" onClick={() => setRows(toRows(DEFAULT_CURVE.map(([b, a]) => ({ brightness_pct: b, amps: a }))))}>Reset to measured defaults</Button>
+        {PFIELDS.map(([k, label]) => (
+          <TextField key={k} label={label} type="number" inputMode="decimal" step="any" value={cur(k)} error={fieldMsg(err, k)} onInput={(e) => setVals({ ...vals, [k]: (e.currentTarget as HTMLInputElement).value })} />
+        ))}
+        {other && <p class="errmsg" role="alert">{other}</p>}
+        <Button kind="primary" class="mt12" busy={busy} onClick={() => void save()}>Save power budget</Button>
+      </details>
+    </>
   );
 }
 
@@ -135,7 +167,7 @@ export function Health() {
         <StatTile icon={<IconCpu size={14} />} label="Load" value={fmtLoad(stats.load_1m)} />
         <StatTile icon={<IconMemory size={14} />} label="Memory" value={Math.round(stats.mem_used_pct)} unit="%" />
         <StatTile icon={<IconDisk size={14} />} label="Disk" value={Math.round(stats.disk_used_pct)} unit="%" level={stats.disk_used_pct >= 85 ? 'warn' : undefined} reason="Almost full" />
-        <StatTile icon={<IconBolt size={14} />} label="Brightness limit" value={Math.round(power.scale * 100)} unit="%" level={power.scale < 1 ? 'warn' : undefined} reason="Dimmed by power limit" />
+        <StatTile icon={<IconBolt size={14} />} label="Brightness limit" value={Math.round(power.scale * 100)} unit="%" level={power.scale < 1 || !ps.limiter_enabled ? 'warn' : undefined} reason={ps.limiter_enabled ? 'Dimmed by power limit' : 'Power limiter is off'} />
         <StatTile icon={<IconBolt size={14} />} label="Core voltage" value={stats.core_volts == null ? null : stats.core_volts.toFixed(2)} unit="V" note="Set by firmware, not measured" />
         <StatTile icon={<IconClock size={14} />} label="Uptime" value={fmtUptime(stats.uptime_s)} />
       </div>
@@ -156,7 +188,7 @@ export function Health() {
         <div class="pad">
           <p>Panels {power.estimate.panel_a.map(fmtAmps).join(' + ')}, strip {fmtAmps(power.estimate.strip_a)}</p>
           {stats.undervoltage && <p class="help">{stats.undervoltage.active ? 'Supply dip in progress.' : `Supply dips since start: ${stats.undervoltage.count}.`}</p>}
-          <p class="help">{power.scale < 1 ? `Dimmed to ${fmtPct(power.scale * 100)} to stay within the power budget` : 'Full brightness'}</p>
+          <p class="help">{!ps.limiter_enabled ? 'Limiter off: brightness is not reduced' : power.scale < 1 ? `Dimmed to ${fmtPct(power.scale * 100)} to stay within the power budget` : 'Full brightness'}</p>
           <PowerBudget ps={ps} />
         </div>
       </Group>
