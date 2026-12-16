@@ -187,7 +187,7 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
 
 @test "mbr_is_restored_if_sfdisk_rewrites_it" {
   disk 20000 1000 8000
-  printf 'HYBRID' >"$PIM_ROOT/dev/mmcblk0"
+  head -c 4096 /dev/zero >"$PIM_ROOT/dev/mmcblk0"; printf 'HYBRID' | dd of="$PIM_ROOT/dev/mmcblk0" conv=notrunc 2>/dev/null
   STUB_SFDISK_CLOBBER=1 prep
   [ "$status" -eq 0 ]
   [ "$(head -c6 "$PIM_ROOT/dev/mmcblk0")" = HYBRID ]
@@ -195,7 +195,8 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
 
 @test "mbr_untouched_when_sfdisk_leaves_it" {
   disk 20000 1000 8000
-  printf 'HYBRID' >"$PIM_ROOT/dev/mmcblk0"
+  head -c 4096 /dev/zero >"$PIM_ROOT/dev/mmcblk0"; printf 'HYBRID' | dd of="$PIM_ROOT/dev/mmcblk0" conv=notrunc 2>/dev/null
   prep
-  [ "$(cat "$PIM_ROOT/dev/mmcblk0")" = HYBRID ]
+  [ "$(head -c6 "$PIM_ROOT/dev/mmcblk0")" = HYBRID ]
+  ! grep -q 'MBR changed' <<<"$output"
 }

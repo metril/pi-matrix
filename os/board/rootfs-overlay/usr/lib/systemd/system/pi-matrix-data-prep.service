@@ -9,8 +9,6 @@ Before=shutdown.target
 
 [Service]
 Type=oneshot
-# Growing/fsck of a large card can take long; aborting mid-way leaves data.mount failed (as HAOS).
-TimeoutStartSec=infinity
 RemainAfterExit=yes
 ExecStart=/usr/libexec/pi-matrix/data-prep
 
