@@ -61,7 +61,7 @@ Patterns: `white`, `gray50`, `bars`. Compare by eye or a phone camera at fixed e
 
 ## Panel recovery
 
-The FM6126A chips cannot be read back, so after a power dip they can stay dark while the app runs. The app re-sends their config every `reinit_interval_s` seconds (default 60, 0 = off, set in `panel-tuning.json`; the refresh thread does it between frames) and immediately when the `rpi_volt` hwmon alarm (`in0_lcrit_alarm`, needs `CONFIG_SENSORS_RASPBERRYPI_HWMON`) clears. Dips are counted and shown as `undervoltage` in stats (web Health page, HA "Supply dip" sensor); absent hwmon reads as unknown. Check by eye that a reinit does not glitch: `pi-matrix-panel-test --reinit-every 2`.
+The FM6126A chips cannot be read back, so after a power dip they can stay dark while the app runs. The app re-sends their config every `reinit_interval_s` seconds (default 60, 0 = off, set in `panel-tuning.json`; the refresh thread does it between frames) and immediately when the `rpi_volt` hwmon alarm (`in0_lcrit_alarm`, needs `CONFIG_SENSORS_RASPBERRYPI_HWMON`) clears. Dips are counted and shown as `undervoltage` in stats (web Health page, HA "Supply dip" sensor); absent hwmon reads as unknown. With that driver built in, the firmware's sticky since-boot `get_throttled` bits 16-19 are cleared every ~2 s, so they only cover the last few seconds (the app uses bits 0 and 2 only). Check by eye that a reinit does not glitch: `pi-matrix-panel-test --reinit-every 2`.
 
 ## Strip
 
