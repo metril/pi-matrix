@@ -5,6 +5,7 @@ export function DotName({ text, pitch, hue }: { text: string; pitch: 3 | 4 | 6; 
   const r = pitch * 0.4;
   return (
     <svg
+      class="dotname"
       role="img"
       aria-label={text}
       width={w * pitch}
