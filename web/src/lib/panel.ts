@@ -27,6 +27,7 @@ export function createWriter<T extends object>(
   };
   async function flush() {
     busy = true;
+    let last = false;
     while (Object.keys(overlay).length) {
       const sent = { ...overlay };
       const w = waiters;
@@ -39,10 +40,15 @@ export function createWriter<T extends object>(
         ok = !!r.data;
         if (r.data) onOk(r.data); else onFail(r.status);
       }
+      last = ok;
       settle(sent);
       w.forEach((f) => f(ok));
     }
     busy = false;
+    // writes made while in flight that ended up matching it have nothing left to send
+    const rest = waiters;
+    waiters = [];
+    rest.forEach((f) => f(last));
   }
   return {
     write(patch: Partial<T>): Promise<boolean> {
