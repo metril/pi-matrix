@@ -180,6 +180,19 @@ impl std::fmt::Debug for SetupRequest {
     }
 }
 
+/// Hostname as set via setup (state file), else the kernel's, else `pi-matrix`.
+pub fn current_hostname(p: &OsPaths) -> String {
+    let read = |f: &Path| {
+        fs::read_to_string(f)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| valid_hostname(s))
+    };
+    read(&p.state.join("hostname"))
+        .or_else(|| read(Path::new("/proc/sys/kernel/hostname")))
+        .unwrap_or_else(|| "pi-matrix".into())
+}
+
 fn valid_hostname(h: &str) -> bool {
     let b = h.as_bytes();
     let ok = |c: &u8| c.is_ascii_lowercase() || c.is_ascii_digit();

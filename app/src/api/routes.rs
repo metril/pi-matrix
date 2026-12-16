@@ -17,6 +17,8 @@ pub struct Health {
     pub ok: bool,
     pub version: String,
     pub unit_id: String,
+    pub hostname: String,
+    pub setup_mode: bool,
 }
 
 #[utoipa::path(get, path = "/health", tag = "system", security(()),
@@ -26,6 +28,8 @@ pub async fn health(State(c): State<Shared>) -> Json<Health> {
         ok: true,
         version: env!("CARGO_PKG_VERSION").into(),
         unit_id: c.cfg.unit_id.clone(),
+        hostname: crate::system::current_hostname(&c.cfg.os),
+        setup_mode: c.setup.active(),
     })
 }
 
