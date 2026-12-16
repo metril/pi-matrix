@@ -774,6 +774,22 @@ async fn check(b: &Srv, tb: &str, before: &Before, field: &str, bad: Value) {
 }
 
 #[tokio::test]
+async fn restore_pre_cap_backup_migrates() {
+    let a = start().await;
+    let ta = a.token().await;
+    let mut backup: Value = backup_of(&a, &ta).await.json().await.unwrap();
+    let p = backup["settings"]["panel"].as_object_mut().unwrap();
+    p.remove("brightness_cap");
+    p.insert("brightness".into(), json!(40));
+    let b = start().await;
+    let tb = b.token().await;
+    let r = post_json(&b, &tb, "/system/restore", &backup).await;
+    assert!(r.status().is_success());
+    let panel = b.state.settings.get().panel;
+    assert_eq!((panel.brightness_cap, panel.brightness), (50, 80));
+}
+
+#[tokio::test]
 async fn restore_invalid_changes_nothing() {
     let a = start().await;
     let ta = a.token().await;

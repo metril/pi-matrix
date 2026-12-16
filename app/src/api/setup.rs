@@ -5,12 +5,14 @@ use super::auth::{lock, random_bytes};
 use super::{ApiError, Body, ErrorBody, Shared};
 use crate::models::{Content, FieldError, Rgb};
 use crate::system::{
-    apply_setup, read_setup_ap, set_ssh_keys, validate_ssh_keys, SetupAp, SetupRequest,
+    apply_setup, network_status, read_setup_ap, set_ssh_keys, ssh_status, validate_ssh_keys,
+    NetworkStatus, SetupAp, SetupRequest, SshStatus,
 };
 use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::Json;
 use serde::Deserialize;
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -38,7 +40,7 @@ struct SetupState {
 pub(crate) struct Setup(Mutex<SetupState>);
 
 impl Setup {
-    fn active(&self) -> bool {
+    pub(crate) fn active(&self) -> bool {
         lock(&self.0).code.is_some()
     }
 }
@@ -260,4 +262,22 @@ pub async fn fallback(State(c): State<Shared>, req: Request) -> Response {
     } else {
         ApiError::Status(StatusCode::NOT_FOUND).into_response()
     }
+}
+
+#[utoipa::path(get, path = "/system/ssh-key", tag = "system", security(("bearer" = [])),
+    responses((status = 200, body = SshStatus), (status = 500, body = ErrorBody)))]
+pub async fn get_ssh_key(State(c): State<Shared>) -> Result<Json<SshStatus>, ApiError> {
+    tokio::task::spawn_blocking(move || ssh_status(&c.cfg.os))
+        .await
+        .map(Json)
+        .map_err(|e| ApiError::Server(e.to_string()))
+}
+
+#[utoipa::path(get, path = "/system/network", tag = "system", security(("bearer" = [])),
+    responses((status = 200, body = NetworkStatus), (status = 500, body = ErrorBody)))]
+pub async fn get_network(State(c): State<Shared>) -> Result<Json<NetworkStatus>, ApiError> {
+    tokio::task::spawn_blocking(move || network_status(&c.cfg.os, &*c.cfg.ops))
+        .await
+        .map(Json)
+        .map_err(|e| ApiError::Server(e.to_string()))
 }

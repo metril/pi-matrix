@@ -373,6 +373,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/network": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_network"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/reboot": {
         parameters: {
             query?: never;
@@ -412,7 +428,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["get_ssh_key"];
         put: operations["put_ssh_key"];
         post?: never;
         delete: operations["delete_ssh_key"];
@@ -625,7 +641,9 @@ export interface components {
             update: components["schemas"]["UpdateStatus"];
         };
         Health: {
+            hostname: string;
             ok: boolean;
+            setup_mode: boolean;
             unit_id: string;
             version: string;
         };
@@ -674,6 +692,17 @@ export interface components {
             bytes: number;
             /** Format: int32 */
             items: number;
+        };
+        /** @enum {string} */
+        NetInterface: "ethernet" | "wifi" | "none";
+        NetworkStatus: {
+            country?: string | null;
+            interface: components["schemas"]["NetInterface"];
+            ipv4?: string | null;
+            /** Format: int32 */
+            signal_pct?: number | null;
+            ssid?: string | null;
+            timezone?: string | null;
         };
         Notification: {
             color?: components["schemas"]["Rgb"];
@@ -770,10 +799,16 @@ export interface components {
         PanelSettings: {
             /**
              * Format: int32
-             * @description 1-100
+             * @description 1-100, relative to brightness_cap
              * @default 100
              */
             brightness: number;
+            /**
+             * Format: int32
+             * @description 1-100 % of hardware maximum; above 50 exceeds the J1 rating of the case build
+             * @default 50
+             */
+            brightness_cap: number;
             /**
              * @default {
              *       "type": "blank"
@@ -797,6 +832,38 @@ export interface components {
             height: number;
             /** Format: int32 */
             width: number;
+        };
+        /** @description `PUT /panel` body: like `PanelSettings`, but an absent `brightness_cap` keeps the current one. */
+        PanelUpdate: {
+            /**
+             * Format: int32
+             * @description 1-100, relative to brightness_cap
+             * @default 100
+             */
+            brightness: number;
+            /**
+             * Format: int32
+             * @description Absent keeps the current cap. 1-100 % of hardware maximum.
+             * @default null
+             */
+            brightness_cap: number | null;
+            /**
+             * @default {
+             *       "type": "blank"
+             *     }
+             */
+            content: components["schemas"]["Content"];
+            /** @default true */
+            on: boolean;
+            /**
+             * @description Per-channel gain, 0.0-1.0
+             * @default [
+             *       1,
+             *       1,
+             *       1
+             *     ]
+             */
+            white_balance: number[];
         };
         Playlist: {
             id: string;
@@ -904,6 +971,7 @@ export interface components {
             /**
              * @default {
              *       "brightness": 100,
+             *       "brightness_cap": 50,
              *       "content": {
              *         "type": "blank"
              *       },
@@ -955,9 +1023,19 @@ export interface components {
         };
         /** @enum {string} */
         Source: "override" | "notification" | "page" | "playlist" | "content";
+        SshKeyInfo: {
+            comment: string;
+            /** @description `SHA256:...`, as printed by `ssh-keygen -l` */
+            fingerprint: string;
+            type: string;
+        };
         SshKeys: {
             /** @description authorized_keys text, one key per line (at most 10) */
             keys: string;
+        };
+        SshStatus: {
+            enabled: boolean;
+            keys: components["schemas"]["SshKeyInfo"][];
         };
         /** @description Snapshot of Pi health figures. */
         Stats: {
@@ -1829,7 +1907,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["PanelSettings"];
+                "application/json": components["schemas"]["PanelUpdate"];
             };
         };
         responses: {
@@ -2305,6 +2383,33 @@ export interface operations {
             };
         };
     };
+    get_network: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkStatus"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     reboot: {
         parameters: {
             query?: never;
@@ -2396,6 +2501,33 @@ export interface operations {
             };
             /** @description Does not fit the quotas */
             507: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_ssh_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SshStatus"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

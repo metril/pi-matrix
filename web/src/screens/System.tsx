@@ -1,0 +1,325 @@
+import { useContext, useEffect, useRef, useState } from 'preact/hooks';
+import { IconCopy, IconDownload, IconReboot, IconUpload, IconWarning } from '../icons';
+import { Button, Group, Row, Slider, Textarea, Toggle } from '../components/controls';
+import { ConfirmInline } from '../components/ConfirmInline';
+import { Sheet } from '../components/Sheet';
+import { Skeleton } from '../components/misc';
+import { Setup } from './Setup';
+import { client } from '../lib/api';
+import { setToken } from '../lib/auth';
+import { errorText } from '../lib/copy';
+import { countryOptions } from '../lib/country';
+import { TS } from '../lib/format';
+import { putPanel } from '../lib/panel';
+import { AppCtx, useApp, useUnitName } from '../lib/store';
+import { backupName, capWarning, cap1, withGain, updateView, type UpdateStatus } from '../lib/system';
+import type { components } from '../schema.d.ts';
+
+type Net = components['schemas']['NetworkStatus'];
+type Ssh = components['schemas']['SshStatus'];
+type Backup = components['schemas']['Backup'];
+
+export const connText = (n: Net) => (n.interface === 'wifi' ? `Wi-Fi ${n.ssid ?? ''}${n.signal_pct != null ? `, ${n.signal_pct}${TS}%` : ''}`.trim() : n.interface === 'ethernet' ? 'Ethernet' : 'Not connected');
+export const sshText = (s: Ssh) => (s.enabled ? `On, ${s.keys.length} ${s.keys.length === 1 ? 'key' : 'keys'}` : 'Off');
+
+function Updates({ unit, installed }: { unit: string; installed: string }) {
+  const st = useContext(AppCtx);
+  const live = useApp((s) => s.full?.update);
+  const [u, setU] = useState<UpdateStatus | null>(live ?? null);
+  const [ask, setAsk] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  useEffect(() => { if (live) setU(live); }, [live]);
+  useEffect(() => {
+    void client.GET('/system/update').then((r) => r.data && setU(r.data)).catch(() => {});
+  }, []);
+  if (!u) return <Group title="Updates"><div class="pad"><Skeleton rows={2} /></div></Group>;
+  const v = updateView(u, installed, unit);
+  const inst = u.installed || installed;
+  const install = async () => {
+    setBusy(true);
+    setErr('');
+    try {
+      const r = await client.POST('/system/update');
+      if (r.response.status === 202) { setU({ ...u, state: 'installing' }); setAsk(false); }
+      else { setAsk(false); setErr(errorText('update', r.response.status, unit)); }
+    } catch { setErr(errorText('update', 'network', unit)); }
+    setBusy(false);
+  };
+  const auto = async (a: boolean) => {
+    try {
+      const r = await client.PUT('/system/update', { body: { auto: a } });
+      if (r.data) setU(r.data);
+      else st.set({ toast: errorText('update', r.response.status, unit) });
+    } catch { st.set({ toast: errorText('update', 'network', unit) }); }
+  };
+  return (
+    <Group title="Updates">
+      <Row label="Installed" secondary={v.kind === 'uptodate' ? v.text : undefined}><span class="num">{inst || 'Unknown'}</span></Row>
+      {v.kind === 'installing' && (
+        <div class="pad" role="status">
+          <p>{v.text}</p>
+          <div class="meter ind" aria-hidden="true"><i /></div>
+        </div>
+      )}
+      {v.kind === 'failed' && <div class="pad"><div class="alert warn"><IconWarning /><p>{v.text}</p></div></div>}
+      {u.error && <div class="pad"><p class="help">{u.error}</p></div>}
+      {(v.kind === 'unsupported' || v.kind === 'unknown') && <div class="pad"><p class="help">{v.text}</p></div>}
+      {v.kind === 'available' && u.latest && (
+        <div class="pad"><Button kind="primary" block onClick={() => setAsk(true)}>Install {u.latest}</Button></div>
+      )}
+      {err && <div class="pad"><p class="errmsg" role="alert">{err}</p></div>}
+      <Row label="Install updates nightly"><Toggle label="Install updates nightly" checked={u.auto} disabled={u.state === 'unsupported'} reason="Not available on this system" onChange={(a) => void auto(a)} /></Row>
+      <Sheet open={ask} onClose={() => setAsk(false)} title={`Install ${u.latest}?`}>
+        <p>{cap1(unit)} restarts when done and is offline for about a minute. If it doesn't start properly, it returns to {inst}.</p>
+        <div class="acts"><Button kind="primary" busy={busy} onClick={() => void install()}>Install {u.latest}</Button><Button onClick={() => setAsk(false)}>Cancel</Button></div>
+      </Sheet>
+    </Group>
+  );
+}
+
+function Network({ unit }: { unit: string }) {
+  const st = useContext(AppCtx);
+  const [n, setN] = useState<Net | null>(null);
+  const [open, setOpen] = useState(false);
+  const [countries] = useState(() => countryOptions(globalThis.navigator?.language ?? 'en'));
+  const load = () => void client.GET('/system/network').then((r) => r.data && setN(r.data)).catch(() => {});
+  useEffect(load, []);
+  const country = n?.country ? (countries.find(([c]) => c === n.country)?.[1] ?? n.country) : 'Not set';
+  return (
+    <Group title="Network">
+      {n ? (
+        <>
+          <Row label="Connection"><span class="num">{connText(n)}</span></Row>
+          <Row label="Address"><span class="num">{n.ipv4 ?? 'None'}</span></Row>
+          <Row label="Country"><span class="num">{country}</span></Row>
+          <Row label="Time zone"><span class="num">{n.timezone ?? 'Not set'}</span></Row>
+          <div class="pad"><Button onClick={() => setOpen(true)}>Change network settings</Button></div>
+          <Sheet open={open} onClose={() => { setOpen(false); load(); }} title={`${cap1(unit)} network`}>
+            <Setup embedded initial={n} onDone={() => { setOpen(false); load(); void client.GET('/health').then((r) => r.data && st.set({ health: r.data })).catch(() => {}); }} />
+          </Sheet>
+        </>
+      ) : <div class="pad"><Skeleton rows={3} /></div>}
+    </Group>
+  );
+}
+
+function Display() {
+  const st = useContext(AppCtx);
+  const panel = useApp((s) => s.full?.panel);
+  const [cap, setCap] = useState(panel?.brightness_cap ?? 50);
+  useEffect(() => { if (panel) setCap(panel.brightness_cap); }, [panel?.brightness_cap]);
+  const gains = panel?.white_balance ?? [1, 1, 1];
+  const latest = useRef<number[]>(gains);
+  const pend = useRef(0);
+  if (pend.current === 0) latest.current = gains;
+  const warn = capWarning(cap);
+  const commitWb = async (i: number, v: number) => {
+    latest.current = withGain(latest.current, i, v);
+    pend.current++;
+    try { await putPanel(st, { white_balance: latest.current }); } finally { pend.current--; if (pend.current === 0) latest.current = st.get().full?.panel.white_balance ?? latest.current; }
+  };
+  return (
+    <Group title="Display">
+      <div class="pad">
+        <Slider label="Brightness cap" unit="%" min={1} max={100} value={panel?.brightness_cap ?? 50} onInput={setCap} onCommit={async (v) => { if (!(await putPanel(st, { brightness_cap: v }))) setCap(st.get().full?.panel.brightness_cap ?? 50); }} />
+        <p class="help">Maximum panel brightness. The brightness control on Now works within this limit.</p>
+        {warn && <div class="alert warn mt12"><IconWarning /><p>{warn}</p></div>}
+      </div>
+      <div class="pad">
+        {['Red', 'Green', 'Blue'].map((c, i) => (
+          <Slider key={c} label={`White balance ${c}`} unit="%" min={50} max={100} value={Math.round(gains[i] * 100)} onInput={() => {}} onCommit={(v) => void commitWb(i, v)} />
+        ))}
+        <p class="help">Evens out colour differences between panel batches.</p>
+        <Button class="mt12" onClick={() => { void putPanel(st, { white_balance: [1, 1, 1] }); }}>Reset</Button>
+      </div>
+    </Group>
+  );
+}
+
+function Remote({ unit }: { unit: string }) {
+  const st = useContext(AppCtx);
+  const [s, setS] = useState<Ssh | null>(null);
+  const [loadErr, setLoadErr] = useState('');
+  const [text, setText] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = () => void client.GET('/system/ssh-key').then((r) => { if (r.data) { setS(r.data); setLoadErr(''); } else setLoadErr(errorText('generic', r.response.status, unit)); }).catch(() => setLoadErr(errorText('generic', 'network', unit)));
+  useEffect(load, []);
+  const save = async () => {
+    setBusy(true);
+    setErr('');
+    try {
+      const r = await client.PUT('/system/ssh-key', { body: { keys: text } });
+      if (r.response.status === 204) { setText(''); st.set({ toast: 'SSH keys saved' }); load(); }
+      else if (r.response.status === 422) setErr("One of these lines isn't a valid public key.");
+      else setErr(errorText('generic', r.response.status, unit));
+    } catch { setErr(errorText('generic', 'network', unit)); }
+    setBusy(false);
+  };
+  const off = async () => {
+    try {
+      const r = await client.DELETE('/system/ssh-key');
+      if (r.response.status === 204) { st.set({ toast: 'SSH is off' }); load(); }
+      else st.set({ toast: errorText('generic', r.response.status, unit) });
+    } catch { st.set({ toast: errorText('generic', 'network', unit) }); }
+  };
+  return (
+    <Group title="Remote access (SSH)">
+      {loadErr && !s && <div class="pad"><p class="errmsg" role="alert">{loadErr}</p></div>}
+      {s && <Row label="Status"><span class="num">{sshText(s)}</span></Row>}
+      {s?.keys.map((k) => (
+        <Row key={k.fingerprint} label={`${k.type} ${k.comment}`.trim()} secondary={<span class="mono">{k.fingerprint}</span>} />
+      ))}
+      <div class="pad">
+        <Textarea class="mono" label="Public keys" rows={6} placeholder="ssh-ed25519 AAAA... you@laptop" value={text} error={err} spellcheck={false} autocapitalize="none" autocorrect="off" onInput={(e) => setText(e.currentTarget.value)} helper={`Saving replaces all keys on ${unit}. Key login only, port 48448, user root.`} />
+        <div class="acts mt12">
+          <Button kind="primary" busy={busy} disabled={!text.trim()} onClick={() => void save()}>Save keys</Button>
+          {s?.enabled && <ConfirmInline label="Turn SSH off" question={`Turn SSH off on ${unit}?`} confirmLabel="Turn off" onConfirm={() => void off()} />}
+        </div>
+      </div>
+    </Group>
+  );
+}
+
+function BackupGroup({ unit, name }: { unit: string; name: string }) {
+  const st = useContext(AppCtx);
+  const [pending, setPending] = useState<Backup | null>(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const file = useRef<HTMLInputElement>(null);
+  const download = async () => {
+    setErr('');
+    try {
+      const r = await client.GET('/system/backup', { parseAs: 'text' });
+      if (r.response.ok && typeof r.data === 'string') {
+        const a = document.createElement('a');
+        const url = URL.createObjectURL(new Blob([r.data], { type: 'application/json' }));
+        a.href = url;
+        a.download = backupName(name);
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        st.set({ toast: 'Backup downloaded' });
+      } else setErr(errorText('restore', r.response.status, unit));
+    } catch { setErr(errorText('generic', 'network', unit)); }
+  };
+  const pick = async (f: File | undefined) => {
+    if (!f) return;
+    setErr('');
+    if (f.size > 96 * 1024 * 1024) { setErr(errorText('restore', 413, unit)); if (file.current) file.current.value = ''; return; }
+    try {
+      const j = JSON.parse(await f.text()) as Backup;
+      if (j?.format !== 1 || typeof j.app_version !== 'string') throw new Error('bad');
+      setPending(j);
+    } catch { setErr(errorText('restore', 422, unit)); }
+    if (file.current) file.current.value = '';
+  };
+  const restore = async () => {
+    if (!pending) return;
+    setBusy(true);
+    try {
+      const r = await client.POST('/system/restore', { body: pending });
+      if (r.response.status === 204) st.set({ toast: 'Backup restored' });
+      else setErr(errorText('restore', r.response.status, unit));
+    } catch { setErr(errorText('generic', 'network', unit)); }
+    setBusy(false);
+    setPending(null);
+  };
+  return (
+    <Group title="Backup">
+      <div class="pad">
+        <div class="acts">
+          <Button icon={<IconDownload />} onClick={() => void download()}>Download backup</Button>
+          <Button icon={<IconUpload />} onClick={() => file.current?.click()}>Restore...</Button>
+          <input ref={file} type="file" accept="application/json,.json" hidden onChange={(e) => void pick(e.currentTarget.files?.[0])} />
+        </div>
+        <p class="help">Settings, pages, playlists and media. Not Wi-Fi, SSH keys or paired browsers.</p>
+        {err && <p class="errmsg" role="alert">{err}</p>}
+      </div>
+      <Sheet open={!!pending} onClose={() => setPending(null)} title="Restore backup?">
+        <p>Replace {unit}'s settings, pages, playlists and media with this backup from {pending?.app_version}?</p>
+        <div class="acts"><Button kind="danger" busy={busy} onClick={() => void restore()}>Restore backup</Button><Button onClick={() => setPending(null)}>Cancel</Button></div>
+      </Sheet>
+    </Group>
+  );
+}
+
+export function System() {
+  const st = useContext(AppCtx);
+  const name = useUnitName();
+  const health = useApp((s) => s.health);
+  const caps = useApp((s) => s.caps);
+  const conn = useApp((s) => s.conn.kind);
+  const full = useApp((s) => s.full);
+  const unit = health?.hostname || 'this unit';
+  const [askReboot, setAskReboot] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const [sawLost, setSawLost] = useState(false);
+  const [copied, setCopied] = useState('');
+  const host = globalThis.location?.host ?? '';
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(''), 2000);
+    return () => clearTimeout(t);
+  }, [copied]);
+  useEffect(() => {
+    if (!restarting) return;
+    if (conn !== 'live') setSawLost(true);
+    else if (sawLost) { setRestarting(false); setSawLost(false); }
+  }, [conn, restarting, sawLost]);
+
+  const reboot = async () => {
+    setAskReboot(false);
+    try {
+      const r = await client.POST('/system/reboot');
+      if (r.response.status === 202) setRestarting(true);
+      else st.set({ toast: errorText('generic', r.response.status, unit) });
+    } catch { st.set({ toast: errorText('generic', 'network', unit) }); }
+  };
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(host); setCopied('Copied'); } catch { setCopied("Couldn't copy"); }
+  };
+
+  if (restarting) {
+    return (
+      <div class="restart" role="status">
+        <h1 class="title">Restarting {unit}.</h1>
+        <p>This page reconnects by itself.</p>
+        <div class="meter ind" aria-hidden="true"><i /></div>
+      </div>
+    );
+  }
+  return (
+    <div>
+      <h1 class="title">System</h1>
+      <Group title="Unit">
+        <Row label="Name"><span class="num">{health?.hostname ?? name}</span></Row>
+        <Row label="Address" secondary={copied || undefined}>
+          <span class="num">{host}</span>
+          <button type="button" class="iconbtn" aria-label="Copy address" title="Copy address" onClick={() => void copy()}><IconCopy /></button>
+        </Row>
+        <Row label="Serial"><span class="mono">{health?.unit_id ?? ''}</span></Row>
+        <Row label="Version"><span class="num">{health?.version ?? ''}</span></Row>
+        <Row label="API version"><span class="num">{caps?.api_version ?? ''}</span></Row>
+      </Group>
+      <Updates unit={unit} installed={health?.version ?? ''} />
+      <Network unit={unit} />
+      {full ? <Display /> : <Group title="Display"><div class="pad"><Skeleton rows={3} /></div></Group>}
+      <Remote unit={unit} />
+      <BackupGroup unit={unit} name={name} />
+      <Group title="This browser">
+        <div class="pad">
+          <Button onClick={() => setToken(null)}>Forget this browser</Button>
+          <p class="help">The unit keeps the pairing until it is reset.</p>
+        </div>
+      </Group>
+      <div class="pad">
+        <Button kind="danger" icon={<IconReboot />} onClick={() => setAskReboot(true)}>Reboot {unit}</Button>
+      </div>
+      <Sheet open={askReboot} onClose={() => setAskReboot(false)} title={`Reboot ${unit}?`}>
+        <p>{cap1(unit)} is offline for about a minute while it restarts.</p>
+        <div class="acts"><Button kind="danger" onClick={() => void reboot()}>Reboot {unit}</Button><Button onClick={() => setAskReboot(false)}>Cancel</Button></div>
+      </Sheet>
+    </div>
+  );
+}

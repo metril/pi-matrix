@@ -184,6 +184,7 @@ impl Modify for Security {
         routes::put_panel, routes::put_strip, routes::get_fan, routes::put_fan, routes::put_power,
         events::events, routes::reboot, update::get_update, update::post_update, update::put_update,
         setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key,
+        setup::get_ssh_key, setup::get_network,
         library::list_pages, library::put_page, library::patch_page_data, library::delete_page,
         library::list_playlists, library::put_playlist, library::delete_playlist,
         media::list_media, media::upload_media, media::get_media, media::delete_media,
@@ -201,7 +202,9 @@ impl Modify for Security {
         crate::display::Notification, crate::display::NotificationInfo, notify::Queued,
         crate::backup::Backup, crate::backup::BackupMedia, crate::models::Settings,
         crate::models::UpdateSettings, crate::update::UpdateStatus, crate::update::UpdateState,
-        crate::system::SetupRequest, crate::system::WifiCreds, setup::SshKeys
+        crate::system::SetupRequest, crate::system::WifiCreds, setup::SshKeys,
+        crate::system::SshStatus, crate::system::SshKeyInfo, crate::system::NetworkStatus,
+        crate::system::NetInterface
     )),
     modifiers(&Security),
     servers((url = "/api/v1"))
@@ -285,8 +288,11 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         )
         .route(
             "/system/ssh-key",
-            put(setup::put_ssh_key).delete(setup::delete_ssh_key),
+            get(setup::get_ssh_key)
+                .put(setup::put_ssh_key)
+                .delete(setup::delete_ssh_key),
         )
+        .route("/system/network", get(setup::get_network))
         .route_layer(middleware::from_fn_with_state(ctx.clone(), auth::require));
     let open = Router::new()
         .route("/health", get(routes::health))
