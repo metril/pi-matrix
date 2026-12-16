@@ -2,7 +2,7 @@ import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useId, useMemo, useRef, useState } from 'preact/hooks';
 import { IconChevr, IconWarning } from '../icons';
 import { useOffline, useUnitName } from '../lib/store';
-import { acceptRemote, createSender } from '../lib/throttle';
+import { acceptRemote, createSender, ECHO_HOLD_MS } from '../lib/throttle';
 
 /** Disabled state plus reason; offline locks controls with "Waiting for {name}". */
 function useLock(disabled?: boolean, reason?: string): { dis: boolean; why?: string } {
@@ -51,6 +51,7 @@ export function Row({ label, secondary, href, children, for: htmlFor }: RowProps
 type ToggleProps = { checked: boolean; onChange: (v: boolean) => void; pending?: boolean; disabled?: boolean; reason?: string; label: string };
 export function Toggle({ checked, onChange, pending, disabled, reason, label }: ToggleProps) {
   const { dis, why } = useLock(disabled, reason);
+  const rid = useId();
   return (
     <span class={`tgw${pending ? ' pending' : ''}`} title={why}>
       <input
@@ -59,12 +60,13 @@ export function Toggle({ checked, onChange, pending, disabled, reason, label }: 
         role="switch"
         aria-label={label}
         aria-busy={pending || undefined}
+        aria-describedby={why ? rid : undefined}
         checked={checked}
         disabled={dis}
         onChange={(e) => onChange((e.currentTarget as HTMLInputElement).checked)}
       />
       {pending && <i class="tgs" aria-hidden="true" />}
-      {why && <span class="vh">{why}</span>}
+      {why && <span class="vh" id={rid}>{why}</span>}
     </span>
   );
 }
@@ -77,26 +79,32 @@ type SliderProps = {
 export function Slider({ value, min, max, step = 1, unit, onInput, onCommit, disabled, reason, label }: SliderProps) {
   const { dis, why } = useLock(disabled, reason);
   const id = useId();
+  const rid = `${id}-r`;
   const [local, setLocal] = useState(value);
   const st = useRef({ dragging: false, releasedAt: -Infinity });
   const commit = useRef(onCommit);
   commit.current = onCommit;
   const sender = useMemo(() => createSender<number>((v) => Promise.resolve(commit.current(v))), []);
-  const [, tick] = useState(0);
+  const latest = useRef(value);
+  latest.current = value;
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
 
   // accept remote values only when not dragging and past the echo hold
   useEffect(() => {
-    if (acceptRemote(Date.now(), st.current.dragging, st.current.releasedAt)) { setLocal(value); return; }
-    if (st.current.dragging) return;
-    const t = setTimeout(() => { setLocal(value); tick((n) => n + 1); }, 800 - (Date.now() - st.current.releasedAt));
-    return () => clearTimeout(t);
+    if (acceptRemote(Date.now(), st.current.dragging, st.current.releasedAt)) setLocal(value);
   }, [value]);
 
   const set = (v: number) => { setLocal(v); onInput(v); sender.push(v); };
   const p = max > min ? ((local - min) / (max - min)) * 100 : 0;
   const u = unit ? ` ${unit}` : '';
-  const hold = () => { st.current.dragging = true; };
-  const release = () => { st.current.dragging = false; st.current.releasedAt = Date.now(); };
+  const hold = () => { st.current.dragging = true; clearTimeout(timer.current); };
+  const release = () => {
+    st.current.dragging = false;
+    st.current.releasedAt = Date.now();
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setLocal(latest.current), ECHO_HOLD_MS);
+  };
   return (
     <div class={`sl${dis ? ' is-dis' : ''}`} title={why}>
       <div class="rowtop">
@@ -112,6 +120,7 @@ export function Slider({ value, min, max, step = 1, unit, onInput, onCommit, dis
         value={local}
         disabled={dis}
         aria-valuetext={`${local}${u}`}
+        aria-describedby={why ? rid : undefined}
         ref={(el) => el?.style.setProperty('--p', `${p}%`)}
         onPointerDown={hold}
         onPointerUp={release}
@@ -126,16 +135,16 @@ export function Slider({ value, min, max, step = 1, unit, onInput, onCommit, dis
         onInput={(e) => set(Number((e.currentTarget as HTMLInputElement).value))}
         onChange={() => { release(); }}
       />
-      {why && <p class="help">{why}</p>}
+      {why && <p class="help" id={rid}>{why}</p>}
     </div>
   );
 }
 
-type SegProps<T extends string | number> = { options: [T, string][]; value: T; onChange: (v: T) => void; name: string; scroll?: boolean; label?: string; disabled?: boolean; reason?: string };
+type SegProps<T extends string | number> = { options: [T, string][]; value: T; onChange: (v: T) => void; name: string; scroll?: boolean; label: string; disabled?: boolean; reason?: string };
 export function Segmented<T extends string | number>({ options, value, onChange, name, scroll, label, disabled, reason }: SegProps<T>) {
   const { dis, why } = useLock(disabled, reason);
   return (
-    <div class={`seg${scroll ? ' scroll' : ''}`} role="radiogroup" aria-label={label ?? name} title={why}>
+    <div class={`seg${scroll ? ' scroll' : ''}`} role="radiogroup" aria-label={label} title={why}>
       {options.map(([v, text]) => (
         <label key={String(v)}>
           <input type="radio" name={name} checked={v === value} disabled={dis} onChange={() => onChange(v)} />
