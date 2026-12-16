@@ -147,6 +147,7 @@ fn main() {
         LibraryStore::open(&data),
         MediaStore::open(&data),
     );
+    state.set_reinit_interval(pi_matrix::hw::tuning::PanelTuning::load(&data).reinit_interval_s);
     state.start_pollers(Duration::from_secs(1));
 
     let (panel, strip) = match outputs(&data) {

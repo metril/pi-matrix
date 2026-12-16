@@ -17,6 +17,7 @@ extern "C" {
     fn led_matrix_delete(m: *mut c_void);
     fn led_matrix_set_brightness(m: *mut c_void, b: u8);
     fn pim_set_fm6126_regs(r12: u16, r13: u16);
+    fn pim_request_panel_reinit();
     fn pim_set_luminance_correct(m: *mut c_void, on: bool);
     fn led_matrix_get_canvas(m: *mut c_void) -> *mut c_void;
     fn led_matrix_create_offscreen_canvas(m: *mut c_void) -> *mut c_void;
@@ -147,6 +148,11 @@ impl Panel for HzellerPanel {
             );
         }
         self.swap();
+    }
+
+    fn reinit(&mut self) {
+        // SAFETY: only sets an atomic flag the refresh thread polls.
+        unsafe { pim_request_panel_reinit() };
     }
 
     fn off(&mut self) {
