@@ -1090,7 +1090,7 @@ export interface components {
             temp_c: number | null;
             /**
              * Format: int32
-             * @description Raw get_throttled bits.
+             * @description Raw get_throttled bits. With the rpi_volt hwmon driver the sticky bits 16-19 only cover the last few seconds; the app uses bits 0 and 2.
              */
             throttled?: number | null;
             throttled_now: boolean;

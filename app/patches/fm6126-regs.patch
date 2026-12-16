@@ -1,11 +1,29 @@
 diff --git a/lib/framebuffer.cc b/lib/framebuffer.cc
-index df51007..cc39948 100644
+index df51007..6eafa1d 100644
 --- a/lib/framebuffer.cc
 +++ b/lib/framebuffer.cc
-@@ -525,6 +525,12 @@ Framebuffer::~Framebuffer() {
+@@ -27,6 +27,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <unistd.h>
+ 
+ #include <algorithm>
+ 
+@@ -525,6 +526,22 @@ Framebuffer::~Framebuffer() {
  // until it is more clear how different panel types are initialized to be
  // able to abstract this more.
  
++// Block until the last OE pulse ended. Without a hardware pulser, sleep long
++// enough for the longest bit plane (lsb * 2^10) plus margin.
++extern "C" void pim_wait_pulse_finished(unsigned lsb_ns) {
++  if (sOutputEnablePulser != NULL) {
++    sOutputEnablePulser->WaitPulseFinished();
++  } else {
++    usleep(((uint64_t)lsb_ns << 10) / 1000 + 200);
++  }
++}
++
 +// Register values, bit i = column i % 16 (LSB first). Settable via pim_set_fm6126_regs.
 +extern "C" {
 +uint16_t pim_fm6126_reg12 = 0xFFFE;  // full bright
@@ -15,7 +33,7 @@ index df51007..cc39948 100644
  static void InitFM6126(GPIO *io, const struct HardwareMapping &h, int columns) {
    const gpio_bits_t bits_on
      = h.p0_r1 | h.p0_g1 | h.p0_b1 | h.p0_r2 | h.p0_g2 | h.p0_b2
-@@ -537,15 +543,10 @@ static void InitFM6126(GPIO *io, const struct HardwareMapping &h, int columns) {
+@@ -537,15 +554,10 @@ static void InitFM6126(GPIO *io, const struct HardwareMapping &h, int columns) {
    const gpio_bits_t bits_off = h.a;
    const gpio_bits_t mask = bits_on | h.strobe;
  
@@ -32,7 +50,7 @@ index df51007..cc39948 100644
      if (i > columns - 12) value |= h.strobe;
      io->WriteMaskedBits(value, mask);
      io->SetBits(h.clock);
-@@ -554,7 +555,7 @@ static void InitFM6126(GPIO *io, const struct HardwareMapping &h, int columns) {
+@@ -554,7 +566,7 @@ static void InitFM6126(GPIO *io, const struct HardwareMapping &h, int columns) {
    io->ClearBits(h.strobe);
  
    for (int i = 0; i < columns; ++i) {
@@ -42,7 +60,7 @@ index df51007..cc39948 100644
      io->WriteMaskedBits(value, mask);
      io->SetBits(h.clock);
 diff --git a/lib/led-matrix.cc b/lib/led-matrix.cc
-index 0b462de..71cc423 100644
+index 0b462de..6b06084 100644
 --- a/lib/led-matrix.cc
 +++ b/lib/led-matrix.cc
 @@ -16,6 +16,7 @@
@@ -53,7 +71,7 @@ index 0b462de..71cc423 100644
  #include <grp.h>
  #include <pwd.h>
  #include <math.h>
-@@ -36,6 +37,13 @@
+@@ -36,6 +37,15 @@
  #include "framebuffer-internal.h"
  #include "multiplex-mappers-internal.h"
  
@@ -62,30 +80,33 @@ index 0b462de..71cc423 100644
 +static std::atomic<bool> pim_panel_reinit_request(false);
 +static const char *pim_panel_type = NULL;
 +static int pim_panel_columns = 0;
++static unsigned pim_panel_lsb_ns = 130;
++extern "C" void pim_wait_pulse_finished(unsigned lsb_ns);
 +extern "C" void pim_request_panel_reinit() { pim_panel_reinit_request.store(true); }
 +
  // C wrapper to reset global GPIO bookkeeping from external callers.
  extern "C" void ledmatrix_reset_global_gpio();
  
-@@ -183,6 +191,12 @@ public:
+@@ -183,6 +193,12 @@ public:
        current_frame_->framebuffer()
          ->DumpToMatrix(io_, start_bit_[low_bit_sequence % 4]);
  
 +      if (pim_panel_reinit_request.exchange(false) && pim_panel_type) {
-+        // Let the last OE pulse end before touching the shift registers.
-+        usleep(100);
++        // Wait for the last OE pulse to end before touching the shift registers.
++        pim_wait_pulse_finished(pim_panel_lsb_ns);
 +        Framebuffer::InitializePanels(io_, pim_panel_type, pim_panel_columns);
 +      }
 +
        // SwapOnVSync() exchange.
        {
          MutexLock l(&frame_sync_);
-@@ -492,6 +506,8 @@ void RGBMatrix::Impl::SetGPIO(GPIO *io, bool start_thread) {
+@@ -492,6 +508,9 @@ void RGBMatrix::Impl::SetGPIO(GPIO *io, bool start_thread) {
                            params_.row_address_type);
      Framebuffer::InitializePanels(io_, params_.panel_type,
                                    params_.cols * params_.chain_length);
 +    if (params_.panel_type) pim_panel_type = strdup(params_.panel_type);
 +    pim_panel_columns = params_.cols * params_.chain_length;
++    pim_panel_lsb_ns = params_.pwm_lsb_nanoseconds;
    }
    if (start_thread) {
      StartRefresh();
