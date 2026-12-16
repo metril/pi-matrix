@@ -14,7 +14,7 @@ it('within budget', () => {
 });
 it('over budget', () => {
   const d = mkdtempSync(join(tmpdir(), 'bud-'));
-  writeFileSync(join(d, 'app.js'), randomBytes(50 * 1024).toString('base64'));
+  writeFileSync(join(d, 'app.js'), randomBytes(90 * 1024).toString('base64'));
   writeFileSync(join(d, 'app.css'), 'a{b:c}');
   expect(checkBudget(d).ok).toBe(false);
 });

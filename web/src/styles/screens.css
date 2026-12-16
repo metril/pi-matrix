@@ -44,3 +44,4 @@
 .unsaved{position:sticky;bottom:72px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)}.unsaved span{flex:1 1 120px;font-weight:500}
 .libed{margin-top:16px}.has-id .libl{display:none}
 @media (min-width:960px){.libgrid.has-id{display:grid;grid-template-columns:5fr 7fr;gap:32px;align-items:start}.has-id .libl{display:block}.libed{margin-top:0}.unsaved{bottom:16px}}
+.unsaved.flash{outline:2px solid var(--warn);outline-offset:2px}

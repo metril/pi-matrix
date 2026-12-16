@@ -74,3 +74,8 @@ const map = (a: { id: string; name: string }[] | null) => Object.fromEntries((a 
 export function nameMaps(): { pages: Record<string, string>; playlists: Record<string, string> } {
   return { pages: map(cache.pages.data), playlists: map(cache.playlists.data) };
 }
+
+/** Update the cached pages in place (after a save/delete) so routes see it before the refetch. */
+export function patchPages(f: (a: Page[]) => Page[]): void {
+  if (cache.pages.data) { cache.pages.data = f(cache.pages.data); notify(); }
+}
