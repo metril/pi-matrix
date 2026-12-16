@@ -15,6 +15,9 @@ rm -f "$images/pi-matrix-rpi4.img"
 genimage --rootpath "$work/root" --tmppath "$work/gen" \
   --inputpath "$images" --outputpath "$images" --config "$here/genimage.cfg"
 
+# U-Boot needs brcm,bcm2835-pl011 on the PL011 nodes (see linux patch 0001).
+"$here/check-dtb-uart.sh" "$images/bcm2711-rpi-4-b.dtb"
+
 # Pi 4 GPU firmware reads only the MBR: require a 0x0c entry at sector 2048 plus the 0xee protective one.
 python3 - "$images/pi-matrix-rpi4.img" <<'PY'
 import struct, sys
