@@ -9,7 +9,8 @@ use crate::fanlink::{FanClient, FanStatus};
 use crate::library::{LibError, Library, LibraryStore, Page, Playlist, Ref};
 use crate::media::{MediaError, MediaInfo, MediaStore, Prepared};
 use crate::models::{
-    Content, FanSettings, FieldError, PanelSettings, PowerSettings, StripSettings, UpdateSettings,
+    Content, FanSettings, FieldError, PanelSettings, PanelUpdate, PowerSettings, StripSettings,
+    UpdateSettings,
 };
 use crate::pages::MediaSource;
 use crate::power::{PowerEstimate, PowerStatus};
@@ -261,8 +262,19 @@ impl AppState {
     }
 
     pub fn set_panel(&self, p: PanelSettings) -> Result<PanelSettings, SettingsError> {
-        // `order` also guards the library deletes, so a checked id cannot vanish before it is stored.
         let _o = lock(&self.order);
+        self.set_panel_locked(p)
+    }
+
+    /// `PUT /panel`: an absent `brightness_cap` keeps the stored one.
+    pub fn update_panel(&self, u: PanelUpdate) -> Result<PanelSettings, SettingsError> {
+        let _o = lock(&self.order);
+        let cap = self.settings.get().panel.brightness_cap;
+        self.set_panel_locked(u.into_settings(cap))
+    }
+
+    fn set_panel_locked(&self, p: PanelSettings) -> Result<PanelSettings, SettingsError> {
+        // `order` also guards the library deletes, so a checked id cannot vanish before it is stored.
         if let Content::Page { id } | Content::Playlist { id } = &p.content {
             let lib: Arc<Library> = self.library.get();
             let found = match &p.content {

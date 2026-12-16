@@ -18,6 +18,22 @@ fn paths() -> (tempfile::TempDir, OsPaths) {
     (d, p)
 }
 
+#[test]
+fn hostname_prefers_state_file() {
+    let (_d, p) = paths();
+    fs::write(p.state.join("hostname"), "unit\n").unwrap();
+    assert_eq!(current_hostname(&p), "unit");
+}
+
+#[test]
+fn hostname_invalid_state_falls_back() {
+    let (_d, p) = paths();
+    fs::write(p.state.join("hostname"), "../x\n").unwrap();
+    let h = current_hostname(&p);
+    assert_ne!(h, "../x");
+    assert!(!h.is_empty());
+}
+
 fn wifi(ssid: &str, psk: &str) -> Option<WifiCreds> {
     Some(WifiCreds {
         ssid: ssid.into(),
@@ -752,5 +768,144 @@ fn run_deadline_kills_overlong_command() {
         .is_ok());
     assert!(CommandOps
         .run_deadline(&["false"], Duration::from_secs(5))
+        .is_err());
+}
+
+const ED_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDhx7Kn01L3wQ0nHDSV/TAKvGsUlhGkuNfN8BW9BJKS3 you@laptop";
+const ED_FP: &str = "SHA256:t6hTmtIkgj8Dp24RCwVSZJrOME40AX75Ql71Qmo06/Y";
+const RSA_KEY: &str = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDS6sY9BFZOgfBHVcfeZJ3OsJN8hXga6TWKs5RoFcOiUV4qTT4Yh+Q1V3cXEWxwjGGTteda/9hkzheRk/2P58c9bmNKF7BAt7D8mqPsvV8lkQ8NSkCxvEdUb09ZOZAH4hEDh7L/tM8qxAOYj0HftgHgjp4LDn7XHaLDPVNAQDnnqoTjWN4uts2bt0LfLG3ZDagFvNJaKk8JvPS5gvGyaBs2ZnlMa7yOqEFOQCZW+VrqGFG+tuFTL07sOP+YIYubNG9mtmHHPrbes6L2HIX2dooTTSb0x2hMGcdqcWsZnBJMfXrs5wuvfNNE/KXvTkusTFr1g4GvlOxQsxzReRqXwFX7 rsa@host";
+
+#[test]
+fn nm_split_unescapes() {
+    assert_eq!(nm_split("yes:Home\\:Net:72"), ["yes", "Home:Net", "72"]);
+    assert_eq!(nm_split("a\\\\b:c"), ["a\\b", "c"]);
+}
+
+#[test]
+fn parse_devices_prefers_ethernet() {
+    let both = "wlan0:wifi:connected\neth0:ethernet:connected\nlo:loopback:connected (externally)";
+    assert_eq!(
+        parse_devices(both),
+        Some(("eth0".into(), NetInterface::Ethernet))
+    );
+    let wifi = "wlan0:wifi:connected\neth0:ethernet:unavailable";
+    assert_eq!(
+        parse_devices(wifi),
+        Some(("wlan0".into(), NetInterface::Wifi))
+    );
+    assert_eq!(
+        parse_devices("eth0:ethernet:unavailable\nlo:loopback:unmanaged"),
+        None
+    );
+}
+
+#[test]
+fn parse_wifi_active_line() {
+    assert_eq!(
+        parse_wifi("no:Other:40\nyes:HomeNet:72"),
+        Some(("HomeNet".into(), 72))
+    );
+    assert_eq!(parse_wifi("no:Other:40"), None);
+}
+
+#[test]
+fn parse_ipv4_strips_prefix() {
+    assert_eq!(
+        parse_ipv4("192.0.2.20/24 | 198.51.100.2/8"),
+        Some("192.0.2.20".into())
+    );
+    assert_eq!(parse_ipv4(""), None);
+}
+
+struct NetOps(bool);
+impl SystemOps for NetOps {
+    fn run(&self, _: &[&str]) -> Result<(), String> {
+        Ok(())
+    }
+    fn output(&self, a: &[&str]) -> Result<String, String> {
+        if !self.0 {
+            return Err("nmcli: down".into());
+        }
+        match (a.get(1).copied(), a.get(3).copied()) {
+            (Some("-t"), Some("DEVICE,TYPE,STATE")) => Ok("wlan0:wifi:connected\n".into()),
+            (Some("-t"), Some("ACTIVE,SSID,SIGNAL")) => Ok("no:Other:40\nyes:HomeNet:72\n".into()),
+            (Some("-g"), _) => Ok("192.0.2.20/24\n".into()),
+            _ => Err("unexpected".into()),
+        }
+    }
+}
+
+#[test]
+fn network_status_wifi() {
+    let (_d, p) = paths();
+    fs::write(p.state.join("country"), "DE\n").unwrap();
+    std::os::unix::fs::symlink(p.zoneinfo.join("Europe/Berlin"), p.state.join("localtime"))
+        .unwrap();
+    let n = network_status(&p, &NetOps(true));
+    assert_eq!(n.interface, NetInterface::Wifi);
+    assert_eq!(n.ssid.as_deref(), Some("HomeNet"));
+    assert_eq!(n.signal_pct, Some(72));
+    assert_eq!(n.ipv4.as_deref(), Some("192.0.2.20"));
+    assert_eq!(n.country.as_deref(), Some("DE"));
+    assert_eq!(n.timezone.as_deref(), Some("Europe/Berlin"));
+}
+
+#[test]
+fn network_status_ops_fail_is_none() {
+    let (_d, p) = paths();
+    fs::write(p.state.join("country"), "DE\n").unwrap();
+    let n = network_status(&p, &NetOps(false));
+    assert_eq!(n.interface, NetInterface::None);
+    assert!(n.ssid.is_none() && n.signal_pct.is_none() && n.ipv4.is_none());
+    assert_eq!(n.country.as_deref(), Some("DE"));
+    assert!(n.timezone.is_none());
+}
+
+#[test]
+fn ssh_status_lists_fingerprints() {
+    let (_d, p) = paths();
+    let s = ssh_status(&p);
+    assert!(!s.enabled && s.keys.is_empty());
+    set_ssh_keys(
+        Some(&format!("{ED_KEY}\n{RSA_KEY}\n")),
+        &p,
+        &FakeOps::default(),
+    )
+    .unwrap();
+    let s = ssh_status(&p);
+    assert!(s.enabled);
+    assert_eq!(s.keys.len(), 2);
+    assert_eq!(s.keys[0].kind, "ssh-ed25519");
+    assert_eq!(s.keys[0].comment, "you@laptop");
+    assert_eq!(s.keys[0].fingerprint, ED_FP);
+    assert_eq!(s.keys[1].kind, "ssh-rsa");
+    assert_eq!(s.keys[1].comment, "rsa@host");
+    assert_eq!(
+        s.keys[1].fingerprint,
+        "SHA256:dTl5vFJwux3msK3CV/FT+uPzObmSyQ5DQ+jtoqxCXrc"
+    );
+    set_ssh_keys(None, &p, &FakeOps::default()).unwrap();
+    let s = ssh_status(&p);
+    assert!(!s.enabled && s.keys.is_empty());
+}
+
+#[test]
+fn output_deadline_kills_overlong_command() {
+    use std::time::{Duration, Instant};
+    let t = Instant::now();
+    let e = CommandOps
+        .output_deadline(&["sleep", "30"], Duration::from_millis(200))
+        .unwrap_err();
+    assert!(e.contains("timed out"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(5));
+    assert_eq!(
+        CommandOps
+            .output_deadline(&["echo", "hi"], Duration::from_secs(5))
+            .unwrap(),
+        "hi\n"
+    );
+    assert!(CommandOps
+        .output_deadline(&["false"], Duration::from_secs(5))
         .is_err());
 }

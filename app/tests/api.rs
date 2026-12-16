@@ -16,7 +16,7 @@ async fn health_without_token() {
     let v: Value = r.json().await.unwrap();
     let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
     keys.sort();
-    assert_eq!(keys, ["ok", "unit_id", "version"]);
+    assert_eq!(keys, ["hostname", "ok", "setup_mode", "unit_id", "version"]);
     assert_eq!(v["ok"], true);
     assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
 }
@@ -28,6 +28,32 @@ async fn health_reports_unit_id() {
     assert_eq!(r.status(), 200);
     let v: Value = r.json().await.unwrap();
     assert_eq!(v["unit_id"], "unit-test");
+}
+
+#[tokio::test]
+async fn health_has_hostname_and_setup_mode() {
+    let s = start().await;
+    let get = || async {
+        let r = s.http.get(s.url("/health")).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        r.json::<Value>().await.unwrap()
+    };
+    let v = get().await;
+    assert_eq!(v["setup_mode"], false);
+    assert!(!v["hostname"].as_str().unwrap().is_empty());
+    std::fs::write(
+        s.os.run.join("setup-ap.json"),
+        r#"{"ssid":"pm-setup-ab12","psk":"hotspotpw9"}"#,
+    )
+    .unwrap();
+    let t = std::time::Instant::now();
+    while get().await["setup_mode"] != true {
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "setup_mode never true"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]
@@ -192,6 +218,27 @@ async fn ws_accepts_bearer_header() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn put_panel_without_cap_keeps_current() {
+    let s = start().await;
+    let t = s.token().await;
+    let mut panel = serde_json::to_value(s.state.snapshot().panel).unwrap();
+    panel["brightness_cap"] = json!(70);
+    let put = |b: Value| s.http.put(s.url("/panel")).bearer_auth(&t).json(&b).send();
+    assert_eq!(put(panel.clone()).await.unwrap().status(), 200);
+    let mut nocap = panel.clone();
+    nocap.as_object_mut().unwrap().remove("brightness_cap");
+    nocap["brightness"] = json!(80);
+    let r = put(nocap).await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.json::<Value>().await.unwrap()["brightness_cap"], 70);
+    panel["brightness_cap"] = json!(0);
+    let r = put(panel).await.unwrap();
+    assert_eq!(r.status(), 422);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["field"], "panel.brightness_cap");
 }
 
 #[tokio::test]
@@ -548,4 +595,53 @@ fn corrupt_tokens_file_moved_aside() {
     let _ = router(st, cfg);
     assert!(dir.path().join("tokens.json.bad").exists());
     assert!(!dir.path().join("tokens.json").exists());
+}
+
+#[tokio::test]
+async fn ssh_and_network_need_token() {
+    let s = start().await;
+    for p in ["/system/ssh-key", "/system/network"] {
+        let r = s.http.get(s.url(p)).send().await.unwrap();
+        assert_eq!(r.status(), 401, "{p}");
+    }
+}
+
+#[tokio::test]
+async fn ssh_status_roundtrip() {
+    let s = start().await;
+    let t = s.token().await;
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDhx7Kn01L3wQ0nHDSV/TAKvGsUlhGkuNfN8BW9BJKS3 you@laptop";
+    let get = || async {
+        s.http
+            .get(s.url("/system/ssh-key"))
+            .bearer_auth(&t)
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+    };
+    let r = s
+        .http
+        .put(s.url("/system/ssh-key"))
+        .bearer_auth(&t)
+        .json(&serde_json::json!({ "keys": key }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let v = get().await;
+    assert_eq!(v["enabled"], true);
+    assert_eq!(v["keys"].as_array().unwrap().len(), 1);
+    assert_eq!(v["keys"][0]["type"], "ssh-ed25519");
+    let r = s
+        .http
+        .delete(s.url("/system/ssh-key"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    assert_eq!(get().await["enabled"], false);
 }

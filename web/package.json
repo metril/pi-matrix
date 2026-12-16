@@ -7,15 +7,18 @@
     "gen": "openapi-typescript ../app/openapi.json -o src/schema.d.ts",
     "check": "tsc --noEmit",
     "test": "vitest run",
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "budget": "node scripts/budget.mjs"
   },
   "dependencies": {
     "openapi-fetch": "^0.17.0",
     "preact": "^11.3.0"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
     "openapi-typescript": "^7.13.0",
+    "preact-render-to-string": "^6.8.4",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
   }
