@@ -36,6 +36,7 @@ RUN rustup component add clippy \
 RUN cargo build --release --locked --features hw --target aarch64-unknown-linux-gnu \
     && mkdir /out && for b in pi-matrix pi-matrix-fans; do cp target/aarch64-unknown-linux-gnu/release/$b /out/; done \
     && cp -r install.sh systemd /out/ \
+    && sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1 > /out/VERSION \
     && aarch64-linux-gnu-objdump -T /out/pi-matrix /out/pi-matrix-fans | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 | tee /out/MAX_GLIBC
 
 FROM scratch AS out

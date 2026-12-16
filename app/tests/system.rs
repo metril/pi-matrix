@@ -9,6 +9,8 @@ fn paths() -> (tempfile::TempDir, OsPaths) {
         run: d.path().join("run"),
         zoneinfo: d.path().join("zoneinfo"),
         os_release: d.path().join("os-release"),
+        app: d.path().join("app"),
+        app_pub: d.path().join("app.pub"),
     };
     fs::create_dir_all(p.zoneinfo.join("Europe")).unwrap();
     fs::write(p.zoneinfo.join("Europe/Berlin"), "x").unwrap();

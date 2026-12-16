@@ -11,7 +11,7 @@ function html(stats: Record<string, unknown> = {}, fans: unknown = null) {
     power: { estimate: { panel_a: [2.1, 1], strip_a: 0.6 }, scale: 1 },
     power_settings: { j1_budget_a: 7, lead_budget_a: 3.8, pi_reserve_a: 1.5, full_white_a_per_panel: 4, strip_ma_per_led: 60 },
     stats: { temp_c: 52, clock_mhz: 1500, load_1m: 0.5, mem_used_pct: 30, disk_used_pct: 40, uptime_s: 100, throttled: 0, under_voltage_now: false, throttled_now: false, ...stats },
-    strip: {}, update: {},
+    strip: {}, update: { auto: true, app: { state: 'idle' }, os: { state: 'idle' } },
   } as never;
   const st = createStore();
   st.set({ health, full: f, conn: { kind: 'live' } as never });

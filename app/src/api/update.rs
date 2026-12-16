@@ -2,7 +2,7 @@
 
 use super::{ApiError, Body, ErrorBody, Shared};
 use crate::models::{FieldError, UpdateSettings};
-use crate::update::{UpdateError, UpdateStatus};
+use crate::update::{InstallRequest, UpdateError, UpdateStatus, UpdateTarget};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
@@ -14,13 +14,19 @@ pub async fn get_update(State(c): State<Shared>) -> Json<UpdateStatus> {
 }
 
 #[utoipa::path(post, path = "/system/update", tag = "system", security(("bearer" = [])),
-    responses((status = 202, description = "Installing; the Pi reboots when done"),
+    request_body(content = Option<InstallRequest>, description = "Which channel to install; defaults to the OS"),
+    responses((status = 202, description = "Installing; the app restarts or the Pi reboots when done"),
         (status = 401, body = ErrorBody),
         (status = 409, body = ErrorBody, description = "Already installing, previous update not yet confirmed, or nothing newer"),
         (status = 503, body = ErrorBody, description = "Not a real OS image")))]
-pub async fn post_update(State(c): State<Shared>) -> Result<StatusCode, ApiError> {
+pub async fn post_update(
+    State(c): State<Shared>,
+    req: Option<axum::Json<InstallRequest>>,
+) -> Result<StatusCode, ApiError> {
     let u = c.cfg.updater.clone();
-    let r = tokio::task::spawn_blocking(move || u.install())
+    // No body means the OS, as before the app channel existed.
+    let target = req.map_or(UpdateTarget::Os, |r| r.0.target);
+    let r = tokio::task::spawn_blocking(move || u.install(target))
         .await
         .map_err(|e| ApiError::Server(e.to_string()))?;
     let err = |s, m: &str| ApiError::StatusMsg(s, m.into());

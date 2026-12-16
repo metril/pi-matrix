@@ -80,7 +80,7 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
 @test "release_build_needs_committed_release_cert" {
   [ ! -e "$T/../board/rauc/release-cert.pem" ] || skip "release cert committed"
   mkdir -p "$BATS_TEST_TMPDIR/app/systemd" "$BATS_TEST_TMPDIR/k"
-  for f in pi-matrix pi-matrix-fans MAX_GLIBC systemd/pi-matrix.service systemd/pi-matrix-fans.service; do touch "$BATS_TEST_TMPDIR/app/$f"; done
+  for f in pi-matrix pi-matrix-fans MAX_GLIBC VERSION systemd/pi-matrix.service systemd/pi-matrix-fans.service; do touch "$BATS_TEST_TMPDIR/app/$f"; done
   echo x >"$BATS_TEST_TMPDIR/k/key.pem"; echo y >"$BATS_TEST_TMPDIR/k/cert.pem"
   run "$T/../build.sh" --app "$BATS_TEST_TMPDIR/app" --keys "$BATS_TEST_TMPDIR/k" --release
   [ "$status" -ne 0 ]
