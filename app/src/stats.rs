@@ -33,7 +33,7 @@ pub struct Stats {
     pub load_1m: f32,
     pub mem_used_pct: f32,
     pub disk_used_pct: f32,
-    /// Raw get_throttled bits.
+    /// Raw get_throttled bits. With the rpi_volt hwmon driver the sticky bits 16-19 only cover the last few seconds; the app uses bits 0 and 2.
     pub throttled: Option<u32>,
     pub under_voltage_now: bool,
     pub throttled_now: bool,
