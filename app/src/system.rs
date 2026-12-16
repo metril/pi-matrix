@@ -43,6 +43,15 @@ pub trait SystemOps: Send + Sync {
     fn output(&self, argv: &[&str]) -> Result<String, String> {
         self.run(argv).map(|()| String::new())
     }
+
+    /// Like `output`, but fails (and kills the command) if it outlives `deadline`.
+    fn output_deadline(
+        &self,
+        argv: &[&str],
+        _deadline: std::time::Duration,
+    ) -> Result<String, String> {
+        self.output(argv)
+    }
 }
 
 /// Runs real commands; a non-zero exit is an error carrying stderr.
@@ -75,6 +84,49 @@ impl SystemOps for CommandOps {
                 }
                 None => std::thread::sleep(std::time::Duration::from_millis(50)),
             }
+        }
+    }
+
+    /// Runs with `LC_ALL=C` so parsed output is not localised.
+    fn output_deadline(
+        &self,
+        argv: &[&str],
+        deadline: std::time::Duration,
+    ) -> Result<String, String> {
+        use std::io::Read;
+        use std::process::Stdio;
+        let (cmd, args) = argv.split_first().ok_or("empty command")?;
+        let mut child = Command::new(cmd)
+            .args(args)
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("{cmd}: {e}"))?;
+        let mut pipe = child.stdout.take().ok_or("no stdout")?;
+        let reader = std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = pipe.read_to_end(&mut b);
+            b
+        });
+        let end = std::time::Instant::now() + deadline;
+        let status = loop {
+            match child.try_wait().map_err(|e| format!("{cmd}: {e}"))? {
+                Some(s) => break s,
+                None if std::time::Instant::now() >= end => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{cmd}: timed out"));
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        };
+        let out = reader.join().unwrap_or_default();
+        if status.success() {
+            Ok(String::from_utf8_lossy(&out).into_owned())
+        } else {
+            Err(format!("{cmd}: {status}"))
         }
     }
 
@@ -562,8 +614,12 @@ pub fn parse_ipv4(out: &str) -> Option<String> {
 }
 
 pub fn network_status(p: &OsPaths, ops: &dyn SystemOps) -> NetworkStatus {
+    let dl = std::time::Duration::from_secs(3);
     let dev = ops
-        .output(&["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device", "status"])
+        .output_deadline(
+            &["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device", "status"],
+            dl,
+        )
         .ok()
         .and_then(|o| parse_devices(&o));
     let (interface, ssid, signal_pct, ipv4) = match dev {
@@ -587,10 +643,11 @@ pub fn network_status(p: &OsPaths, ops: &dyn SystemOps) -> NetworkStatus {
                 })
                 .flatten();
             let ip = ops
-                .output(&["nmcli", "-g", "IP4.ADDRESS", "device", "show", &dev])
+                .output_deadline(&["nmcli", "-g", "IP4.ADDRESS", "device", "show", &dev], dl)
                 .ok()
                 .and_then(|o| parse_ipv4(&o));
-            (kind, wifi.clone().map(|w| w.0), wifi.map(|w| w.1), ip)
+            let (ssid, sig) = wifi.unzip();
+            (kind, ssid, sig, ip)
         }
     };
     let country = fs::read_to_string(p.state.join("country"))
