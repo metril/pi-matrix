@@ -114,9 +114,11 @@ function Form() {
         <ColourPicker value={color} onChange={setColor} />
         <p class="fl">Show for</p>
         <Segmented label="Show for" name="ndur" value={dur} options={DURATIONS.map((n) => [n, durLabel(n)] as [number, string])} onChange={setDur} />
-        <Row label="Urgent" secondary="Shows now instead of waiting its turn.">
-          <Toggle label="Urgent" checked={urgent} onChange={setUrgent} />
-        </Row>
+        <div class="flush">
+          <Row label="Urgent" secondary="Shows now instead of waiting its turn.">
+            <Toggle label="Urgent" checked={urgent} onChange={setUrgent} />
+          </Row>
+        </div>
         {err && unmatchedMsg(err, FIELDS) && <p class="errmsg">{unmatchedMsg(err, FIELDS)}</p>}
         <Button kind="primary" block busy={busy} disabled={offline} reason={offline ? `Waiting for ${unit}` : undefined} onClick={() => void send()}>Send</Button>
       </div>
