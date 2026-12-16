@@ -1,14 +1,20 @@
+import { h } from 'preact';
+import { render } from 'preact-render-to-string';
+import { Setup } from '../src/screens/Setup';
 import { expect, test } from 'vitest';
 import { HOST_RE, fieldFor, hostInput, toRequest, validateSetup, type SetupDraft } from '../src/lib/setupForm';
 import { COUNTRY_CODES, countryOptions, defaultCountry } from '../src/lib/country';
 
-const d: SetupDraft = { useWifi: true, ssid: 'Home', psk: '', country: '', timezone: '', hostname: '', code: '123456' };
+const d: SetupDraft = { useWifi: true, ssid: 'Home', psk: 'secret123', country: '', timezone: '', hostname: '', code: '123456' };
 const v = (o: Partial<SetupDraft>, embedded = false) => validateSetup({ ...d, ...o }, { embedded });
 
 test('psk_length', () => {
   expect(v({ psk: '1234567' }).psk).toBeTruthy();
   expect(v({ psk: 'x'.repeat(64) }).psk).toBeTruthy();
-  expect(v({ psk: '' }).psk).toBeUndefined();
+  expect(v({ psk: '' }).psk).toBeTruthy();
+  expect(v({ psk: 'pässword1' }).psk).toBeTruthy();
+  expect(validateSetup({ ...d, psk: '' }, { embedded: true, initial: { interface: 'wifi', ssid: 'Home' } }).psk).toBeUndefined();
+  expect(validateSetup({ ...d, ssid: 'New', psk: '' }, { embedded: true, initial: { interface: 'wifi', ssid: 'Home' } }).psk).toBeTruthy();
   expect(v({ psk: '12345678' }).psk).toBeUndefined();
 });
 test('ssid_bytes_and_code', () => {
@@ -29,7 +35,7 @@ test('toRequest', () => {
   const r = toRequest(d);
   expect('hostname' in r).toBe(false);
   expect('country' in r).toBe(false);
-  expect(r.wifi).toEqual({ ssid: 'Home', psk: '' });
+  expect(r.wifi).toEqual({ ssid: 'Home', psk: 'secret123' });
   expect(r.code).toBe('123456');
   expect(toRequest({ ...d, hostname: 'x', country: 'DE' }, { interface: 'wifi', country: 'DE' })).toMatchObject({ hostname: 'x' });
   expect('country' in toRequest({ ...d, country: 'DE' }, { interface: 'wifi', country: 'DE' })).toBe(false);
@@ -48,11 +54,7 @@ test('country', () => {
   expect(countryOptions('en').find(([c]) => c === 'DE')?.[1]).toBe('Germany');
 });
 
-import { h } from 'preact';
-import { render } from 'preact-render-to-string';
-import { Setup } from '../src/screens/Setup';
 test('render_modes', () => {
-  const nav = (globalThis as any).navigator;
   const a = render(h(Setup as any, {}));
   expect(a).toContain('Save and connect');
   expect(a).toContain('Code on the panels');
@@ -60,5 +62,9 @@ test('render_modes', () => {
   const e = render(h(Setup as any, { embedded: true }));
   expect(e).toContain('Network and location');
   expect(e).not.toContain('Code on the panels');
-  void nav;
+});
+test('embedded_only_touched_fields', () => {
+  const init = { interface: 'wifi' as const, ssid: 'Home', country: 'DE', timezone: 'Europe/Berlin' };
+  const dd = { ...d, psk: '', country: 'DE', timezone: 'Asia/Tokyo', code: '' };
+  expect(toRequest(dd, init)).toEqual({ timezone: 'Asia/Tokyo' });
 });
