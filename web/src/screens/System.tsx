@@ -12,7 +12,7 @@ import { countryOptions } from '../lib/country';
 import { TS } from '../lib/format';
 import { putPanel } from '../lib/panel';
 import { AppCtx, useApp, useUnitName } from '../lib/store';
-import { backupName, capWarning, cap1, updateView, type UpdateStatus } from '../lib/system';
+import { backupName, capWarning, cap1, withGain, updateView, type UpdateStatus } from '../lib/system';
 import type { components } from '../schema.d.ts';
 
 type Net = components['schemas']['NetworkStatus'];
@@ -79,6 +79,7 @@ function Updates({ unit, installed }: { unit: string; installed: string }) {
 }
 
 function Network({ unit }: { unit: string }) {
+  const st = useContext(AppCtx);
   const [n, setN] = useState<Net | null>(null);
   const [open, setOpen] = useState(false);
   const [countries] = useState(() => countryOptions(globalThis.navigator?.language ?? 'en'));
@@ -94,8 +95,8 @@ function Network({ unit }: { unit: string }) {
           <Row label="Country"><span class="num">{country}</span></Row>
           <Row label="Time zone"><span class="num">{n.timezone ?? 'Not set'}</span></Row>
           <div class="pad"><Button onClick={() => setOpen(true)}>Change network settings</Button></div>
-          <Sheet open={open} onClose={() => { setOpen(false); load(); }} title={`${unit} network`}>
-            <Setup embedded initial={n} onDone={() => { setOpen(false); load(); }} />
+          <Sheet open={open} onClose={() => { setOpen(false); load(); }} title={`${cap1(unit)} network`}>
+            <Setup embedded initial={n} onDone={() => { setOpen(false); load(); void client.GET('/health').then((r) => r.data && st.set({ health: r.data })).catch(() => {}); }} />
           </Sheet>
         </>
       ) : <div class="pad"><Skeleton rows={3} /></div>}
@@ -109,8 +110,15 @@ function Display() {
   const [cap, setCap] = useState(panel?.brightness_cap ?? 50);
   useEffect(() => { if (panel) setCap(panel.brightness_cap); }, [panel?.brightness_cap]);
   const gains = panel?.white_balance ?? [1, 1, 1];
+  const latest = useRef<number[]>(gains);
+  const pend = useRef(0);
+  if (pend.current === 0) latest.current = gains;
   const warn = capWarning(cap);
-  const commitWb = (i: number, v: number) => putPanel(st, { white_balance: gains.map((g, j) => (j === i ? v / 100 : g)) });
+  const commitWb = async (i: number, v: number) => {
+    latest.current = withGain(latest.current, i, v);
+    pend.current++;
+    try { await putPanel(st, { white_balance: latest.current }); } finally { pend.current--; if (pend.current === 0) latest.current = st.get().full?.panel.white_balance ?? latest.current; }
+  };
   return (
     <Group title="Display">
       <div class="pad">
@@ -120,7 +128,7 @@ function Display() {
       </div>
       <div class="pad">
         {['Red', 'Green', 'Blue'].map((c, i) => (
-          <Slider key={c} label={`White balance ${c}`} unit="%" min={50} max={100} value={Math.round(gains[i] * 100)} onInput={() => {}} onCommit={(v) => commitWb(i, v)} />
+          <Slider key={c} label={`White balance ${c}`} unit="%" min={50} max={100} value={Math.round(gains[i] * 100)} onInput={() => {}} onCommit={(v) => void commitWb(i, v)} />
         ))}
         <p class="help">Evens out colour differences between panel batches.</p>
         <Button class="mt12" onClick={() => { void putPanel(st, { white_balance: [1, 1, 1] }); }}>Reset</Button>
@@ -132,10 +140,11 @@ function Display() {
 function Remote({ unit }: { unit: string }) {
   const st = useContext(AppCtx);
   const [s, setS] = useState<Ssh | null>(null);
+  const [loadErr, setLoadErr] = useState('');
   const [text, setText] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const load = () => void client.GET('/system/ssh-key').then((r) => r.data && setS(r.data)).catch(() => {});
+  const load = () => void client.GET('/system/ssh-key').then((r) => { if (r.data) { setS(r.data); setLoadErr(''); } else setLoadErr(errorText('generic', r.response.status, unit)); }).catch(() => setLoadErr(errorText('generic', 'network', unit)));
   useEffect(load, []);
   const save = async () => {
     setBusy(true);
@@ -157,6 +166,7 @@ function Remote({ unit }: { unit: string }) {
   };
   return (
     <Group title="Remote access (SSH)">
+      {loadErr && !s && <div class="pad"><p class="errmsg" role="alert">{loadErr}</p></div>}
       {s && <Row label="Status"><span class="num">{sshText(s)}</span></Row>}
       {s?.keys.map((k) => (
         <Row key={k.fingerprint} label={`${k.type} ${k.comment}`.trim()} secondary={<span class="mono">{k.fingerprint}</span>} />

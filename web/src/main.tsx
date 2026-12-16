@@ -93,7 +93,7 @@ async function boot() {
   subscribe(syncSession);
   syncSession();
   try {
-    const r = await client.GET('/health');
+    const r = await client.GET('/health', { signal: AbortSignal.timeout(5000) });
     if (r.data) {
       appStore.set({ health: r.data });
       identity();

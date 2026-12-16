@@ -21,8 +21,8 @@ fn paths() -> (tempfile::TempDir, OsPaths) {
 #[test]
 fn hostname_prefers_state_file() {
     let (_d, p) = paths();
-    fs::write(p.state.join("hostname"), "lyssa\n").unwrap();
-    assert_eq!(current_hostname(&p), "lyssa");
+    fs::write(p.state.join("hostname"), "unit\n").unwrap();
+    assert_eq!(current_hostname(&p), "unit");
 }
 
 #[test]

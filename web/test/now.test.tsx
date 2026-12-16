@@ -5,7 +5,7 @@ import { ContentSheet } from '../src/screens/ContentSheet';
 import { AppCtx, createStore } from '../src/lib/store';
 import { nameMaps } from '../src/lib/library';
 
-const health = { hostname: 'lyssa', ok: true, setup_mode: false, unit_id: 'u1', version: '1.4.0' } as never;
+const health = { hostname: 'unit', ok: true, setup_mode: false, unit_id: 'u1', version: '1.4.0' } as never;
 const caps = { strip_effects: ['solid', 'rainbow', 'breathe'], fans: 2 } as never;
 
 function full(o: Record<string, unknown> = {}, strip: Record<string, unknown> = {}, stats: Record<string, unknown> = {}, power: Record<string, unknown> = {}, panel: Record<string, unknown> = {}, queued = 0) {
@@ -34,7 +34,7 @@ test('offline disables every input and says waiting', () => {
   const inputs = h.match(/<input[^>]*>/g)!;
   expect(inputs.length).toBeGreaterThan(5);
   for (const i of inputs) expect(i).toContain('disabled');
-  expect(h).toContain('Waiting for lyssa');
+  expect(h).toContain('Waiting for unit');
 });
 
 test('queued messages link', () => {
@@ -71,7 +71,7 @@ test('loading skeleton and error banner', () => {
   expect(render(<AppCtx.Provider value={st}><Now /></AppCtx.Provider>)).toContain('class="skel"');
   st.set({ conn: { kind: 'down' } as never });
   const h = render(<AppCtx.Provider value={st}><Now /></AppCtx.Provider>);
-  expect(h).toContain("Can't load lyssa's state.");
+  expect(h).toContain("Can't load unit's state.");
 });
 
 test('content sheet segments and empty library', () => {

@@ -37,3 +37,6 @@ export const backupName = (name: string, d = new Date()): string => {
   const p = (n: number) => String(n).padStart(2, '0');
   return `${name}-backup-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}.json`;
 };
+
+/** Copy of `gains` with channel `i` set to `pct` percent. */
+export const withGain = (gains: number[], i: number, pct: number): number[] => gains.map((g, j) => (j === i ? pct / 100 : g));
