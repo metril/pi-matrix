@@ -33,6 +33,15 @@ pub(crate) fn migrate_value(v: &mut serde_json::Value) {
     // without a curve get the measured default one.
     if let Some(p) = v.get_mut("power").and_then(|p| p.as_object_mut()) {
         p.remove("full_white_a_per_panel");
+        // The first default curve was whole-board current, not per panel: replace it
+        // when untouched; a user-edited curve is kept.
+        if let Some(c) = p.get("panel_curve") {
+            if is_v018_default_curve(c) {
+                if let Ok(n) = serde_json::to_value(crate::models::default_panel_curve()) {
+                    p.insert("panel_curve".into(), n);
+                }
+            }
+        }
     }
     if let Some(p) = v.get_mut("panel").and_then(|p| p.as_object_mut()) {
         if !p.contains_key("brightness_cap") {
@@ -41,6 +50,25 @@ pub(crate) fn migrate_value(v: &mut serde_json::Value) {
             }
         }
     }
+}
+
+fn is_v018_default_curve(c: &serde_json::Value) -> bool {
+    const OLD: [(f64, f64); 6] = [
+        (0.0, 0.75),
+        (25.0, 1.5),
+        (50.0, 2.3),
+        (68.0, 2.8),
+        (85.0, 3.3),
+        (100.0, 3.75),
+    ];
+    let Some(a) = c.as_array().filter(|a| a.len() == OLD.len()) else {
+        return false;
+    };
+    a.iter().zip(OLD).all(|(pt, (b, amps))| {
+        let f = |k: &str| pt.get(k).and_then(serde_json::Value::as_f64);
+        matches!((f("brightness_pct"), f("amps")), (Some(x), Some(y))
+            if (x - b).abs() < 1e-4 && (y - amps).abs() < 1e-4)
+    })
 }
 
 /// serde `deserialize_with` for `Settings` that applies the migration.
@@ -286,6 +314,35 @@ mod tests {
         fs::write(dir.path().join("settings.json"), v.to_string()).unwrap();
         let s = SettingsStore::open(dir.path()).get();
         assert_eq!((s.panel.brightness_cap, s.panel.brightness), (70, 40));
+    }
+
+    #[test]
+    fn old_default_curve_replaced_but_edited_kept() {
+        let old = [
+            (0.0, 0.75),
+            (25.0, 1.5),
+            (50.0, 2.3),
+            (68.0, 2.8),
+            (85.0, 3.3),
+            (100.0, 3.75),
+        ];
+        let mk = |pts: &[(f64, f64)]| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut v = serde_json::to_value(Settings::default()).unwrap();
+            v["power"]["panel_curve"] = pts
+                .iter()
+                .map(|(b, a)| serde_json::json!({"brightness_pct": b, "amps": a}))
+                .collect();
+            fs::write(dir.path().join("settings.json"), v.to_string()).unwrap();
+            SettingsStore::open(dir.path()).get().power.panel_curve
+        };
+        assert_eq!(mk(&old), crate::models::default_panel_curve());
+        let mut edited = old;
+        edited[5].1 = 3.5;
+        let got = mk(&edited);
+        assert_eq!(got.len(), 6);
+        assert_eq!(got[5].amps, 3.5);
+        assert_eq!(got[0].amps, 0.75);
     }
 
     #[test]
