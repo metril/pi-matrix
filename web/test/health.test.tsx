@@ -10,7 +10,7 @@ function html(stats: Record<string, unknown> = {}, fans: unknown = null) {
     display: { source: 'page', queued: 0 }, fans, library_revision: 1, panel: {},
     power: { estimate: { panel_a: [2.1, 1], strip_a: 0.6 }, scale: 1 },
     power_settings: { j1_budget_a: 7, lead_budget_a: 3.8, pi_reserve_a: 1.5, full_white_a_per_panel: 4, strip_ma_per_led: 60 },
-    stats: { temp_c: 52, clock_mhz: 1500, load_1m: 0.5, mem_used_pct: 30, disk_used_pct: 40, uptime_s: 100, throttled: 0, under_voltage_now: false, throttled_now: false, ...stats },
+    stats: { temp_c: 52, clock_mhz: 1500, load_1m: 0.5, mem_used_pct: 30, disk_used_pct: 40, uptime_s: 100, throttled: 0, under_voltage_now: false, throttled_now: false, undervoltage: null, ...stats },
     strip: {}, update: { auto: true, app: { state: 'idle' }, os: { state: 'idle' } },
   } as never;
   const st = createStore();
@@ -35,4 +35,14 @@ test('fan fault alert and history rows', () => {
   const h = html({ throttled: 1 << 16 }, fans);
   expect(h).toContain("Fan 2 isn't spinning. Check its cable.");
   expect(h).toContain('Under-voltage happened');
+});
+test('brightness limit tile', () => {
+  const h = html();
+  expect(h).toContain('Brightness limit');
+  expect(h).not.toContain('Dimmed by power limit');
+});
+test('supply dip line', () => {
+  expect(html()).not.toContain('Supply dips');
+  expect(html({ undervoltage: { active: false, count: 3 } })).toContain('Supply dips since start: 3.');
+  expect(html({ undervoltage: { active: true, count: 3 } })).toContain('Supply dip in progress.');
 });

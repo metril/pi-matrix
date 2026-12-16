@@ -1,5 +1,5 @@
 //! hzeller rpi-rgb-led-matrix driver over its C API.
-use super::{fan_io::gpio_chip, Panel};
+use super::{fan_io::gpio_chip, tuning::PanelTuning, Panel};
 use crate::render::{Frame, PANEL_H, PANEL_W};
 use gpiocdev::line::Value;
 use std::os::raw::{c_char, c_int, c_void};
@@ -16,6 +16,8 @@ extern "C" {
     ) -> *mut c_void;
     fn led_matrix_delete(m: *mut c_void);
     fn led_matrix_set_brightness(m: *mut c_void, b: u8);
+    fn pim_set_fm6126_regs(r12: u16, r13: u16);
+    fn pim_request_panel_reinit();
     fn pim_set_luminance_correct(m: *mut c_void, on: bool);
     fn led_matrix_get_canvas(m: *mut c_void) -> *mut c_void;
     fn led_matrix_create_offscreen_canvas(m: *mut c_void) -> *mut c_void;
@@ -61,7 +63,14 @@ pub struct HzellerPanel {
 unsafe impl Send for HzellerPanel {}
 
 impl HzellerPanel {
-    pub fn new(flags: Vec<String>) -> Result<Self, String> {
+    pub fn new(t: &PanelTuning) -> Result<Self, String> {
+        Self::with_extra_flags(t, &[])
+    }
+
+    /// As `new`, plus raw `--led-*` flags (used by the sweep tool).
+    pub fn with_extra_flags(t: &PanelTuning, extra: &[String]) -> Result<Self, String> {
+        let mut flags = t.flags();
+        flags.extend_from_slice(extra);
         let mut args: Vec<std::ffi::CString> = std::iter::once("pi-matrix".to_string())
             .chain(flags)
             .filter_map(|s| std::ffi::CString::new(s).ok())
@@ -69,6 +78,8 @@ impl HzellerPanel {
         let mut ptrs: Vec<*mut c_char> =
             args.iter_mut().map(|a| a.as_ptr() as *mut c_char).collect();
         let mut o = Opts([0; 1024]);
+        // SAFETY: plain stores to library globals before the matrix exists.
+        unsafe { pim_set_fm6126_regs(t.reg12, t.reg13) };
         // SAFETY: argv outlives the call; the library only reads it.
         let m = unsafe {
             led_matrix_create_from_options_const_argv(
@@ -137,6 +148,11 @@ impl Panel for HzellerPanel {
             );
         }
         self.swap();
+    }
+
+    fn reinit(&mut self) {
+        // SAFETY: only sets an atomic flag the refresh thread polls.
+        unsafe { pim_request_panel_reinit() };
     }
 
     fn off(&mut self) {

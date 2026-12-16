@@ -102,16 +102,17 @@ fn panels_off() {
 fn panels_off() {}
 
 #[cfg(feature = "hw")]
-fn outputs() -> Result<Outputs, String> {
-    use pi_matrix::hw::{default_panel_flags, panel::HzellerPanel, strip::Ws281xStrip};
+fn outputs(data: &std::path::Path) -> Result<Outputs, String> {
+    use pi_matrix::hw::{panel::HzellerPanel, strip::Ws281xStrip, tuning::PanelTuning};
+    let tuning = PanelTuning::load(data);
     Ok((
-        Box::new(HzellerPanel::new(default_panel_flags())?),
+        Box::new(HzellerPanel::new(&tuning)?),
         Box::new(Ws281xStrip::new()?),
     ))
 }
 
 #[cfg(not(feature = "hw"))]
-fn outputs() -> Result<Outputs, String> {
+fn outputs(_data: &std::path::Path) -> Result<Outputs, String> {
     eprintln!("pi-matrix: built without `hw`, using fake outputs");
     Ok((
         Box::new(pi_matrix::hw::FakePanel::default()),
@@ -146,9 +147,10 @@ fn main() {
         LibraryStore::open(&data),
         MediaStore::open(&data),
     );
+    state.set_reinit_interval(pi_matrix::hw::tuning::PanelTuning::load(&data).reinit_interval_s);
     state.start_pollers(Duration::from_secs(1));
 
-    let (panel, strip) = match outputs() {
+    let (panel, strip) = match outputs(&data) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("pi-matrix: {e}");

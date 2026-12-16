@@ -1090,11 +1090,12 @@ export interface components {
             temp_c: number | null;
             /**
              * Format: int32
-             * @description Raw get_throttled bits.
+             * @description Raw get_throttled bits. With the rpi_volt hwmon driver the sticky bits 16-19 only cover the last few seconds; the app uses bits 0 and 2.
              */
             throttled?: number | null;
             throttled_now: boolean;
             under_voltage_now: boolean;
+            undervoltage: components["schemas"]["UnderVoltage"] | null;
             /** Format: int64 */
             uptime_s: number;
         };
@@ -1119,6 +1120,15 @@ export interface components {
             effect: components["schemas"]["StripEffect"];
             /** @default false */
             on: boolean;
+        };
+        /** @description Firmware under-voltage alarm from the `rpi_volt` hwmon. */
+        UnderVoltage: {
+            active: boolean;
+            /**
+             * Format: int32
+             * @description Rising edges seen since the app started.
+             */
+            count: number;
         };
         /** @description Nightly (03:xx) automatic OS update. */
         UpdateSettings: {
