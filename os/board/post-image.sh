@@ -15,6 +15,16 @@ rm -f "$images/pi-matrix-rpi4.img"
 genimage --rootpath "$work/root" --tmppath "$work/gen" \
   --inputpath "$images" --outputpath "$images" --config "$here/genimage.cfg"
 
+# Pi 4 GPU firmware reads only the MBR: require a 0x0c entry at sector 2048 plus the 0xee protective one.
+python3 - "$images/pi-matrix-rpi4.img" <<'PY'
+import struct, sys
+with open(sys.argv[1], "rb") as f:
+    mbr = f.read(512)
+ents = [(mbr[446 + 16 * i + 4], struct.unpack_from("<I", mbr, 446 + 16 * i + 8)[0]) for i in range(4)]
+if mbr[510:512] != b"\x55\xaa" or (0x0c, 2048) not in ents or 0xee not in [t for t, _ in ents]:
+    sys.exit("post-image: image MBR lacks a 0x0c entry at sector 2048 and/or a 0xee entry (hybrid MBR broken): %r" % ents)
+PY
+
 xz -T0 -f -c "$images/pi-matrix-rpi4.img" >"$images/pi-matrix-rpi4-$PIM_VERSION.img.xz"
 
 # RAUC bundle: verity format, signed, then checked against the image keyring.
