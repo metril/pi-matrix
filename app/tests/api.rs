@@ -212,7 +212,7 @@ async fn put_panel_without_cap_keeps_current() {
     let r = put(panel).await.unwrap();
     assert_eq!(r.status(), 422);
     let v: Value = r.json().await.unwrap();
-    assert!(v["field"].as_str().unwrap().contains("brightness_cap"));
+    assert_eq!(v["field"], "panel.brightness_cap");
 }
 
 #[tokio::test]

@@ -25,10 +25,10 @@ pub struct SettingsStore {
     write: Mutex<()>,
 }
 
-/// Parse `settings.json`; a `panel` without `brightness_cap` predates the cap, so
-/// double its brightness (max 100) to keep the hardware output unchanged at cap 50.
-fn parse_migrated(bytes: &[u8]) -> Result<Settings, serde_json::Error> {
-    let mut v: serde_json::Value = serde_json::from_slice(bytes)?;
+/// A `panel` without `brightness_cap` predates the cap: double its brightness (max 100)
+/// so hardware output is unchanged at cap 50. A panel with no brightness at all gets
+/// defaults (brightness 100, cap 50) on purpose (the safe direction).
+pub(crate) fn migrate_value(v: &mut serde_json::Value) {
     if let Some(p) = v.get_mut("panel").and_then(|p| p.as_object_mut()) {
         if !p.contains_key("brightness_cap") {
             if let Some(b) = p.get("brightness").and_then(serde_json::Value::as_u64) {
@@ -36,6 +36,20 @@ fn parse_migrated(bytes: &[u8]) -> Result<Settings, serde_json::Error> {
             }
         }
     }
+}
+
+/// serde `deserialize_with` for `Settings` that applies the migration.
+pub(crate) fn deserialize_migrated<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Settings, D::Error> {
+    let mut v = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    migrate_value(&mut v);
+    serde_json::from_value(v).map_err(serde::de::Error::custom)
+}
+
+fn parse_migrated(bytes: &[u8]) -> Result<Settings, serde_json::Error> {
+    let mut v: serde_json::Value = serde_json::from_slice(bytes)?;
+    migrate_value(&mut v);
     serde_json::from_value(v)
 }
 
