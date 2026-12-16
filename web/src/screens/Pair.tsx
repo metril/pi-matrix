@@ -8,7 +8,6 @@ import { useApp, useUnitName } from '../lib/store';
 import { Button, TextField } from '../components/controls';
 import { CodeInput } from '../components/CodeInput';
 import { DotName } from '../components/DotName';
-import { IconWarning } from '../icons';
 
 const C = 2 * Math.PI * 24;
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -70,7 +69,7 @@ export function Pair() {
         setStatus(errorText('pair-start', 429, name));
       } else setStatus(errorText('pair-start', s, name));
     } catch {
-      setStatus(`Can't reach ${name}. Check that this device is on the same network.`);
+      setStatus(errorText('pair-start', 'network', name));
     } finally {
       setStarting(false);
     }
@@ -94,9 +93,14 @@ export function Pair() {
         setCode('');
         setCodeErr(errorText('pair', 403, name));
         codeBox.current?.querySelector('input')?.focus();
+      } else if (s === 429) {
+        setCode('');
+        setCodeErr(errorText('pair', 429, name));
+        setPhase('expired');
+        setStatus('');
       } else setCodeErr(errorText('pair', s, name));
     } catch {
-      setCodeErr(`Can't reach ${name}. Check that this device is on the same network.`);
+      setCodeErr(errorText('pair-start', 'network', name));
     } finally {
       setBusy(false);
     }
@@ -112,9 +116,8 @@ export function Pair() {
         <DotName text={host} pitch={6} />
         <p class="sec">{host}.local</p>
       </div>
-      <p class="lead">Pairing lets this browser control {name}.</p>
+      <p class="lead">A code will appear on {name}’s panels for 2 minutes.</p>
       <Button kind={phase === 'idle' ? 'primary' : 'secondary'} block busy={starting} disabled={startOff} reason={startReason} onClick={start}>{startLabel}</Button>
-      <p class="help" role="status" aria-live="polite">{phase === 'cooldown' ? `${status} ${mmss(left)}` : status}</p>
       <div class="coderow mt16" ref={codeBox}>
         <CodeInput label="Code from the panels" value={code} error={codeErr} disabled={busy} onChange={(v) => { setCode(v); setCodeErr(''); }} onComplete={submit} />
         {phase === 'live' && (
@@ -131,6 +134,8 @@ export function Pair() {
         <TextField label="Name this browser" value={label} maxLength={64} helper="Helps you recognise this browser later." onInput={(e) => setLabel(e.currentTarget.value)} />
       </div>
       <Button kind="primary" block class="mt24" busy={busy} onClick={() => submit(code)}>Pair</Button>
+      <p class="help" role="status" aria-live="polite">{status}</p>
+      {phase === 'cooldown' && <p class="help" aria-hidden="true">{mmss(left)}</p>}
     </div>
   );
 }
