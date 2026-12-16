@@ -10,6 +10,7 @@ import { putPanel, putStrip } from '../lib/panel';
 import { href } from '../lib/router';
 import { AppCtx, useApp, useUnitName } from '../lib/store';
 import { client } from '../lib/api';
+import { errorText } from '../lib/copy';
 import { ContentSheet } from './ContentSheet';
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -35,7 +36,7 @@ export function Now() {
         <div class="banner danger" role="alert">
           <IconWarning />
           <p>Can't load {name}'s state.</p>
-          <Button kind="secondary" onClick={() => void client.GET('/state').then((r) => r.data && st.apply({ type: 'full', data: r.data }))}>Retry</Button>
+          <Button kind="secondary" onClick={() => void client.GET('/state').then((r) => r.data && st.apply({ type: 'full', data: r.data })).catch(() => st.set({ toast: errorText('generic', 'network', name) }))}>Retry</Button>
         </div>
       );
     }
@@ -54,16 +55,18 @@ export function Now() {
   const effects = (caps?.strip_effects ?? ['solid']).map((e) => [e, cap(e)] as [string, string]);
   const rpms = fans?.fans.map((f) => `${f.rpm}${TS}rpm`).join(', ');
   const fanMode = fans?.fans[0]?.mode.mode;
-  const flag = stats.under_voltage_now ? 'Under-voltage right now. Check the power supply.' : stats.throttled_now ? 'Throttled right now' : null;
+  const flag = stats.under_voltage_now ? 'Under-voltage now' : stats.throttled_now ? 'Throttling now' : null;
 
   return (
     <div class="nowgrid">
       <div class="nowl">
         <LedPreview src={{ mode: 'live' }} names={{ ...names.pages, ...names.playlists }} />
         <Group>
-          <Row label={<><SourceChip source={display.source} /> <span>{shown}</span></>} secondary={display.queued > 0 && <a href={'#/notify'}>{`${display.queued} ${display.queued === 1 ? 'message' : 'messages'} waiting`}</a>}>
-            <Button kind="secondary" onClick={() => setSheet(true)}>Change</Button>
-          </Row>
+          <button type="button" class="row rowbtn" aria-label={`Change what the panels show. Now showing ${shown}`} onClick={() => setSheet(true)}>
+            <span class="lbl"><span><SourceChip source={display.source} /> <span>{shown}</span></span></span>
+            <span class="btn sec" aria-hidden="true">Change</span>
+          </button>
+          {display.queued > 0 && <Row label={<a href="#/notify">{`${display.queued} ${display.queued === 1 ? 'message' : 'messages'} waiting`}</a>} />}
         </Group>
         <p class="help draw">Estimated draw {fmtAmps(draw)} of {fmtAmps(ps.j1_budget_a)}</p>
       </div>
