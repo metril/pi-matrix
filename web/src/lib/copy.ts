@@ -1,11 +1,12 @@
 export type Ctx = 'pair-start' | 'pair' | 'setup' | 'delete' | 'notify' | 'update' | 'media' | 'restore' | 'generic';
-type Extra = { referrers?: string[]; version?: string };
+type Extra = { referrers?: string[] };
 
-export function referrerText(refs: string[], names: Record<string, string>): string {
-  return refs
-    .map((r) => (r === 'panel' ? 'the panels' : r.startsWith('playlist:') ? `playlist ${names[r.slice(9)] ?? r.slice(9)}` : r))
-    .join(', ');
+export function referrerText(refs: string[], names: Record<string, string>): string[] {
+  return refs.map((r) => (r === 'panel' ? 'the panels' : r.startsWith('playlist:') ? `playlist ${names[r.slice(9)] ?? r.slice(9)}` : r));
 }
+
+export const rollbackText = (unit: string, v: string, old: string) =>
+  `${v} didn't start properly, so ${unit} went back to ${old}. It won't retry this version automatically.`;
 
 const list = (a: string[]) => (a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}` : (a[0] ?? 'something else'));
 
@@ -14,6 +15,15 @@ export function errorText(ctx: Ctx, status: number | 'network', unit: string, ex
   const k = `${ctx}:${status}`;
   switch (k) {
     case 'pair-start:409': return 'A code is already on the panels. Enter it below.';
+    case 'pair:422': return 'Enter the 6 digits from the panels.';
+    case 'media:413': return 'Too large';
+    case 'media:422': return `Not an image ${unit} can show (use PNG, GIF or JPEG)`;
+    case 'media:507': return 'Storage full. Delete something first.';
+    case 'restore:413': return 'That file is over 96 MB.';
+    case 'restore:422': return "That file isn't a pi-matrix backup. Nothing was changed.";
+    case 'restore:429': return 'A backup or restore is already running.';
+    case 'restore:507': return `The backup doesn't fit ${unit}'s storage limits.`;
+    case 'update:503': return "Updates aren't available on this system (development image).";
     case 'pair-start:429': return 'Too many attempts. Try again in a minute.';
     case 'pair:403': return "That code doesn't match, or it expired. Check the panels and try again.";
     case 'pair:429': return 'Too many wrong codes. The code on the panels was cancelled. Wait a while, then show a new code.';

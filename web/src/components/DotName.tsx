@@ -10,7 +10,7 @@ export function DotName({ text, pitch, hue }: { text: string; pitch: 3 | 4 | 6; 
       width={w * pitch}
       height={h * pitch}
       viewBox={`0 0 ${w * pitch} ${h * pitch}`}
-      fill={hue ?? 'var(--hue)'}
+      style={{ fill: hue ?? 'var(--hue)' }}
     >
       {dots.map(([x, y]) => (
         <circle key={`${x},${y}`} cx={x * pitch + pitch / 2} cy={y * pitch + pitch / 2} r={r} />
