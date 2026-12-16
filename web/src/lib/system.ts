@@ -15,10 +15,12 @@ export function newer(a: string, b: string): boolean {
   return false;
 }
 
+export const cap1 = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
+
 export function updateView(u: UpdateStatus, installed: string, unit = 'this unit'): { kind: UpdateKind; text: string } {
   const inst = u.installed || installed;
   if (u.state === 'unsupported') return { kind: 'unsupported', text: "Updates aren't available on this system (development image)." };
-  if (u.state === 'installing') return { kind: 'installing', text: `Installing ${u.latest ?? 'the update'}. ${unit} will restart.` };
+  if (u.state === 'installing') return { kind: 'installing', text: `Installing ${u.latest ?? 'the update'}. ${cap1(unit)} will restart.` };
   if (u.failed && (!u.latest || !newer(u.latest, u.failed))) return { kind: 'failed', text: rollbackText(unit, u.failed, inst) };
   if (!u.latest) return { kind: 'unknown', text: "Couldn't check for updates." };
   if (newer(u.latest, inst)) return { kind: 'available', text: `${u.latest} is available.` };
@@ -31,4 +33,7 @@ export function capWarning(cap: number): string | null {
     : null;
 }
 
-export const backupName = (name: string, d = new Date()): string => `${name}-backup-${d.toISOString().slice(0, 10)}.json`;
+export const backupName = (name: string, d = new Date()): string => {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${name}-backup-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}.json`;
+};

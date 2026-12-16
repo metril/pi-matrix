@@ -12,7 +12,7 @@ import { countryOptions } from '../lib/country';
 import { TS } from '../lib/format';
 import { putPanel } from '../lib/panel';
 import { AppCtx, useApp, useUnitName } from '../lib/store';
-import { backupName, capWarning, newer, updateView, type UpdateStatus } from '../lib/system';
+import { backupName, capWarning, cap1, updateView, type UpdateStatus } from '../lib/system';
 import type { components } from '../schema.d.ts';
 
 type Net = components['schemas']['NetworkStatus'];
@@ -62,20 +62,16 @@ function Updates({ unit, installed }: { unit: string; installed: string }) {
           <div class="meter ind" aria-hidden="true"><i /></div>
         </div>
       )}
-      {v.kind === 'failed' && (
-        <div class="pad">
-          <div class="alert warn"><IconWarning /><p>{v.text}</p></div>
-          {u.error && <p class="help">{u.error}</p>}
-        </div>
-      )}
+      {v.kind === 'failed' && <div class="pad"><div class="alert warn"><IconWarning /><p>{v.text}</p></div></div>}
+      {u.error && <div class="pad"><p class="help">{u.error}</p></div>}
       {(v.kind === 'unsupported' || v.kind === 'unknown') && <div class="pad"><p class="help">{v.text}</p></div>}
-      {v.kind === 'available' && u.latest && newer(u.latest, inst) && (
+      {v.kind === 'available' && u.latest && (
         <div class="pad"><Button kind="primary" block onClick={() => setAsk(true)}>Install {u.latest}</Button></div>
       )}
       {err && <div class="pad"><p class="errmsg" role="alert">{err}</p></div>}
       <Row label="Install updates nightly"><Toggle label="Install updates nightly" checked={u.auto} disabled={u.state === 'unsupported'} reason="Not available on this system" onChange={(a) => void auto(a)} /></Row>
       <Sheet open={ask} onClose={() => setAsk(false)} title={`Install ${u.latest}?`}>
-        <p>{unit} restarts when done and is offline for about a minute. If it doesn't start properly, it returns to {inst}.</p>
+        <p>{cap1(unit)} restarts when done and is offline for about a minute. If it doesn't start properly, it returns to {inst}.</p>
         <div class="acts"><Button kind="primary" busy={busy} onClick={() => void install()}>Install {u.latest}</Button><Button onClick={() => setAsk(false)}>Cancel</Button></div>
       </Sheet>
     </Group>
@@ -99,7 +95,7 @@ function Network({ unit }: { unit: string }) {
           <Row label="Time zone"><span class="num">{n.timezone ?? 'Not set'}</span></Row>
           <div class="pad"><Button onClick={() => setOpen(true)}>Change network settings</Button></div>
           <Sheet open={open} onClose={() => { setOpen(false); load(); }} title={`${unit} network`}>
-            <Setup embedded initial={n} onDone={load} />
+            <Setup embedded initial={n} onDone={() => { setOpen(false); load(); }} />
           </Sheet>
         </>
       ) : <div class="pad"><Skeleton rows={3} /></div>}
@@ -111,25 +107,23 @@ function Display() {
   const st = useContext(AppCtx);
   const panel = useApp((s) => s.full?.panel);
   const [cap, setCap] = useState(panel?.brightness_cap ?? 50);
-  const [wb, setWb] = useState<number[]>(() => (panel?.white_balance ?? [1, 1, 1]).map((g) => Math.round(g * 100)));
   useEffect(() => { if (panel) setCap(panel.brightness_cap); }, [panel?.brightness_cap]);
   const gains = panel?.white_balance ?? [1, 1, 1];
   const warn = capWarning(cap);
-  const setCh = (i: number, v: number) => setWb((w) => w.map((x, j) => (j === i ? v : x)));
-  const commitWb = (i: number, v: number) => putPanel(st, { white_balance: wb.map((x, j) => (j === i ? v : x) / 100) });
+  const commitWb = (i: number, v: number) => putPanel(st, { white_balance: gains.map((g, j) => (j === i ? v / 100 : g)) });
   return (
     <Group title="Display">
       <div class="pad">
-        <Slider label="Brightness cap" unit="%" min={1} max={100} value={panel?.brightness_cap ?? 50} onInput={setCap} onCommit={(v) => putPanel(st, { brightness_cap: v })} />
+        <Slider label="Brightness cap" unit="%" min={1} max={100} value={panel?.brightness_cap ?? 50} onInput={setCap} onCommit={async (v) => { if (!(await putPanel(st, { brightness_cap: v }))) setCap(st.get().full?.panel.brightness_cap ?? 50); }} />
         <p class="help">Maximum panel brightness. The brightness control on Now works within this limit.</p>
         {warn && <div class="alert warn mt12"><IconWarning /><p>{warn}</p></div>}
       </div>
       <div class="pad">
         {['Red', 'Green', 'Blue'].map((c, i) => (
-          <Slider key={c} label={`White balance ${c}`} unit="%" min={50} max={100} value={Math.round(gains[i] * 100)} onInput={(v) => setCh(i, v)} onCommit={(v) => commitWb(i, v)} />
+          <Slider key={c} label={`White balance ${c}`} unit="%" min={50} max={100} value={Math.round(gains[i] * 100)} onInput={() => {}} onCommit={(v) => commitWb(i, v)} />
         ))}
         <p class="help">Evens out colour differences between panel batches.</p>
-        <Button class="mt12" onClick={() => { setWb([100, 100, 100]); void putPanel(st, { white_balance: [1, 1, 1] }); }}>Reset</Button>
+        <Button class="mt12" onClick={() => { void putPanel(st, { white_balance: [1, 1, 1] }); }}>Reset</Button>
       </div>
     </Group>
   );
@@ -202,7 +196,7 @@ function BackupGroup({ unit, name }: { unit: string; name: string }) {
   const pick = async (f: File | undefined) => {
     if (!f) return;
     setErr('');
-    if (f.size > 96 * 1024 * 1024) { setErr(errorText('restore', 413, unit)); return; }
+    if (f.size > 96 * 1024 * 1024) { setErr(errorText('restore', 413, unit)); if (file.current) file.current.value = ''; return; }
     try {
       const j = JSON.parse(await f.text()) as Backup;
       if (j?.format !== 1 || typeof j.app_version !== 'string') throw new Error('bad');
@@ -253,6 +247,11 @@ export function System() {
   const [sawLost, setSawLost] = useState(false);
   const [copied, setCopied] = useState('');
   const host = globalThis.location?.host ?? '';
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(''), 2000);
+    return () => clearTimeout(t);
+  }, [copied]);
   useEffect(() => {
     if (!restarting) return;
     if (conn !== 'live') setSawLost(true);
@@ -308,7 +307,7 @@ export function System() {
         <Button kind="danger" icon={<IconReboot />} onClick={() => setAskReboot(true)}>Reboot {unit}</Button>
       </div>
       <Sheet open={askReboot} onClose={() => setAskReboot(false)} title={`Reboot ${unit}?`}>
-        <p>{unit} is offline for about a minute while it restarts.</p>
+        <p>{cap1(unit)} is offline for about a minute while it restarts.</p>
         <div class="acts"><Button kind="danger" onClick={() => void reboot()}>Reboot {unit}</Button><Button onClick={() => setAskReboot(false)}>Cancel</Button></div>
       </Sheet>
     </div>
