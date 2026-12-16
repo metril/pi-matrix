@@ -421,6 +421,23 @@ mod tests {
     }
 
     #[test]
+    fn stop_blanks_both_outputs() {
+        let inp = Inputs::new(
+            PanelSettings {
+                content: white(),
+                ..Default::default()
+            },
+            StripSettings::default(),
+            PowerSettings::default(),
+        );
+        let (mut h, p, s) = run(&inp);
+        wait_for(|| matches!(p.last(), Some(PanelCall::Show(..))));
+        h.stop();
+        assert_eq!(p.last(), Some(PanelCall::Off));
+        assert_eq!(s.last(), Some(StripCall::Off));
+    }
+
+    #[test]
     fn panel_off_setting_blanks() {
         let ps = PanelSettings {
             on: false,

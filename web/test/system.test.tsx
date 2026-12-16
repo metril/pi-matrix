@@ -26,6 +26,7 @@ test('static copy and update state', () => {
   expect(h).toContain('Up to date');
   expect(h).toContain('Forget this browser');
   expect(h).toContain('Reboot unit');
+  expect(h).toContain('Shut down unit');
 });
 
 test('network and ssh status text', () => {

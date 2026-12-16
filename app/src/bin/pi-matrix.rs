@@ -124,6 +124,11 @@ fn main() {
                 .arg("reboot")
                 .status();
         }),
+        shutdown: Arc::new(|| {
+            let _ = std::process::Command::new("systemctl")
+                .arg("poweroff")
+                .status();
+        }),
         os,
         ops,
         updater,
