@@ -106,9 +106,10 @@ export function createPoller(o: PollerOpts) {
       if (on) o.onFrame(b);
     } catch {
       if (on) o.onError();
+    } finally {
+      clearTimeout(to);
+      busy = false;
     }
-    clearTimeout(to);
-    busy = false;
     if (on && can()) timer = setTimeout(tick, delay);
   };
   const kick = () => {
