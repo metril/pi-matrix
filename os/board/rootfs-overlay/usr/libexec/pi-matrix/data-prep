@@ -81,9 +81,33 @@ if [ "$safe" = 1 ]; then
   disk_size=$(cat "$(dirname "$sys")/size")
   # Sectors are 512 bytes; 2048 sectors = 1 MiB. Grow the partition if short of the disk end.
   if [ $((disk_size - start - size)) -gt 2048 ]; then
-    if sfdisk --relocate gpt-bak-std "$PIM_ROOT/dev/$disk" &&
-       echo ', +' | sfdisk --no-reread -N "$num" "$PIM_ROOT/dev/$disk"; then
-      partx -u "$PIM_ROOT/dev/$disk" || log "partx failed"
+    dev=$PIM_ROOT/dev/$disk
+    # Never let sfdisk tell the kernel (BLKPG delete+re-add makes the data device vanish, systemd
+    # then stops this unit and fails data.mount); update the kernel with partx instead, as HAOS does.
+    sf="sfdisk --no-reread --no-tell-kernel"
+    # sfdisk writes the GPT only and leaves a hybrid MBR alone (the Pi firmware needs it to find
+    # boot); keep a copy of sector 0 and restore it if that ever changes.
+    mbr=$PIM_ROOT/run/pi-matrix-os/mbr.bak
+    dd if="$dev" of="$mbr" bs=512 count=1 2>/dev/null || rm -f "$mbr"
+    ok=1
+    if sfdisk --verify "$dev" 2>&1 | grep -q "backup GPT table is not on the end"; then
+      # shellcheck disable=SC2086
+      $sf --relocate gpt-bak-std "$dev" || ok=0
+    fi
+    # shellcheck disable=SC2086
+    [ "$ok" = 1 ] && { echo ', +' | $sf -N "$num" "$dev"; } || ok=0
+    if [ -s "$mbr" ] && ! cmp -s "$mbr" "$dev" 2>/dev/null; then
+      log "MBR changed by sfdisk, restoring"
+      dd if="$mbr" of="$dev" bs=512 count=1 conv=notrunc 2>/dev/null || log "MBR restore failed"
+    fi
+    rm -f "$mbr"
+    if [ "$ok" = 1 ]; then
+      sfdisk -V "$dev" >/dev/null || log "sfdisk verify failed"
+      partx -u "$dev" || log "partx failed"
+      udevadm settle
+      # Make sure the by-partlabel units are active again before data.mount binds to them.
+      systemctl start "dev-disk-by\\x2dpartlabel-data.device" "dev-disk-by\\x2dpartlabel-boot.device" ||
+        log "data device unit did not come back"
       size=$(cat "$sys/size")
     else
       log "partition grow failed"
