@@ -91,7 +91,7 @@ The app ships separately from the OS (no Buildroot build): the image carries a f
 - `/usr/share/pi-matrix/app-version` (the Cargo version baked into the image) makes `app-exec` ignore a
   `/data/app/current` older than the image's own build.
 - Release tags: `vX.Y.Z` app (`app.yml`), `os-vX.Y.Z` OS (`os.yml`). OS units from 0.1.x need one manual
-  `rauc install https://github.com/metril/pi-matrix/releases/download/os-v0.2.0/pi-matrix-rpi4.raucb` first.
+  `rauc install https://github.com/metril/pi-matrix/releases/download/os-v0.3.0/pi-matrix-rpi4.raucb` first.
 
 ## Tests
 
