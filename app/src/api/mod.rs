@@ -213,7 +213,7 @@ impl Modify for Security {
         crate::system::NetInterface,
         crate::models::LwSettings, crate::models::LwSite, crate::models::LwClock,
         crate::models::LwColon, crate::models::LwNight, crate::models::LwTempUnit,
-        crate::lw::data::LwSnapshot, crate::lw::data::LwWeather, crate::lw::data::LwToday,
+        crate::lw::data::LwSnapshot, crate::lw::data::LwUnits, crate::lw::data::LwWeather, crate::lw::data::LwToday,
         crate::lw::data::LwTomorrow, crate::lw::data::LwHourly, crate::lw::data::LwAges,
         crate::lw::data::WxDerived, crate::lw::LwStatus, crate::lw::TimeStatus,
         crate::lw::time::TimeSource, crate::lw::time::TimeState,

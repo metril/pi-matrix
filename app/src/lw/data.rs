@@ -143,6 +143,20 @@ pub struct LwSnapshot {
     )]
     #[schema(value_type = Option<LwWeather>)]
     pub weather: Option<Option<LwWeather>>,
+    /// Home Assistant's unit system; `temp_unit: auto` follows it. `temp` must be `c` or `f`.
+    #[serde(
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<LwUnits>)]
+    pub units: Option<Option<LwUnits>>,
+}
+
+/// Units pushed by Home Assistant.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Debug)]
+pub struct LwUnits {
+    /// `c` or `f` (not `auto`).
+    pub temp: LwTempUnit,
 }
 
 type Stamped<T> = Option<(T, Instant)>;
@@ -154,6 +168,7 @@ pub struct LwData {
     lights_on: Stamped<bool>,
     night_force: Stamped<bool>,
     weather: Stamped<LwWeather>,
+    units: Stamped<LwUnits>,
 }
 
 /// Seconds since each block was received; `None` when absent.
@@ -379,7 +394,7 @@ fn to_wx(s: &str) -> Option<Wx> {
 
 fn unit_temp(c: f64, u: LwTempUnit) -> i32 {
     match u {
-        LwTempUnit::C => c.round() as i32,
+        LwTempUnit::C | LwTempUnit::Auto => c.round() as i32,
         LwTempUnit::F => (c * 9.0 / 5.0 + 32.0).round() as i32,
     }
 }
@@ -407,6 +422,12 @@ impl LwSnapshot {
             if !(-180.0..=180.0).contains(&s.lon) {
                 return Err(FieldError::new("site.lon", "must be -180 to 180"));
             }
+        }
+        if matches!(&self.units, Some(Some(u)) if u.temp == LwTempUnit::Auto) {
+            return Err(FieldError::new("units.temp", "must be c or f"));
+        }
+        if matches!(&self.units, Some(Some(u)) if u.temp == LwTempUnit::Auto) {
+            return Err(FieldError::new("units.temp", "must be c or f"));
         }
         if let Some(Some(w)) = &self.weather {
             check_str("weather.condition", w.condition.as_deref().unwrap_or(""))?;
@@ -483,6 +504,12 @@ impl LwData {
         put(&mut self.lights_on, &s.lights_on, now, replace);
         put(&mut self.night_force, &s.night_force, now, replace);
         put(&mut self.weather, &s.weather, now, replace);
+        put(&mut self.units, &s.units, now, replace);
+    }
+
+    /// Unit system last pushed by Home Assistant.
+    pub fn units(&self, now: Instant) -> Option<LwTempUnit> {
+        fresh(&self.units, TTL_OTHER, now).map(|u| u.temp)
     }
 
     pub fn site(&self, now: Instant) -> Option<LwSite> {
@@ -521,6 +548,7 @@ impl LwData {
             lights_on: self.lights_on.map(|(v, _)| Some(v)),
             night_force: self.night_force.map(|(v, _)| Some(v)),
             weather: self.weather.clone().map(|(v, _)| Some(v)),
+            units: self.units.map(|(v, _)| Some(v)),
         }
     }
 
@@ -879,6 +907,30 @@ mod tests {
         assert_eq!(w.today.unwrap().hi_c, None);
         assert_eq!(w.hourly[0].condition, None);
         assert!(serde_json::from_str::<LwSnapshot>(r#"{"weather":{"temp_c":"hot"}}"#).is_err());
+    }
+
+    #[test]
+    fn pushed_units_feed_auto_and_reject_auto() {
+        let now = Instant::now();
+        let mut d = LwData::default();
+        assert_eq!(d.units(now), None);
+        let snap = LwSnapshot {
+            units: Some(Some(LwUnits {
+                temp: LwTempUnit::F,
+            })),
+            ..Default::default()
+        };
+        snap.validate().unwrap();
+        d.apply(&snap, now, false);
+        assert_eq!(d.units(now), Some(LwTempUnit::F));
+        assert_eq!(LwTempUnit::Auto.resolve(d.units(now)), LwTempUnit::F);
+        let bad = LwSnapshot {
+            units: Some(Some(LwUnits {
+                temp: LwTempUnit::Auto,
+            })),
+            ..Default::default()
+        };
+        assert_eq!(bad.validate().unwrap_err().field, "units.temp");
     }
 
     #[test]
