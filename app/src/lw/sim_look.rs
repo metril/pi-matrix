@@ -508,6 +508,15 @@ pub const BENCH: &[(&str, &str, &str)] = &[
 ];
 
 /// Per-frame render time in microseconds: (p50, p99). Includes lint and floor.
+/// Weather-scene bench of one world; worlds not ported yet are reported as errors.
+pub fn bench_world(id: &str, state: &str, frames: usize) -> Result<(u32, u32), String> {
+    match crate::lw::world::make_world(id) {
+        None => Err("unknown world".into()),
+        Some(w) if !w.ported() => Err("not ported".into()),
+        Some(_) => bench("weather", state, frames),
+    }
+}
+
 pub fn bench(scene: &str, state: &str, frames: usize) -> Result<(u32, u32), String> {
     use std::time::Instant;
     let v: Value = serde_json::from_str(state).map_err(|e| e.to_string())?;
