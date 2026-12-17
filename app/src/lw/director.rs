@@ -128,6 +128,8 @@ pub struct Director {
     /// P1 banner: (banner number, start time).
     ban: Option<(u64, f64)>,
     seq_seen: Option<u64>,
+    /// Set on the first frame: the control pending then is the baseline and is not replayed.
+    primed: bool,
     over: Option<(Sel, Instant)>,
     trans: Option<Trans>,
     last_fb: Vec<u8>,
@@ -195,6 +197,26 @@ fn tod_from_hour(h: u8) -> Tod {
 }
 
 /// Builds the scene inputs from settings, pushed data and the wall clock.
+/// Time of day from the sun at the site, else from the local hour.
+fn tod_of(inp: &LwInputs, wall: &Wall, now: Instant) -> Tod {
+    site_of(inp, now).map_or_else(
+        || tod_from_hour(wall.local.hour),
+        |s| ephem::tod_from_el(ephem::sun_el(wall.utc_s, s.lat, s.lon)),
+    )
+}
+
+/// Floor (L, chroma boost, spread) for this frame: the day values by day, the night values
+/// (boost 1.0) by night, halfway at dusk. The Night scene uses the night values.
+fn floor_params(f: &crate::models::LwFloor, tod: Tod, night_scene: bool) -> (f64, f64, f64) {
+    let w = match (night_scene, tod) {
+        (true, _) | (false, Tod::Night) => 0.0,
+        (false, Tod::Dusk) => 0.5,
+        (false, Tod::Day) => 1.0,
+    };
+    let mix = |n: f64, d: f64| n + (d - n) * w;
+    (mix(f.night, f.day), mix(1.0, f.chroma_boost), f.spread)
+}
+
 fn scene_inputs(
     inp: &LwInputs,
     wall: &Wall,
@@ -202,10 +224,7 @@ fn scene_inputs(
 ) -> (WeatherCtx, Option<AlmanacView>, NightClock) {
     let cfg = clock_cfg(&inp.settings.clock);
     let site = site_of(inp, now);
-    let tod = site.map_or_else(
-        || tod_from_hour(wall.local.hour),
-        |s| ephem::tod_from_el(ephem::sun_el(wall.utc_s, s.lat, s.lon)),
-    );
+    let tod = tod_of(inp, wall, now);
     let unit = inp.settings.temp_unit.resolve(inp.data.units(now));
     let ov = inp.data.overlay(now, wall.utc_s, unit, wall.local);
     let hi = ov.hi_lo.map(|h| h.0);
@@ -284,6 +303,7 @@ impl Director {
             tk_scene: None,
             ban: None,
             seq_seen: None,
+            primed: false,
             over: None,
             trans: None,
             last_fb: Vec::new(),
@@ -319,18 +339,20 @@ impl Director {
     }
 
     fn apply_control(&mut self, inp: &LwInputs, now: Instant, wall: &Wall, alm_ok: bool) -> bool {
+        if !self.primed {
+            // A request left over from before this Director existed is not replayed; one that
+            // arrives after the first frame is.
+            self.primed = true;
+            self.seq_seen = inp.control.as_ref().map(|c| c.0);
+            return false;
+        }
         let Some((seq, ctl)) = &inp.control else {
             return false;
         };
         if self.seq_seen == Some(*seq) {
             return false;
         }
-        let first = self.seq_seen.is_none();
         self.seq_seen = Some(*seq);
-        if first {
-            // A request left over from before this Director existed is not replayed.
-            return false;
-        }
         match ctl {
             LwControl::NextScene => self.sched.next(),
             LwControl::Show {
@@ -786,18 +808,18 @@ impl Director {
             corner,
         };
         let bright = sc.flags().bright;
-        let floor = if *sel == Sel::Night {
-            inp.settings.floor.night
-        } else {
-            inp.settings.floor.day
-        };
+        let (floor, boost, spread) = floor_params(
+            &inp.settings.floor,
+            tod_of(inp, wall, now),
+            *sel == Sel::Night,
+        );
         let mut strip = render_frame(
             &mut sc,
             &mut self.cv,
             &mut fc,
             floor,
-            inp.settings.floor.chroma_boost,
-            inp.settings.floor.spread,
+            boost,
+            spread,
             &mut self.memo,
         );
         if *sel == Sel::Night {
@@ -990,6 +1012,44 @@ mod tests {
             f.px[128 + 1]
         };
         assert_ne!(px(false), px(true));
+    }
+
+    #[test]
+    fn floor_follows_time_of_day() {
+        let f = crate::models::LwFloor {
+            day: 0.5,
+            night: 0.22,
+            chroma_boost: 1.6,
+            spread: 0.1,
+        };
+        assert_eq!(floor_params(&f, Tod::Day, false), (0.5, 1.6, 0.1));
+        assert_eq!(floor_params(&f, Tod::Night, false), (0.22, 1.0, 0.1));
+        assert_eq!(floor_params(&f, Tod::Day, true), (0.22, 1.0, 0.1));
+        let (l, b, _) = floor_params(&f, Tod::Dusk, false);
+        assert!((l - 0.36).abs() < 1e-9 && (b - 1.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn first_control_after_start_applies() {
+        let mut d = Director::new();
+        let t0 = Instant::now();
+        run(&mut d, t0, wall(12, 0), &inputs(1, true, None), &AUTO);
+        let show = Some((
+            1,
+            LwControl::Show {
+                scene: "fonts".into(),
+                hold_s: 30,
+                world: None,
+            },
+        ));
+        run(
+            &mut d,
+            t0 + Duration::from_secs(1),
+            wall(12, 0),
+            &inputs(1, true, show),
+            &AUTO,
+        );
+        assert_eq!(d.status().scene, "fonts");
     }
 
     #[test]
