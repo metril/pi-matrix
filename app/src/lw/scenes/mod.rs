@@ -53,13 +53,11 @@ pub enum SceneInput {
     None,
     Weather(weather::WeatherCtx),
     Night(night::NightClock),
-    // TODO(washer): `Washer(WasherView)` is added with the washer task.
+    Washer(washer::WasherView),
 }
 
 /// Registry ids.
-pub const IDS: &[&str] = &[
-    "fonts", "night", "weather", /* TODO(washer): "washer" */
-];
+pub const IDS: &[&str] = &["fonts", "night", "weather", "washer"];
 
 struct FontsScene;
 
@@ -101,13 +99,37 @@ impl Scene for NightScene {
     }
 }
 
+struct WasherScene {
+    view: washer::WasherView,
+    t: f64,
+}
+
+impl Scene for WasherScene {
+    fn id(&self) -> &'static str {
+        "washer"
+    }
+    fn flags(&self) -> SceneFlags {
+        SceneFlags {
+            lint: washer::LINT,
+            ..SceneFlags::default()
+        }
+    }
+    fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
+        self.t = c.t;
+        washer::render(cv, c.t, &self.view);
+    }
+    fn strip(&self, _cv: &Canvas) -> Vec<Rgb> {
+        washer::strip(self.t, &self.view)
+    }
+}
+
 /// Builds a scene by id; `None` for unknown ids or mismatched input.
 pub fn make(id: &str, input: SceneInput) -> Option<Box<dyn Scene>> {
     match (id, input) {
         ("fonts", SceneInput::None) => Some(Box::new(FontsScene)),
         ("night", SceneInput::Night(n)) => Some(Box::new(NightScene { clock: n })),
         ("weather", SceneInput::Weather(w)) => Some(Box::new(weather::Weather::new(w))),
-        // TODO(washer): ("washer", SceneInput::Washer(v)) => ...
+        ("washer", SceneInput::Washer(v)) => Some(Box::new(WasherScene { view: v, t: 0.0 })),
         _ => None,
     }
 }

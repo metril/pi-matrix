@@ -5,14 +5,15 @@ use super::gfx::color::{to_lab, FloorMemo};
 use super::gfx::font::ClockCfg;
 use super::rng::{Rand, Seq};
 use super::scenes::night::NightClock;
+use super::scenes::washer::WasherView;
 use super::scenes::weather::WeatherCtx;
 use super::scenes::{make, render_frame, FrameCtx, SceneInput};
 use super::world::{Tod, WorldIn, Wx};
 use serde_json::Value;
 use std::path::PathBuf;
 
-/// Scenarios not covered yet (washer lands with its own task). Remove entries as scenes arrive.
-const SKIP_SCENES: &[&str] = &["washer"];
+/// Scenarios not covered yet. Remove entries as scenes arrive.
+const SKIP_SCENES: &[&str] = &[];
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lw-ref")
@@ -61,6 +62,13 @@ fn render(sc: &Value) -> Out {
             },
             clock: ClockCfg::default(),
         }),
+        "washer" => SceneInput::Washer(WasherView::from_ref(
+            st["program"].as_str().unwrap(),
+            st["elapsed"].as_f64().unwrap(),
+            st["known"].as_bool().unwrap(),
+            st["done"].as_bool().unwrap(),
+            t - n as f64 * 0.05,
+        )),
         _ => panic!("scene {id}"),
     };
     let mut scene = make(id, input).unwrap();
@@ -185,4 +193,66 @@ fn parity_with_ref() {
     }
     assert!(ran > 0);
     assert!(fails.is_empty(), "parity failures:\n{}", fails.join("\n"));
+}
+
+/// Nothing may cross the panel seam (x 63..65) for any scene, representative state and time.
+/// The `fonts` specimen sheet is excluded: it is a dev page that deliberately spans the seam.
+#[test]
+fn seam_guard() {
+    use super::gfx::font::{seamlog_start, seamlog_take};
+    type Mk = Box<dyn Fn(f64) -> SceneInput>;
+    let mut cases: Vec<(&str, Mk)> = vec![(
+        "night",
+        Box::new(|t| SceneInput::Night(NightClock::reference(t))),
+    )];
+    for td in [Tod::Day, Tod::Dusk, Tod::Night] {
+        for w in [Wx::Clear, Wx::Cloudy, Wx::Rain, Wx::Snow, Wx::Storm] {
+            cases.push((
+                "weather",
+                Box::new(move |_| {
+                    SceneInput::Weather(WeatherCtx {
+                        world: WorldIn {
+                            tod: Some(td),
+                            wx: Some(w),
+                            ..WorldIn::default()
+                        },
+                        clock: ClockCfg::default(),
+                    })
+                }),
+            ));
+        }
+    }
+    for (prog, el, known, done) in [
+        ("autosoak30", 20.0, true, false),
+        ("autosoak30", 20.0, false, false),
+        ("autosoak30", 70.0, true, true),
+        ("cottonsMed", 25.0, true, false),
+        ("autosoak30", 0.0, true, false),
+    ] {
+        cases.push((
+            "washer",
+            Box::new(move |_| SceneInput::Washer(WasherView::from_ref(prog, el, known, done, 0.0))),
+        ));
+    }
+    for (id, mk) in &cases {
+        for t in [0.0, 2.5, 7.0] {
+            let mut sc = make(id, mk(t)).unwrap();
+            let (mut ev, mut amb) = (Seq::new(1), Seq::new(2));
+            let (mut cv, mut memo) = (Canvas::new(), FloorMemo::new());
+            seamlog_start();
+            let n = ((t / 0.05) as usize).min(60);
+            for i in 0..=n {
+                let mut c = FrameCtx {
+                    t: t - (n - i) as f64 * 0.05,
+                    dt: 0.05,
+                    synced: true,
+                    ev: &mut ev,
+                    amb: &mut amb,
+                };
+                render_frame(sc.as_mut(), &mut cv, &mut c, 0.22, &mut memo);
+            }
+            let log = seamlog_take();
+            assert!(log.is_empty(), "{id} t={t}: {log:?}");
+        }
+    }
 }
