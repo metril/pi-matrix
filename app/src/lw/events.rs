@@ -156,6 +156,17 @@ impl EvState {
     pub fn active_id(&self) -> Option<&'static str> {
         self.act.as_ref().map(|a| a.id)
     }
+    /// Forget the last forced event so the same id fires again.
+    pub fn rearm_force(&mut self) {
+        self.fid = None;
+    }
+    /// Delay the next event and the running one by `secs`.
+    pub fn shift(&mut self, secs: f64) {
+        self.next += secs;
+        if let Some(a) = self.act.as_mut() {
+            a.t0 += secs;
+        }
+    }
     fn cooling(&self, id: &str, t: f64) -> bool {
         self.cd.iter().any(|(i, c)| *i == id && *c > t)
     }
