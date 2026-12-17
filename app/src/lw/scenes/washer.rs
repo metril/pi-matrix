@@ -65,7 +65,7 @@ impl WasherView {
     pub fn total(&self) -> f64 {
         self.steps.iter().map(|s| s.1).sum()
     }
-    fn el(&self) -> f64 {
+    pub(crate) fn el(&self) -> f64 {
         if self.done {
             self.total()
         } else {
@@ -74,11 +74,11 @@ impl WasherView {
     }
 }
 
-fn cdist(i: f64, j: f64) -> f64 {
+pub(crate) fn cdist(i: f64, j: f64) -> f64 {
     m::sqrt(i * i + j * j)
 }
 
-fn cloth_at(cv: &mut Canvas, i: usize, x: f64, y: f64) {
+pub(crate) fn cloth_at(cv: &mut Canvas, i: usize, x: f64, y: f64) {
     let (c, w, h) = CLOTH[i % 5];
     let (rx, ry) = (m::round(x - w as f64 / 2.0), m::round(y - h as f64 / 2.0));
     cv.rect(rx, ry, w, h, c, 1.0);
@@ -186,7 +186,7 @@ fn sparkles(cv: &mut Canvas, cx: f64, cy: f64, t0: f64, t: f64, k: f64) {
     }
 }
 
-fn porthole_washer(cv: &mut Canvas, cx: f64, cy: f64, t: f64, v: &WasherView) {
+pub(crate) fn porthole_washer(cv: &mut Canvas, cx: f64, cy: f64, t: f64, v: &WasherView) {
     let done = v.done;
     cv.ring(cx, cy, 11.0, hex("#8fa0c0"), 1.0, 2.0);
     wash_drum(cv, cx, cy, 9.0, 0.42, false, t, done);
@@ -218,7 +218,7 @@ fn first_char(s: &str) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn timeline(
+pub(crate) fn timeline(
     cv: &mut Canvas,
     x0: i32,
     w: i32,

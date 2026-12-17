@@ -22,7 +22,7 @@ use std::path::PathBuf;
 
 /// Scenarios not covered yet. Remove entries as scenes arrive: A removes dryer, calendar, air;
 /// B removes energy, sentinel.
-const SKIP_SCENES: &[&str] = &["dryer", "calendar", "air", "energy", "sentinel"];
+const SKIP_SCENES: &[&str] = &["energy", "sentinel"];
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lw-ref")
@@ -430,12 +430,57 @@ fn seam_guard() {
             Box::new(move |_| SceneInput::Washer(WasherView::from_ref(prog, el, known, done, 0.0))),
         ));
     }
-    // M4 scenes. TODO(A, B): add worst-case labels (64-character titles, 5-character circuits,
-    // 3-digit PM2.5, 600-minute elapsed) next to the REF defaults.
+    // M4 scenes. Worst-case labels (64-character titles, 3-digit PM2.5, 600-minute elapsed).
     for v in [None, Some("single"), Some("split")] {
         cases.push((
             "dryer",
             Box::new(move |_| SceneInput::Dryer(DryerView::from_ref(v))),
+        ));
+    }
+    // Dryer: 600 min elapsed, 1 min typical, long washer program name, unknown washer finish.
+    for (view, el0, typ, known) in [
+        (Some("single"), 600.0, 1.0, true),
+        (Some("split"), 600.0, 1.0, false),
+        (None, 0.0, 600.0, true),
+        (Some("single"), 0.0, 600.0, true),
+    ] {
+        cases.push((
+            "dryer",
+            Box::new(move |_| {
+                let mut v = DryerView::from_ref(view);
+                v.el0_min = el0;
+                v.typical_min = typ;
+                if let Some(w) = v.washer.as_mut() {
+                    w.name = "W".repeat(64);
+                    w.known = known;
+                    w.rem = 999.0;
+                }
+                SceneInput::Dryer(v)
+            }),
+        ));
+    }
+    for (mins, all_day) in [(600, false), (1440, false), (0, true), (15, false)] {
+        cases.push((
+            "calendar",
+            Box::new(move |_| {
+                let mut v = CalendarView::from_ref(mins);
+                v.title = "T".repeat(64);
+                v.title2 = "u".repeat(64);
+                v.all_day = all_day;
+                if all_day {
+                    v.tail = "ALL DAY".into();
+                }
+                SceneInput::Calendar(v)
+            }),
+        ));
+    }
+    for (i, o, f, pre) in [
+        (999.0, 999.0, 3, "W".repeat(64)),
+        (100.0, 0.0, 2, String::new()),
+    ] {
+        cases.push((
+            "air",
+            Box::new(move |_| SceneInput::Air(AirView::from_ref(i, o, f, &pre, 0.0))),
         ));
     }
     for mins in [42, 12, 0] {
