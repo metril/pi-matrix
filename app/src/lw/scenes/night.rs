@@ -27,16 +27,22 @@ pub struct NightClock {
     pub mm: i32,
     pub ss: i32,
     pub cfg: ClockCfg,
+    /// Today's high in the display unit; `None` hides the high readout and its icon.
+    pub hi: Option<i32>,
+    /// Moon phase 0..1 (0 new, 0.5 full).
+    pub moon_phase: f64,
 }
 
 impl NightClock {
-    /// REF's hardcoded mock: 23:10, seconds from `t`.
+    /// REF's hardcoded mock (23:10, H14, phase 0.29); used by parity and tests only.
     pub fn reference(t: f64) -> Self {
         NightClock {
             hh: 23,
             mm: 10,
             ss: ((36 + m::floor(t) as i64) % 60) as i32,
             cfg: ClockCfg::default(),
+            hi: Some(14),
+            moon_phase: 0.29,
         }
     }
 }
@@ -76,28 +82,30 @@ pub fn render(cv: &mut Canvas, t: f64, clk: &NightClock) {
         108.0,
         3.0,
         12,
-        0.29,
+        clk.moon_phase,
         hex("#ffb070"),
         Some(hex("#601000")),
         1.0,
     );
-    cv.sprite(
-        &["..s.....", ".sss.cc.", "..s.cccc", "..cccccc", "..cccccc"],
-        &[('s', STAR), ('c', DIM)],
-        4.0,
-        51.0,
-        false,
-        1.0,
-    );
-    text(
-        cv,
-        FontId::Mote,
-        "H14",
-        15.0,
-        52.0,
-        DIM,
-        &TextOpts::default(),
-    );
+    if let Some(hi) = clk.hi {
+        cv.sprite(
+            &["..s.....", ".sss.cc.", "..s.cccc", "..cccccc", "..cccccc"],
+            &[('s', STAR), ('c', DIM)],
+            4.0,
+            51.0,
+            false,
+            1.0,
+        );
+        text(
+            cv,
+            FontId::Mote,
+            &format!("H{hi}"),
+            15.0,
+            52.0,
+            DIM,
+            &TextOpts::default(),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -112,5 +120,16 @@ mod tests {
         assert_ne!(a.getpx(8.0, 10.0), b.getpx(8.0, 10.0));
         assert_eq!(b.getpx(8.0, 10.0), STAR);
         assert!(a.fb.iter().any(|&v| v != 0));
+    }
+
+    #[test]
+    fn no_high_draws_nothing_there() {
+        let (mut a, mut b) = (Canvas::new(), Canvas::new());
+        let mut n = NightClock::reference(0.5);
+        render(&mut a, 0.5, &n);
+        n.hi = None;
+        render(&mut b, 0.5, &n);
+        assert_ne!(a.fb, b.fb);
+        assert_eq!(b.getpx(5.0, 52.0), Rgb::default());
     }
 }

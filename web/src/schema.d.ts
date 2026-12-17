@@ -927,6 +927,20 @@ export interface components {
             site: components["schemas"]["LwSite"] | null;
             /** @default c */
             temp_unit: components["schemas"]["LwTempUnit"];
+            /**
+             * @default {
+             *       "backup": [
+             *         "time2.google.com",
+             *         "time3.google.com",
+             *         "time4.google.com"
+             *       ],
+             *       "dhcp_backups": true,
+             *       "primary": [
+             *         "time1.google.com"
+             *       ]
+             *     }
+             */
+            time: components["schemas"]["LwTime"];
         };
         LwSite: {
             /**
@@ -981,6 +995,33 @@ export interface components {
         };
         /** @enum {string} */
         LwTempUnit: "c" | "f";
+        /**
+         * @description NTP servers handed to chrony. The default equals the OS boot-script seed, so an
+         *     untouched settings file behaves the same as one with these values stored.
+         */
+        LwTime: {
+            /**
+             * @description At most 8 hostnames or IPs.
+             * @default [
+             *       "time2.google.com",
+             *       "time3.google.com",
+             *       "time4.google.com"
+             *     ]
+             */
+            backup: string[];
+            /**
+             * @description Also use DHCP-supplied servers, as backups.
+             * @default true
+             */
+            dhcp_backups: boolean;
+            /**
+             * @description At most 4 hostnames or IPs; chrony prefers these.
+             * @default [
+             *       "time1.google.com"
+             *     ]
+             */
+            primary: string[];
+        };
         LwToday: {
             /**
              * Format: double
@@ -1409,7 +1450,18 @@ export interface components {
              *         "start": "21:30"
              *       },
              *       "site": null,
-             *       "temp_unit": "c"
+             *       "temp_unit": "c",
+             *       "time": {
+             *         "backup": [
+             *           "time2.google.com",
+             *           "time3.google.com",
+             *           "time4.google.com"
+             *         ],
+             *         "dhcp_backups": true,
+             *         "primary": [
+             *           "time1.google.com"
+             *         ]
+             *       }
              *     }
              */
             living_window: components["schemas"]["LwSettings"];
@@ -1574,6 +1626,8 @@ export interface components {
             /** Format: double */
             offset_ms?: number | null;
             server?: string | null;
+            /** @description `primary`, `backup` or `dhcp` (chrony only). */
+            server_role?: string | null;
             source: components["schemas"]["TimeSource"];
             state: components["schemas"]["TimeState"];
             synced: boolean;

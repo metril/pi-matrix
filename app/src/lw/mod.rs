@@ -1,5 +1,6 @@
 //! Living Window: offline core (framebuffer, worlds, scenes) ported from `app/lw-ref/matrix-sim.js`.
 
+pub mod chrony;
 pub mod data;
 pub mod director;
 pub mod ephem;

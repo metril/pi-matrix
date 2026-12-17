@@ -1,5 +1,6 @@
-//! Time-sync status (adjtimex + timesyncd).
+//! Time-sync status (chronyc, falling back to adjtimex + timesyncd).
 
+use crate::models::LwTime;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -29,6 +30,8 @@ pub struct TimeStatus {
     pub source: TimeSource,
     pub state: TimeState,
     pub server: Option<String>,
+    /// `primary`, `backup` or `dhcp` (chrony only).
+    pub server_role: Option<String>,
     pub offset_ms: Option<f64>,
     pub last_update_s: Option<u64>,
 }
@@ -42,8 +45,50 @@ const MARKER: &str = "/run/systemd/timesync/synchronized";
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Slow {
     server: Option<String>,
-    /// Seconds since the "synchronized" marker was touched.
+    /// Seconds since the "synchronized" marker was touched (chrony: last reference update).
     last_update_s: Option<u64>,
+    offset_ms: Option<f64>,
+    /// chronyc answered but lists no sources.
+    chrony_no_sources: bool,
+}
+
+/// Role of `server` against the configured lists; anything else came from DHCP.
+fn role_of(server: &str, t: &LwTime) -> &'static str {
+    let has = |v: &[String]| v.iter().any(|h| h.eq_ignore_ascii_case(server));
+    if has(&t.primary) {
+        "primary"
+    } else if has(&t.backup) {
+        "backup"
+    } else {
+        "dhcp"
+    }
+}
+
+/// Selected source (`*`) name from `chronyc -c sources`; `None` when no sources at all is
+/// `Some(None)`'s complement: returns (any_sources, selected).
+fn parse_sources(out: &str) -> (bool, Option<String>) {
+    let mut any = false;
+    let mut sel = None;
+    for l in out.lines().filter(|l| !l.trim().is_empty()) {
+        any = true;
+        let f: Vec<&str> = l.split(',').collect();
+        if f.len() > 2 && f[1] == "*" {
+            sel = Some(f[2].chars().take(64).collect());
+        }
+    }
+    (any, sel)
+}
+
+/// `chronyc -c tracking`: (offset_ms, seconds since ref time). Fields: 1 refid name, 3 ref
+/// time, 4 system offset (s), 13 leap status. `None` when not synchronised.
+fn parse_tracking(out: &str, now_unix: f64) -> Option<(f64, u64)> {
+    let f: Vec<&str> = out.lines().next()?.split(',').collect();
+    if f.len() < 14 || f[13].eq_ignore_ascii_case("Not synchronised") {
+        return None;
+    }
+    let ref_t: f64 = f[3].parse().ok()?;
+    let off: f64 = f[4].parse().ok()?;
+    Some((off * 1000.0, (now_unix - ref_t).max(0.0) as u64))
 }
 
 /// Kernel sync flag: STA_UNSYNC clear and maxerror under 1 s. False when unavailable.
@@ -79,9 +124,11 @@ fn parse_server(out: &str) -> Option<String> {
 }
 
 /// Combine the kernel flag and timesyncd details.
-fn classify(synced: bool, slow: &Slow) -> TimeStatus {
+fn classify(synced: bool, slow: &Slow, cfg: &LwTime) -> TimeStatus {
     let has_server = slow.server.is_some();
-    let state = if synced {
+    let state = if slow.chrony_no_sources {
+        TimeState::Unconfigured
+    } else if synced {
         TimeState::Ok
     } else if has_server {
         TimeState::Unsynced
@@ -97,13 +144,14 @@ fn classify(synced: bool, slow: &Slow) -> TimeStatus {
         },
         state,
         server: slow.server.clone(),
-        offset_ms: None,
+        server_role: slow.server.as_deref().map(|h| role_of(h, cfg).into()),
+        offset_ms: slow.offset_ms,
         last_update_s: slow.last_update_s,
     }
 }
 
 /// Runs `cmd` with a timeout; any failure (missing binary, timeout) is `None`.
-fn run_timeout(cmd: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn run_timeout(cmd: &str, args: &[&str]) -> Option<String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     let mut ch = Command::new(cmd)
@@ -131,7 +179,26 @@ fn run_timeout(cmd: &str, args: &[&str]) -> Option<String> {
     Some(s)
 }
 
+/// chrony view; `None` when chronyc is unavailable.
+fn query_chrony() -> Option<Slow> {
+    let src = run_timeout("chronyc", &["-c", "sources"])?;
+    let (any, server) = parse_sources(&src);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    let tr = run_timeout("chronyc", &["-c", "tracking"]).and_then(|o| parse_tracking(&o, now));
+    Some(Slow {
+        server,
+        last_update_s: tr.map(|t| t.1),
+        offset_ms: tr.map(|t| t.0),
+        chrony_no_sources: !any,
+    })
+}
+
 fn query_slow() -> Slow {
+    if let Some(s) = query_chrony() {
+        return s;
+    }
     let server = run_timeout(
         "timedatectl",
         &["show-timesync", "-p", "ServerName,ServerAddress,NTPMessage"],
@@ -144,6 +211,7 @@ fn query_slow() -> Slow {
     Slow {
         server,
         last_update_s,
+        ..Slow::default()
     }
 }
 
@@ -178,7 +246,7 @@ impl TimePoller {
     }
 
     /// Refresh at most once a second; returns the current status.
-    pub fn poll(&mut self, now: Instant) -> &TimeStatus {
+    pub fn poll(&mut self, now: Instant, cfg: &LwTime) -> &TimeStatus {
         if self.last_fast.is_some_and(|t| now < t + FAST_EVERY) {
             return &self.status;
         }
@@ -204,7 +272,7 @@ impl TimePoller {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        self.status = classify(kernel_synced(), &slow);
+        self.status = classify(kernel_synced(), &slow, cfg);
         &self.status
     }
 }
@@ -217,20 +285,48 @@ mod tests {
         Slow {
             server: server.map(Into::into),
             last_update_s: age,
+            ..Slow::default()
         }
     }
 
     #[test]
     fn classify_table() {
-        let c = classify(true, &slow(Some("pool"), Some(60)));
+        let c = classify(true, &slow(Some("pool"), Some(60)), &LwTime::default());
         assert_eq!((c.state, c.source), (TimeState::Ok, TimeSource::Ntp));
         assert_eq!(c.last_update_s, Some(60));
-        let c = classify(true, &slow(None, None));
+        let c = classify(true, &slow(None, None), &LwTime::default());
         assert_eq!((c.state, c.source), (TimeState::Ok, TimeSource::None));
-        let c = classify(false, &slow(Some("pool"), None));
+        let c = classify(false, &slow(Some("pool"), None), &LwTime::default());
         assert_eq!((c.state, c.source), (TimeState::Unsynced, TimeSource::None));
         assert!(!c.synced);
-        let c = classify(false, &slow(None, None));
+        let c = classify(false, &slow(None, None), &LwTime::default());
+        assert_eq!(c.state, TimeState::Unconfigured);
+    }
+
+    #[test]
+    fn chrony_parsing_and_roles() {
+        let src = "^,*,time2.google.com,1,6,377,5,0.0,0.0,0.0\n^,+,192.168.1.1,2,6,377,5,0,0,0\n";
+        let (any, sel) = parse_sources(src);
+        assert!(any);
+        assert_eq!(sel.as_deref(), Some("time2.google.com"));
+        assert_eq!(parse_sources("\n"), (false, None));
+        let tr =
+            "D8EF2302,time2.google.com,1,1000.0,0.0021,0.0,0.0,1.0,0.0,0.0,0.0,0.0,64.0,Normal";
+        let (off, age) = parse_tracking(tr, 1010.0).unwrap();
+        assert!((off - 2.1).abs() < 1e-9 && age == 10);
+        assert!(parse_tracking(&tr.replace("Normal", "Not synchronised"), 1010.0).is_none());
+        let cfg = LwTime::default();
+        assert_eq!(role_of("TIME1.google.com", &cfg), "primary");
+        assert_eq!(role_of("time2.google.com", &cfg), "backup");
+        assert_eq!(role_of("10.0.0.1", &cfg), "dhcp");
+        let c = classify(
+            true,
+            &Slow {
+                chrony_no_sources: true,
+                ..Slow::default()
+            },
+            &cfg,
+        );
         assert_eq!(c.state, TimeState::Unconfigured);
     }
 
@@ -255,7 +351,10 @@ mod tests {
     fn poll_is_rate_limited_and_does_not_panic() {
         let mut p = TimePoller::new();
         let t0 = Instant::now();
-        let a = p.poll(t0).clone();
-        assert_eq!(p.poll(t0 + Duration::from_millis(500)), &a);
+        let a = p.poll(t0, &LwTime::default()).clone();
+        assert_eq!(
+            p.poll(t0 + Duration::from_millis(500), &LwTime::default()),
+            &a
+        );
     }
 }

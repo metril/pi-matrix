@@ -577,6 +577,62 @@ pub struct LwSettings {
     pub clock: LwClock,
     pub night: LwNight,
     pub temp_unit: LwTempUnit,
+    pub time: LwTime,
+}
+
+/// NTP servers handed to chrony. The default equals the OS boot-script seed, so an
+/// untouched settings file behaves the same as one with these values stored.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case", default)]
+pub struct LwTime {
+    /// At most 4 hostnames or IPs; chrony prefers these.
+    pub primary: Vec<String>,
+    /// At most 8 hostnames or IPs.
+    pub backup: Vec<String>,
+    /// Also use DHCP-supplied servers, as backups.
+    pub dhcp_backups: bool,
+}
+
+impl Default for LwTime {
+    fn default() -> Self {
+        Self {
+            primary: vec!["time1.google.com".into()],
+            backup: ["time2", "time3", "time4"]
+                .map(|h| format!("{h}.google.com"))
+                .into(),
+            dhcp_backups: true,
+        }
+    }
+}
+
+/// Hostname (labels of letters, digits, `-`, separated by `.`) or an IP literal.
+pub(crate) fn valid_host(h: &str) -> bool {
+    if h.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    !h.is_empty()
+        && h.len() <= 253
+        && h.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+impl Validate for LwTime {
+    fn validate(&self) -> Result<(), FieldError> {
+        for (f, v, max) in [("primary", &self.primary, 4), ("backup", &self.backup, 8)] {
+            if v.len() > max {
+                return Err(FieldError::new(f, &format!("at most {max} servers")));
+            }
+            if v.iter().any(|h| !valid_host(h)) {
+                return Err(FieldError::new(f, "must be hostnames or IP addresses"));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Default for LwSettings {
@@ -587,6 +643,7 @@ impl Default for LwSettings {
             clock: LwClock::default(),
             night: LwNight::default(),
             temp_unit: LwTempUnit::C,
+            time: LwTime::default(),
         }
     }
 }
@@ -618,6 +675,7 @@ impl Validate for LwSettings {
         if !(1..=100).contains(&self.night.brightness_pct) {
             return Err(FieldError::new("night.brightness_pct", "must be 1-100"));
         }
+        self.time.validate().map_err(|e| e.under("time"))?;
         Ok(())
     }
 }
@@ -645,6 +703,21 @@ impl Validate for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lw_time_validation() {
+        let mut s = LwSettings::default();
+        assert!(s.is_default() && s.validate().is_ok());
+        s.time.primary = vec!["10.0.0.1".into(), "fe80::1".into(), "a-b.example".into()];
+        assert!(s.validate().is_ok());
+        for bad in ["", "-a.com", "a b", "a..b", "x;rm"] {
+            s.time.backup = vec![bad.into()];
+            assert!(s.validate().is_err(), "{bad}");
+        }
+        s.time.backup = vec![];
+        s.time.primary = vec!["a.b".into(); 5];
+        assert!(s.validate().is_err());
+    }
 
     #[test]
     fn hw_brightness_scales_by_cap() {
