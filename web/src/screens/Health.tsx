@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState } from 'preact/hooks';
 import { IconBolt, IconClock, IconCpu, IconDisk, IconFan, IconMemory, IconThermometer, IconWarning } from '../icons';
-import { Button, Group, TextField } from '../components/controls';
+import { Button, Group, Row, TextField, Toggle } from '../components/controls';
 import { ConfirmInline } from '../components/ConfirmInline';
 import { FanControl } from '../components/FanControl';
 import { Skeleton, StatTile } from '../components/misc';
@@ -76,6 +76,9 @@ function PowerBudget({ ps }: { ps: PowerSettings }) {
       ) : (
         <div class="alert" role="alert"><IconWarning /><p><strong>Power limiter off.</strong> Brightness is not reduced; full-bright content can exceed the 8{TS}A J1 rating.</p><Button kind="secondary" busy={busy} onClick={() => setLimiter(true)}>Turn on</Button></div>
       )}
+      <Group footer="Re-sends panel settings every 60 s to recover from dropouts">
+        <Row label="Panel re-setup"><Toggle label="Panel re-setup" checked={ps.panel_reinit} pending={busy} onChange={(on) => void send({ ...ps, panel_reinit: on }, on ? 'Panel re-setup on' : 'Panel re-setup off')} /></Row>
+      </Group>
       <details class="disc">
         <summary>Power budget (advanced)</summary>
         <p class="help">Change only if the wiring differs from the case build.</p>
