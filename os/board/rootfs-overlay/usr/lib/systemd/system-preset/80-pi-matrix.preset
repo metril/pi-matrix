@@ -4,10 +4,11 @@ enable pi-matrix-os-init.service
 enable pi-matrix-ssh.service
 enable NetworkManager.service
 enable systemd-resolved.service
-enable systemd-timesyncd.service
+enable chrony.service
 enable pi-matrix-setup-ap.service
 enable rauc.service
 enable rauc-mark-good.service
+disable systemd-timesyncd.service
 disable dropbear.service
 disable dropbear.socket
 disable systemd-networkd.service
