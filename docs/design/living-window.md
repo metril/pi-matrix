@@ -90,7 +90,7 @@ Worlds take a `Viewport{x0,x1}` so futBlend renders only 40 columns. The future 
 - `toLab`, `fromLab`, `mixLab`, `grad(stops,t,bands)`.
 - The `P` palette and the 32 `MASTER` colours, as `const`.
 - `floorColor`, exactly as REF: shrink chroma ×0.8, at most 10 iterations. Memoize it in a per-Director `HashMap<u32,u32>`.
-- The floor stays a constant 0.22 until on-panel checks say otherwise.
+- Runtime floor is a setting, `living_window.floor{day=0.50, night=0.22, chroma_boost=1.6}`, tuned on the panel (which sits behind a light diffuser; in daylight anything below about sRGB 100 reads as off). The lift scales chroma by min(L_new/L_old, chroma_boost). REF parity keeps 0.22 and boost 1.0.
 
 **Fonts.**
 - Generate `fonts_data.rs` once with a node script (`app/lw-ref/gen-fonts.mjs`) from REF's `MOTE_SRC`, `GLYPH_SRC` and `buildSlab()`, and commit the result.
