@@ -2,9 +2,9 @@
 
 use super::common::{wk, Mb, Wk};
 use super::evfx::{ehalo, env, ep, shoot_draw, shoot_start, Shoot};
-use super::{wfbm, Act, EvDef, EvQ, Fx, World, WorldOpts};
+use super::{hsh, Act, EvDef, EvQ, Fx, World, WorldOpts};
 use crate::lw::gfx::canvas::{bayer, Canvas, H, W};
-use crate::lw::gfx::color::{clamp, hex, mix, p, scl};
+use crate::lw::gfx::color::{clamp, hex, mix, p, scl, Rgb};
 use crate::lw::m;
 use crate::lw::rng::{r_i, r_r, Rand};
 use std::f64::consts::TAU;
@@ -12,6 +12,80 @@ use std::f64::consts::TAU;
 #[derive(Default)]
 pub struct Orbit {
     wk: Wk,
+    hc: HCache,
+}
+
+const HC_BITS: u32 = 13;
+
+/// Direct-mapped memo of `hsh` over integer lattice keys (exact: a hit returns the stored result).
+struct HCache {
+    key: Vec<i64>,
+    val: Vec<f64>,
+}
+
+impl Default for HCache {
+    fn default() -> Self {
+        Self {
+            key: vec![i64::MIN; 1 << HC_BITS],
+            val: vec![0.0; 1 << HC_BITS],
+        }
+    }
+}
+
+impl HCache {
+    #[inline]
+    fn h(&mut self, n: f64) -> f64 {
+        let k = n as i64;
+        if k as f64 != n {
+            return hsh(n);
+        }
+        let i = ((k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - HC_BITS)) as usize;
+        if self.key[i] == k {
+            return self.val[i];
+        }
+        let v = hsh(n);
+        self.key[i] = k;
+        self.val[i] = v;
+        v
+    }
+
+    /// Same op order as `wnoise`.
+    #[inline]
+    fn noise(&mut self, x: f64, y: f64) -> f64 {
+        let xi = m::floor(x);
+        let yi = m::floor(y);
+        let mut xf = x - xi;
+        let mut yf = y - yi;
+        xf = xf * xf * (3.0 - 2.0 * xf);
+        yf = yf * yf * (3.0 - 2.0 * yf);
+        let a = self.h(xi + yi * 57.0);
+        let b = self.h(xi + 1.0 + yi * 57.0);
+        let c = self.h(xi + (yi + 1.0) * 57.0);
+        let d = self.h(xi + 1.0 + (yi + 1.0) * 57.0);
+        a + (b - a) * xf + (c - a) * yf + (a - b - c + d) * xf * yf
+    }
+
+    /// Same as `wfbm`.
+    fn fbm(&mut self, x: f64, y: f64) -> f64 {
+        self.noise(x, y) * 0.55
+            + self.noise(x * 2.1 + 5.2, y * 2.1 + 1.3) * 0.3
+            + self.noise(x * 4.3 + 9.1, y * 4.3 + 3.7) * 0.15
+    }
+
+    /// `clamp((wfbm - th) / 0.1, 0, 1)` with octaves skipped once the result is provably 0
+    /// (each octave is a convex mix of values in [0,1)).
+    fn cloud_alpha(&mut self, x: f64, y: f64, th: f64) -> f64 {
+        let o0 = self.noise(x, y) * 0.55;
+        if o0 + 0.45 + 1e-9 <= th {
+            return 0.0;
+        }
+        let o1 = o0 + self.noise(x * 2.1 + 5.2, y * 2.1 + 1.3) * 0.3;
+        if o1 + 0.15 + 1e-9 <= th {
+            return 0.0;
+        }
+        let cn = o1 + self.noise(x * 4.3 + 9.1, y * 4.3 + 3.7) * 0.15;
+        clamp((cn - th) / 0.1, 0.0, 1.0)
+    }
 }
 
 impl Orbit {
@@ -39,6 +113,7 @@ impl World for Orbit {
         let r = 120.0;
         let cy = 36.0 + r;
         let s = &mut self.wk;
+        let hc = &mut self.hc;
         s.rot += k.dt * (0.012 + k.wf * 0.02);
         s.cr += k.dt * (0.05 + k.wf * 0.35);
         let (rot, crr) = (s.rot, s.cr);
@@ -99,6 +174,16 @@ impl World for Orbit {
         } else {
             hex("#f2f6ff")
         };
+        const C103E8A: Rgb = hex("#103e8a");
+        const C2A78C0: Rgb = hex("#2a78c0");
+        const C2AA07A: Rgb = hex("#2aa07a");
+        const C3A8A48: Rgb = hex("#3a8a48");
+        const C6AB8FF: Rgb = hex("#6ab8ff");
+        const C7AC0FF: Rgb = hex("#7ac0ff");
+        const CA08A50: Rgb = hex("#a08a50");
+        const CB8D0E8: Rgb = hex("#b8d0e8");
+        const CFF8A3A: Rgb = hex("#ff8a3a");
+        const CFFB040: Rgb = hex("#ffb040");
         let (cx0, cx1) = (cv.clip.x0, cv.clip.x1);
         let mut x = cx0;
         while x < cx1 {
@@ -112,15 +197,7 @@ impl World for Orbit {
                 cv.px(
                     x,
                     y0 - fi,
-                    mix(
-                        hex("#2aa07a"),
-                        if k.haze > 0.4 {
-                            hex("#b8d0e8")
-                        } else {
-                            hex("#6ab8ff")
-                        },
-                        l0,
-                    ),
+                    mix(C2AA07A, if k.haze > 0.4 { CB8D0E8 } else { C6AB8FF }, l0),
                     (0.6 - fi * 0.6 / (ar as f64 + 1.0)) * (0.35 + 0.65 * l0),
                 );
             }
@@ -129,51 +206,39 @@ impl World for Orbit {
                 let depth = y - limb;
                 let u = (x - 64.0) / 64.0 * 1.6 + rot * 0.3;
                 let v = m::sqrt(depth + 1.0) * 0.55;
-                let n1 = wfbm(u * 1.3 + 3.1, v * 1.3 + 7.7);
+                let n1 = hc.fbm(u * 1.3 + 3.1, v * 1.3 + 7.7);
                 let land = n1 > 0.52;
                 let base = if land {
-                    mix(
-                        hex("#3a8a48"),
-                        hex("#a08a50"),
-                        clamp((n1 - 0.52) * 4.0, 0.0, 1.0),
-                    )
+                    mix(C3A8A48, CA08A50, clamp((n1 - 0.52) * 4.0, 0.0, 1.0))
                 } else {
-                    mix(
-                        hex("#103e8a"),
-                        hex("#2a78c0"),
-                        clamp((n1 - 0.4) * 6.0, 0.0, 1.0),
-                    )
+                    mix(C103E8A, C2A78C0, clamp((n1 - 0.4) * 6.0, 0.0, 1.0))
                 };
                 let dd = x - (txc + (y - 50.0) * 0.7);
                 let mut l = clamp((dd + 5.0) / 10.0, 0.0, 1.0);
                 l = l * l * (3.0 - 2.0 * l);
                 let mut col = mix(scl(base, 0.12), base, l);
                 if k.el < 0.5 {
-                    col = mix(col, hex("#ff8a3a"), m::exp(-m::pow(dd / 5.0, 2.0)) * 0.5);
+                    col = mix(col, CFF8A3A, m::exp(-m::pow(dd / 5.0, 2.0)) * 0.5);
                 }
                 if depth < 3.0 {
-                    col = mix(
-                        col,
-                        hex("#7ac0ff"),
-                        (1.0 - depth / 3.0) * 0.45 * (0.3 + 0.7 * l),
-                    );
+                    col = mix(col, C7AC0FF, (1.0 - depth / 3.0) * 0.45 * (0.3 + 0.7 * l));
                 }
                 let cu = u * 1.5;
                 let cvv = v * 1.9;
-                let cn = wfbm(
+                let ca = hc.cloud_alpha(
                     cu * 1.4 + crr + 0.7 * m::sin(cvv * 2.2 + crr * 0.6),
                     cvv * 2.0 + 0.8 * m::cos(cu * 1.6 + crr * 0.4),
+                    th,
                 );
-                let ca = clamp((cn - th) / 0.1, 0.0, 1.0);
                 if ca > 0.0 {
                     col = mix(col, mix(scl(cloud_c, 0.16), cloud_c, l), ca * 0.9);
                 }
                 if k.lights && land && l < 0.55 {
-                    let cl = wfbm(u * 5.0 + 9.0, v * 5.0 + 2.0);
+                    let cl = hc.fbm(u * 5.0 + 9.0, v * 5.0 + 2.0);
                     if cl > 0.5 && bayer(x as i32, y as i32) < (cl - 0.45) * 2.6 {
                         col = mix(
                             col,
-                            hex("#ffb040"),
+                            CFFB040,
                             (1.0 - l / 0.55)
                                 * (1.0 - ca * 0.75)
                                 * (0.75 + 0.25 * m::sin(t * 2.0 + x)),
