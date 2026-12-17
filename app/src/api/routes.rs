@@ -94,7 +94,11 @@ pub async fn capabilities(State(c): State<Shared>) -> Json<Capabilities> {
         },
         media_used: MediaUsage { items, bytes },
         content_types: CONTENT_TYPES.map(String::from).into(),
-        strip_effects: STRIP_EFFECTS.map(String::from).into(),
+        strip_effects: STRIP_EFFECTS
+            .iter()
+            .filter(|e| **e != "scene")
+            .map(|e| (*e).to_string())
+            .collect(),
         panel: PanelSize {
             width: 128,
             height: 64,

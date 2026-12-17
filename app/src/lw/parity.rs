@@ -61,6 +61,7 @@ fn render(sc: &Value) -> Out {
                 ..WorldIn::default()
             },
             clock: ClockCfg::default(),
+            ov: None,
         }),
         "washer" => SceneInput::Washer(WasherView::from_ref(
             st["program"].as_str().unwrap(),
@@ -217,6 +218,7 @@ fn seam_guard() {
                             ..WorldIn::default()
                         },
                         clock: ClockCfg::default(),
+                        ov: None,
                     })
                 }),
             ));
