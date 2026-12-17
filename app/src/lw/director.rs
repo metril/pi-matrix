@@ -797,6 +797,7 @@ impl Director {
             &mut fc,
             floor,
             inp.settings.floor.chroma_boost,
+            inp.settings.floor.spread,
             &mut self.memo,
         );
         if *sel == Sel::Night {
