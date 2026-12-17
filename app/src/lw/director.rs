@@ -161,6 +161,7 @@ fn scene_inputs(
         world: inp.data.world_in(now, wall.utc_s, tod),
         clock: cfg,
         ov: Some(ov),
+        ..WeatherCtx::default()
     };
     let almanac = site.map(|s| AlmanacView::compute(wall.utc_s, tz_offset_s(wall), s.lat, s.lon));
     let l = wall.local;
@@ -275,12 +276,14 @@ impl Director {
                     });
                 }
             }
-            LwControl::Show { scene, hold_s } => {
+            LwControl::Show { scene, hold_s, .. } => {
                 if let Some(s) = Sel::from_id(scene).filter(|s| *s != Sel::Almanac || alm_ok) {
                     self.over = Some((s, now + Duration::from_secs(u64::from(*hold_s))));
                 }
             }
             LwControl::Release => self.over = None,
+            // TODO(M3 rotation): world switch, event trigger and pause.
+            LwControl::TriggerEvent { .. } | LwControl::PauseEvents { .. } => {}
             // Test cards arrive through `LwMode::TestCard`.
             LwControl::TestCard { .. } => {}
         }
@@ -661,6 +664,7 @@ mod tests {
                 LwControl::Show {
                     scene: "fonts".into(),
                     hold_s: 30,
+                    world: None,
                 },
             ))
         };
@@ -700,6 +704,7 @@ mod tests {
         let s = LwControl::Show {
             scene: "fonts".into(),
             hold_s: 5,
+            world: None,
         };
         run(
             &mut d,

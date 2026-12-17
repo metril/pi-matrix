@@ -2,6 +2,7 @@
 
 use super::{ApiError, Body, ErrorBody, Shared};
 use crate::lw::data::{LwAges, LwSnapshot, LwWeather, WxDerived};
+use crate::lw::world::{world_events, WORLD_META};
 use crate::lw::{LwStatus, TimeStatus};
 use crate::models::{FieldError, LwSettings, LwSite};
 use crate::state::{LwControlAck, LwControlReq, LwCtlError, LW_CARDS, LW_PLAYLISTS, LW_SCENES};
@@ -46,8 +47,19 @@ pub struct LwPlaylistInfo {
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+pub struct LwWorldInfo {
+    pub id: String,
+    pub name: String,
+    /// One line on what the weather does to this world.
+    pub how: String,
+    /// Event ids of the world (empty until the world is ported).
+    pub events: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
 pub struct LwCatalog {
     pub scenes: Vec<String>,
+    pub worlds: Vec<LwWorldInfo>,
     pub test_cards: Vec<LwCardInfo>,
     pub playlists: Vec<LwPlaylistInfo>,
 }
@@ -72,6 +84,15 @@ fn plain(s: &str) -> String {
 pub(crate) fn catalog() -> LwCatalog {
     LwCatalog {
         scenes: LW_SCENES.map(plain).into(),
+        worlds: WORLD_META
+            .iter()
+            .map(|m| LwWorldInfo {
+                id: plain(m.id),
+                name: plain(m.name),
+                how: plain(m.how),
+                events: world_events(m.id).into_iter().map(plain).collect(),
+            })
+            .collect(),
         test_cards: LW_CARDS
             .iter()
             .map(|id| LwCardInfo {

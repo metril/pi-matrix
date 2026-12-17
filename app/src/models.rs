@@ -578,6 +578,116 @@ pub struct LwSettings {
     pub night: LwNight,
     pub temp_unit: LwTempUnit,
     pub time: LwTime,
+    /// Which world the weather scene shows. Omitted from settings.json while default.
+    #[serde(skip_serializing_if = "LwRotation::is_default")]
+    pub rotation: LwRotation,
+}
+
+/// How the world changes (always at a Home loop boundary).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LwRotationMode {
+    /// Always `fixed_world`.
+    #[default]
+    Fixed,
+    /// One world per local day from `pool`, no repeats until the bag is empty.
+    DailyShuffle,
+    /// One of the season's worlds (meteorological seasons; southern hemisphere flipped).
+    Season,
+    /// A new world from `pool` every Home loop, never the same twice in a row.
+    RandomLoop,
+}
+
+/// World lists for `season` mode (each 1-20 world ids).
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case", default)]
+pub struct LwSeasons {
+    pub winter: Vec<String>,
+    pub spring: Vec<String>,
+    pub summer: Vec<String>,
+    pub autumn: Vec<String>,
+}
+
+fn ids(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| (*s).to_string()).collect()
+}
+
+impl Default for LwSeasons {
+    fn default() -> Self {
+        Self {
+            winter: ids(&["snowvillage", "alpine", "aurora", "skyline"]),
+            spring: ids(&["lakeside", "forest", "terrace", "marsh", "farm"]),
+            summer: ids(&["coast", "reef", "desert", "harbor", "rail"]),
+            autumn: ids(&["forest", "farm", "lamp", "tide", "skyline"]),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case", default)]
+pub struct LwRotation {
+    pub mode: LwRotationMode,
+    /// World id used by `fixed` (default `skyline`).
+    pub fixed_world: String,
+    /// World ids used by `daily_shuffle` and `random_loop` (1-20, default all).
+    pub pool: Vec<String>,
+    pub seasons: LwSeasons,
+}
+
+impl Default for LwRotation {
+    fn default() -> Self {
+        Self {
+            mode: LwRotationMode::Fixed,
+            fixed_world: "skyline".into(),
+            pool: ids(&crate::lw::world::WORLD_IDS),
+            seasons: LwSeasons::default(),
+        }
+    }
+}
+
+impl LwRotation {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Validate for LwRotation {
+    fn validate(&self) -> Result<(), FieldError> {
+        let known = |f: &str, v: &[String], need: bool| {
+            if v.len() > 20 {
+                return Err(FieldError::new(f, "at most 20 worlds"));
+            }
+            if need && v.is_empty() {
+                return Err(FieldError::new(f, "must not be empty"));
+            }
+            match v
+                .iter()
+                .find(|w| !crate::lw::world::WORLD_IDS.contains(&w.as_str()))
+            {
+                Some(w) => Err(FieldError::new(f, &format!("unknown world {w:?}"))),
+                None => Ok(()),
+            }
+        };
+        if !crate::lw::world::WORLD_IDS.contains(&self.fixed_world.as_str()) {
+            return Err(FieldError::new("fixed_world", "unknown world"));
+        }
+        let pool_used = matches!(
+            self.mode,
+            LwRotationMode::DailyShuffle | LwRotationMode::RandomLoop
+        );
+        known("pool", &self.pool, pool_used)?;
+        let season = self.mode == LwRotationMode::Season;
+        let s = &self.seasons;
+        for (n, v) in [
+            ("winter", &s.winter),
+            ("spring", &s.spring),
+            ("summer", &s.summer),
+            ("autumn", &s.autumn),
+        ] {
+            known(&format!("seasons.{n}"), v, season)?;
+        }
+        Ok(())
+    }
 }
 
 /// NTP servers handed to chrony. The default equals the OS boot-script seed, so an
@@ -644,6 +754,7 @@ impl Default for LwSettings {
             night: LwNight::default(),
             temp_unit: LwTempUnit::C,
             time: LwTime::default(),
+            rotation: LwRotation::default(),
         }
     }
 }
@@ -676,6 +787,7 @@ impl Validate for LwSettings {
             return Err(FieldError::new("night.brightness_pct", "must be 1-100"));
         }
         self.time.validate().map_err(|e| e.under("time"))?;
+        self.rotation.validate().map_err(|e| e.under("rotation"))?;
         Ok(())
     }
 }
@@ -703,6 +815,36 @@ impl Validate for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lw_rotation_validation_and_default_omitted() {
+        let mut s = LwSettings::default();
+        assert!(s.rotation.is_default());
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("rotation"));
+        assert_eq!(serde_json::from_str::<LwSettings>("{}").unwrap(), s);
+        s.rotation.mode = LwRotationMode::Season;
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"mode\":\"season\""));
+        assert_eq!(serde_json::from_str::<LwSettings>(&json).unwrap(), s);
+        assert!(s.validate().is_ok());
+        s.rotation.seasons.winter.clear();
+        assert!(s.validate().is_err());
+        s.rotation.mode = LwRotationMode::Fixed;
+        assert!(s.validate().is_ok(), "empty lists are fine while unused");
+        s.rotation.fixed_world = "nope".into();
+        assert!(s.validate().is_err());
+        s.rotation.fixed_world = "orbit".into();
+        s.rotation.pool = vec!["tide".into(), "x".into()];
+        assert!(s.validate().is_err());
+        s.rotation.pool = vec!["tide".into(); 21];
+        assert!(s.validate().is_err());
+        s.rotation.mode = LwRotationMode::RandomLoop;
+        s.rotation.pool = vec![];
+        assert!(s.validate().is_err());
+        s.rotation.pool = vec!["tide".into()];
+        assert!(s.validate().is_ok());
+    }
 
     #[test]
     fn lw_time_validation() {

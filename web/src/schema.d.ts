@@ -809,6 +809,7 @@ export interface components {
             playlists: components["schemas"]["LwPlaylistInfo"][];
             scenes: string[];
             test_cards: components["schemas"]["LwCardInfo"][];
+            worlds: components["schemas"]["LwWorldInfo"][];
         };
         LwClock: {
             /** @default steady */
@@ -839,6 +840,16 @@ export interface components {
              */
             hold_s?: number | null;
             scene: string;
+            /** @description Also switch to this world (weather and almanac scenes). */
+            world?: string | null;
+        } | {
+            /** @enum {string} */
+            action: "trigger_event";
+            id?: string | null;
+        } | {
+            /** @enum {string} */
+            action: "pause_events";
+            on: boolean;
         } | {
             /** @enum {string} */
             action: "test_card";
@@ -903,6 +914,120 @@ export interface components {
             /** Format: int64 */
             rev: number;
         };
+        LwRotation: {
+            /**
+             * @description World id used by `fixed` (default `skyline`).
+             * @default skyline
+             */
+            fixed_world: string;
+            /** @default fixed */
+            mode: components["schemas"]["LwRotationMode"];
+            /**
+             * @description World ids used by `daily_shuffle` and `random_loop` (1-20, default all).
+             * @default [
+             *       "skyline",
+             *       "lakeside",
+             *       "coast",
+             *       "forest",
+             *       "desert",
+             *       "snowvillage",
+             *       "harbor",
+             *       "farm",
+             *       "orbit",
+             *       "reef",
+             *       "tide",
+             *       "coral",
+             *       "weave",
+             *       "flow",
+             *       "lamp",
+             *       "alpine",
+             *       "rail",
+             *       "terrace",
+             *       "marsh",
+             *       "aurora"
+             *     ]
+             */
+            pool: string[];
+            /**
+             * @default {
+             *       "autumn": [
+             *         "forest",
+             *         "farm",
+             *         "lamp",
+             *         "tide",
+             *         "skyline"
+             *       ],
+             *       "spring": [
+             *         "lakeside",
+             *         "forest",
+             *         "terrace",
+             *         "marsh",
+             *         "farm"
+             *       ],
+             *       "summer": [
+             *         "coast",
+             *         "reef",
+             *         "desert",
+             *         "harbor",
+             *         "rail"
+             *       ],
+             *       "winter": [
+             *         "snowvillage",
+             *         "alpine",
+             *         "aurora",
+             *         "skyline"
+             *       ]
+             *     }
+             */
+            seasons: components["schemas"]["LwSeasons"];
+        };
+        /**
+         * @description How the world changes (always at a Home loop boundary).
+         * @enum {string}
+         */
+        LwRotationMode: "fixed" | "daily_shuffle" | "season" | "random_loop";
+        /** @description World lists for `season` mode (each 1-20 world ids). */
+        LwSeasons: {
+            /**
+             * @default [
+             *       "forest",
+             *       "farm",
+             *       "lamp",
+             *       "tide",
+             *       "skyline"
+             *     ]
+             */
+            autumn: string[];
+            /**
+             * @default [
+             *       "lakeside",
+             *       "forest",
+             *       "terrace",
+             *       "marsh",
+             *       "farm"
+             *     ]
+             */
+            spring: string[];
+            /**
+             * @default [
+             *       "coast",
+             *       "reef",
+             *       "desert",
+             *       "harbor",
+             *       "rail"
+             *     ]
+             */
+            summer: string[];
+            /**
+             * @default [
+             *       "snowvillage",
+             *       "alpine",
+             *       "aurora",
+             *       "skyline"
+             *     ]
+             */
+            winter: string[];
+        };
         LwSettings: {
             /**
              * @default {
@@ -923,6 +1048,65 @@ export interface components {
              *     }
              */
             night: components["schemas"]["LwNight"];
+            /**
+             * @description Which world the weather scene shows. Omitted from settings.json while default.
+             * @default {
+             *       "fixed_world": "skyline",
+             *       "mode": "fixed",
+             *       "pool": [
+             *         "skyline",
+             *         "lakeside",
+             *         "coast",
+             *         "forest",
+             *         "desert",
+             *         "snowvillage",
+             *         "harbor",
+             *         "farm",
+             *         "orbit",
+             *         "reef",
+             *         "tide",
+             *         "coral",
+             *         "weave",
+             *         "flow",
+             *         "lamp",
+             *         "alpine",
+             *         "rail",
+             *         "terrace",
+             *         "marsh",
+             *         "aurora"
+             *       ],
+             *       "seasons": {
+             *         "autumn": [
+             *           "forest",
+             *           "farm",
+             *           "lamp",
+             *           "tide",
+             *           "skyline"
+             *         ],
+             *         "spring": [
+             *           "lakeside",
+             *           "forest",
+             *           "terrace",
+             *           "marsh",
+             *           "farm"
+             *         ],
+             *         "summer": [
+             *           "coast",
+             *           "reef",
+             *           "desert",
+             *           "harbor",
+             *           "rail"
+             *         ],
+             *         "winter": [
+             *           "snowvillage",
+             *           "alpine",
+             *           "aurora",
+             *           "skyline"
+             *         ]
+             *       }
+             *     }
+             */
+            rotation: components["schemas"]["LwRotation"];
             /** @default null */
             site: components["schemas"]["LwSite"] | null;
             /** @default c */
@@ -985,6 +1169,8 @@ export interface components {
         LwStatus: {
             /** Format: float */
             brightness_scale: number;
+            /** @description Running event of the world, if any. */
+            event?: string | null;
             playlist: string;
             /** Format: int32 */
             render_us_p50: number;
@@ -1070,6 +1256,14 @@ export interface components {
              * @default null
              */
             wind_mph: number | null;
+        };
+        LwWorldInfo: {
+            /** @description Event ids of the world (empty until the world is ported). */
+            events: string[];
+            /** @description One line on what the weather does to this world. */
+            how: string;
+            id: string;
+            name: string;
         };
         MediaInfo: {
             animated: boolean;
