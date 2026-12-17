@@ -1,13 +1,17 @@
 //! Director: chooses scenes, owns render state, applies night scale and control requests.
 
+use super::data::days_from_civil;
+use super::ephem;
 use super::gfx::canvas::Canvas;
 use super::gfx::color::{FloorMemo, Rgb};
 use super::gfx::font::{ClockCfg, Colon};
+use super::m;
 use super::rng::OsPool;
 use super::scenes::almanac::AlmanacView;
 use super::scenes::night::NightClock;
 use super::scenes::weather::{Weather, WeatherCtx};
 use super::scenes::{self, render_frame, FrameCtx, Scene, SceneInput};
+use super::world::Tod;
 use super::{testcards, LwControl, LwInputs, LwMode, LwOut, LwPlaylist, LwStatus, Wall};
 use crate::models::{LwClock, LwColon};
 use crate::render::{Frame, STRIP_LEDS};
@@ -113,31 +117,62 @@ fn clock_cfg(c: &LwClock) -> ClockCfg {
     }
 }
 
+/// Settings site, else the one pushed by Home Assistant.
+fn site_of(inp: &LwInputs, now: Instant) -> Option<crate::models::LwSite> {
+    inp.settings.site.or_else(|| inp.data.site(now))
+}
+
+/// Seconds east of UTC implied by the local clock fields vs `utc_s` (rounded to a minute).
+fn tz_offset_s(wall: &Wall) -> i64 {
+    let l = wall.local;
+    let days = days_from_civil(i64::from(l.year), i64::from(l.month), i64::from(l.day));
+    let local =
+        days * 86_400 + i64::from(l.hour) * 3600 + i64::from(l.minute) * 60 + i64::from(l.second);
+    let d = local - m::floor(wall.utc_s) as i64;
+    (d + 30).div_euclid(60) * 60
+}
+
+/// Time of day without a site: local hour heuristic (day 07-18, dusk 06-07 and 18-20, else night).
+fn tod_from_hour(h: u8) -> Tod {
+    match h {
+        7..=17 => Tod::Day,
+        6 | 18 | 19 => Tod::Dusk,
+        _ => Tod::Night,
+    }
+}
+
 /// Builds the scene inputs from settings, pushed data and the wall clock.
-// wired after B/A merge: world (tod/wx/haze/future) and `ov` from LwData, almanac view from ephem.
-fn scene_inputs(inp: &LwInputs, wall: &Wall) -> (WeatherCtx, Option<AlmanacView>, NightClock) {
+fn scene_inputs(
+    inp: &LwInputs,
+    wall: &Wall,
+    now: Instant,
+) -> (WeatherCtx, Option<AlmanacView>, NightClock) {
     let cfg = clock_cfg(&inp.settings.clock);
+    let site = site_of(inp, now);
+    let tod = site.map_or_else(
+        || tod_from_hour(wall.local.hour),
+        |s| ephem::tod_from_el(ephem::sun_el(wall.utc_s, s.lat, s.lon)),
+    );
+    let ov = inp
+        .data
+        .overlay(now, wall.utc_s, inp.settings.temp_unit, wall.local);
+    let hi = ov.hi_lo.map(|h| h.0);
     let weather = WeatherCtx {
+        world: inp.data.world_in(now, wall.utc_s, tod),
         clock: cfg,
-        ov: None,
-        ..WeatherCtx::default()
+        ov: Some(ov),
     };
-    // wired after B/A merge: needs a site (settings or pushed) and ephem::* for the view.
-    let almanac = inp.settings.site.map(|_| AlmanacView::reference());
+    let almanac = site.map(|s| AlmanacView::compute(wall.utc_s, tz_offset_s(wall), s.lat, s.lon));
     let l = wall.local;
     let night = NightClock {
         hh: i32::from(l.hour),
         mm: i32::from(l.minute),
         ss: i32::from(l.second),
         cfg,
+        hi,
+        moon_phase: ephem::moon(wall.utc_s).phase,
     };
     (weather, almanac, night)
-}
-
-/// True while the pushed `night_force` block says so.
-// wired after B/A merge: read LwData night_force.
-fn night_forced(_inp: &LwInputs) -> bool {
-    false
 }
 
 fn hhmm(s: &str) -> Option<u32> {
@@ -294,7 +329,7 @@ impl Director {
         let night = match pl {
             LwPlaylist::Night => true,
             LwPlaylist::Home => false,
-            LwPlaylist::Auto => night_forced(inp) || in_night_window(inp, wall),
+            LwPlaylist::Auto => inp.data.night_force(now) || in_night_window(inp, wall),
         };
         if night {
             self.rot_start = None;
@@ -312,7 +347,7 @@ impl Director {
         mode: &LwMode,
         out: &mut Frame,
     ) -> LwOut {
-        let (wctx, aview, nclock) = scene_inputs(inputs, &wall);
+        let (wctx, aview, nclock) = scene_inputs(inputs, &wall, now);
         let alm_ok = self.alm_supported && aview.is_some();
         let ctl = self.apply_control(inputs, now, alm_ok);
         if let Some(c) = &self.cache {
