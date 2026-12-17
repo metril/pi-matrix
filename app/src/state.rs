@@ -268,11 +268,11 @@ impl AppState {
         self.set_panel_locked(p)
     }
 
-    /// `PUT /panel`: an absent `brightness_cap` keeps the stored one.
+    /// `PUT /panel`: absent `brightness_cap`, `output_curve` and `gamma` keep the stored ones.
     pub fn update_panel(&self, u: PanelUpdate) -> Result<PanelSettings, SettingsError> {
         let _o = lock(&self.order);
-        let cap = self.settings.get().panel.brightness_cap;
-        self.set_panel_locked(u.into_settings(cap))
+        let cur = self.settings.get().panel;
+        self.set_panel_locked(u.into_settings(&cur))
     }
 
     fn set_panel_locked(&self, p: PanelSettings) -> Result<PanelSettings, SettingsError> {

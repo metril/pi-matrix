@@ -1,0 +1,27 @@
+diff --git a/lib/framebuffer.cc b/lib/framebuffer.cc
+index 0581ffb..4e80468 100644
+--- a/lib/framebuffer.cc
++++ b/lib/framebuffer.cc
+@@ -711,11 +711,21 @@ static inline uint16_t DirectMapColor(uint8_t brightness, uint8_t c) {
+   return (shift > 0) ? (c << shift) : (c >> -shift);
+ }
+ 
++// Per-channel 8-bit to 11-bit output table, set by the application.
++extern "C" {
++uint16_t pim_lut[3][256];
++bool pim_lut_on = false;
++}
++
+ inline void Framebuffer::MapColors(
+   uint8_t r, uint8_t g, uint8_t b,
+   uint16_t *red, uint16_t *green, uint16_t *blue) {
+ 
+-  if (do_luminance_correct_) {
++  if (pim_lut_on) {
++    *red   = pim_lut[0][r];
++    *green = pim_lut[1][g];
++    *blue  = pim_lut[2][b];
++  } else if (do_luminance_correct_) {
+     *red   = CIEMapColor(brightness_, r);
+     *green = CIEMapColor(brightness_, g);
+     *blue  = CIEMapColor(brightness_, b);
