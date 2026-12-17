@@ -8,14 +8,38 @@ pub mod panel;
 pub mod strip;
 pub mod tuning;
 
+use crate::curve::OutputCurve;
 use crate::render::{Frame, STRIP_LEDS};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 
+/// How the panel maps pixels to light.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PanelOutput {
+    /// Percent, 0..=100 (fractional after the power scale).
+    pub brightness: f32,
+    pub curve: OutputCurve,
+    pub gamma: f32,
+    /// Per-channel gain, 0..=1.
+    pub wb: [f32; 3],
+}
+
+impl PanelOutput {
+    /// Linear curve, no white balance.
+    pub fn linear(brightness: f32) -> Self {
+        Self {
+            brightness,
+            curve: OutputCurve::Linear,
+            gamma: 2.2,
+            wb: [1.0; 3],
+        }
+    }
+}
+
 /// The HUB75 panel pair (128x64 total).
 pub trait Panel: Send {
-    /// Show `f` at `brightness` (1..=100).
-    fn show(&mut self, f: &Frame, brightness: u8);
+    /// Show `f` (before white balance) with output `o`.
+    fn show(&mut self, f: &Frame, o: &PanelOutput);
     fn off(&mut self);
     /// Ask the panel driver to re-send the chip configuration. No-op by default.
     fn reinit(&mut self) {}
@@ -43,7 +67,7 @@ pub fn panels_off() -> Result<(), String> {
 /// What a fake saw last.
 #[derive(Clone, PartialEq, Debug)]
 pub enum PanelCall {
-    Show(Frame, u8),
+    Show(Frame, PanelOutput),
     Off,
 }
 
@@ -92,9 +116,9 @@ impl FakeStrip {
 }
 
 impl Panel for FakePanel {
-    fn show(&mut self, f: &Frame, brightness: u8) {
+    fn show(&mut self, f: &Frame, o: &PanelOutput) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(PanelCall::Show(f.clone(), brightness));
+            Some(PanelCall::Show(f.clone(), *o));
     }
     fn off(&mut self) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(PanelCall::Off);

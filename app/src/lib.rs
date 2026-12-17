@@ -3,6 +3,7 @@
 pub mod api;
 pub mod appbundle;
 pub mod backup;
+pub mod curve;
 pub mod display;
 pub mod engine;
 pub mod fanlink;

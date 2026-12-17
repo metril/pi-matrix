@@ -1,14 +1,13 @@
 //! 60 fps render loop: content -> white balance -> power limit -> drivers.
 
 use crate::display::Drawable;
+use crate::hw::PanelOutput;
 use crate::hw::{Panel, Strip};
 use crate::library::PageKind;
 use crate::models::{PanelSettings, PowerSettings, StripSettings};
 use crate::pages::{draw_media, render_page, LocalTime, MediaSource, RenderCtx};
-use crate::power::{assess, PowerStatus};
-use crate::render::{
-    apply_white_balance, render_content, strip_pixels, Frame, PANEL_H, PANEL_W, STRIP_LEDS,
-};
+use crate::power::{assess_out, PowerStatus};
+use crate::render::{render_content, strip_pixels, Frame, PANEL_H, PANEL_W, STRIP_LEDS};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::thread::{sleep, spawn, JoinHandle};
@@ -114,11 +113,6 @@ fn tick(
         frame.px.fill([0; 3]);
     }
     let preview = want_preview.then(|| frame.clone());
-    if ps.on {
-        apply_white_balance(frame, ps.white_balance);
-    } else {
-        frame.px.fill([0; 3]);
-    }
     if ss.on {
         strip_pixels(
             ss,
@@ -128,13 +122,19 @@ fn tick(
     } else {
         spx.fill([0; 3]);
     }
-    let hw = if ps.on { ps.hw_brightness() } else { 0 };
-    let status = assess(frame, hw, spx, ss.brightness, pw);
+    // White balance is folded into the panel's output table, so `frame` stays unbalanced.
+    let mut out = PanelOutput {
+        brightness: if ps.on { ps.hw_brightness_f() } else { 0.0 },
+        curve: ps.output_curve,
+        gamma: ps.gamma,
+        wb: ps.white_balance,
+    };
+    let status = assess_out(frame, &out, spx, ss.brightness, pw);
     let scale = status.scale;
     note_limiter(pw.limiter_enabled);
-    let pb = scaled(ps.hw_brightness(), scale);
-    if ps.on && pb > 0 {
-        panel.show(frame, pb);
+    out.brightness *= scale;
+    if ps.on && out.brightness > 0.0 {
+        panel.show(frame, &out);
     } else {
         panel.off();
     }
@@ -406,7 +406,7 @@ mod tests {
             panic!("no show");
         };
         h.stop();
-        assert_eq!(b, 50);
+        assert_eq!(b.brightness, 50.0);
         assert_eq!(f.px[0], [10, 20, 30]);
     }
 
@@ -415,6 +415,7 @@ mod tests {
         let ps = PanelSettings {
             brightness: 100,
             brightness_cap: 40,
+            output_curve: crate::curve::OutputCurve::Linear,
             content: white(),
             ..Default::default()
         };
@@ -444,8 +445,8 @@ mod tests {
         spx.fill([0; 3]);
         let want = crate::power::estimate(&f, 40, &spx, ss.brightness, &pw);
         assert_eq!(st.estimate, want);
-        assert_eq!(b, scaled(40, st.scale));
-        assert!(b <= 40);
+        assert_eq!(b.brightness, 40.0 * st.scale);
+        assert!(b.brightness <= 40.0);
     }
 
     #[test]
@@ -456,6 +457,7 @@ mod tests {
         };
         let ps = PanelSettings {
             brightness_cap: 100,
+            output_curve: crate::curve::OutputCurve::Linear,
             content: white(),
             ..Default::default()
         };
@@ -480,9 +482,9 @@ mod tests {
         h.stop();
         let st = st.expect("published");
         assert!(st.scale < 1.0);
-        assert_eq!(b, (100.0 * st.scale).floor() as u8);
+        assert_eq!(b.brightness, 100.0 * st.scale);
         assert!(
-            2.0 * crate::power::curve_a(&pw.panel_curve, f32::from(b))
+            2.0 * crate::power::curve_a(&pw.panel_curve, b.brightness)
                 <= pw.j1_budget_a - pw.pi_reserve_a + 1e-3
         );
     }
@@ -611,6 +613,26 @@ mod tests {
         let mut want = Frame::blank();
         render_content(&white(), 0, &mut want);
         assert_eq!(inp.frame.lock().unwrap().clone(), Some(want));
+    }
+
+    #[test]
+    fn white_balance_goes_to_output_not_frame() {
+        let ps = PanelSettings {
+            content: white(),
+            white_balance: [0.5, 0.5, 0.5],
+            ..Default::default()
+        };
+        let inp = Inputs::new(ps, StripSettings::default(), PowerSettings::default());
+        let (mut h, p, _) = run(&inp);
+        wait_for(|| matches!(p.last(), Some(PanelCall::Show(..))));
+        let Some(PanelCall::Show(f, o)) = p.last() else {
+            h.stop();
+            panic!("no show");
+        };
+        h.stop();
+        assert_eq!(f.px[0], [255; 3]);
+        assert_eq!(o.wb, [0.5; 3]);
+        assert_eq!(o.curve, crate::curve::OutputCurve::Cie1931);
     }
 
     #[test]

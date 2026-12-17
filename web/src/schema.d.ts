@@ -754,6 +754,8 @@ export interface components {
              */
             shown_at?: number | null;
         };
+        /** @enum {string} */
+        OutputCurve: "linear" | "cie1931" | "gamma";
         Page: components["schemas"]["PageKind"] & {
             /** Format: int32 */
             duration_s?: number;
@@ -849,7 +851,7 @@ export interface components {
             brightness: number;
             /**
              * Format: int32
-             * @description 1-100 % of hardware maximum; above 50 exceeds the J1 rating of the case build
+             * @description 1-100 % of hardware maximum; full-white content above 50 can exceed the J1 rating unless the power limiter scales it
              * @default 50
              */
             brightness_cap: number;
@@ -859,8 +861,19 @@ export interface components {
              *     }
              */
             content: components["schemas"]["Content"];
+            /**
+             * Format: float
+             * @description Exponent for the `gamma` curve, 1.0-3.0
+             * @default 2.200000047683716
+             */
+            gamma: number;
             /** @default true */
             on: boolean;
+            /**
+             * @description Output curve applied to pixel values, with 11-bit precision
+             * @default cie1931
+             */
+            output_curve: components["schemas"]["OutputCurve"];
             /**
              * @description Per-channel gain, 0.0-1.0
              * @default [
@@ -897,8 +910,16 @@ export interface components {
              *     }
              */
             content: components["schemas"]["Content"];
+            /**
+             * Format: float
+             * @description Absent keeps the current gamma. 1.0-3.0.
+             * @default null
+             */
+            gamma: number | null;
             /** @default true */
             on: boolean;
+            /** @default null */
+            output_curve: components["schemas"]["OutputCurve"] | null;
             /**
              * @description Per-channel gain, 0.0-1.0
              * @default [
@@ -1054,7 +1075,9 @@ export interface components {
              *       "content": {
              *         "type": "blank"
              *       },
+             *       "gamma": 2.200000047683716,
              *       "on": true,
+             *       "output_curve": "cie1931",
              *       "white_balance": [
              *         1,
              *         1,

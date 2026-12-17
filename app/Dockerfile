@@ -16,7 +16,7 @@ RUN set -e; \
     fetch() { git init -q "$3" && git -C "$3" fetch -q --depth 1 "$1" "$2" && git -C "$3" checkout -q FETCH_HEAD; }; \
     fetch https://github.com/hzeller/rpi-rgb-led-matrix "$MATRIX_REV" /src/matrix; \
     fetch https://github.com/jgarff/rpi_ws281x "$WS281X_REV" /src/ws281x; \
-    git -C /src/matrix apply /patches/fm6126-regs.patch; \
+    git -C /src/matrix apply /patches/fm6126-regs.patch /patches/lut.patch; \
     mkdir -p /libs; \
     make -C /src/matrix/lib librgbmatrix.a CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ AR=aarch64-linux-gnu-ar -j"$(nproc)"; \
     cp /src/matrix/lib/librgbmatrix.a /libs/; \
