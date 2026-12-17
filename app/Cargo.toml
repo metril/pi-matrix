@@ -8,6 +8,8 @@ description = "Controller for the pi-matrix LED case (Raspberry Pi 4)"
 [features]
 # Links the two C libraries (needs PIM_LIB_DIR with librgbmatrix.a and libws2811.a).
 hw = ["dep:gpiocdev"]
+# Living Window offline simulator (lw-sim) and deterministic RNG.
+sim = []
 
 [lib]
 name = "pi_matrix"
@@ -25,6 +27,11 @@ path = "src/bin/pi-matrix-fans.rs"
 name = "pi-matrix-panel-test"
 path = "src/bin/pi-matrix-panel-test.rs"
 required-features = ["hw"]
+
+[[bin]]
+name = "lw-sim"
+path = "src/bin/lw-sim.rs"
+required-features = ["sim"]
 
 [[bin]]
 name = "openapi"
@@ -45,6 +52,7 @@ embedded-graphics = "0.8"
 getrandom = "0.3"
 gpiocdev = { version = "0.8", optional = true }
 libc = "0.2.191"
+libm = "0.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.10"
