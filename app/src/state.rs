@@ -635,7 +635,12 @@ impl EngineInputs for AppState {
             (Drawable::Content(c), since, st)
         } else {
             let lib = self.library.get();
-            let (d, t0, st) = lock(&self.display).resolve(Instant::now(), &panel.content, &lib);
+            let (d, t0, st) = lock(&self.display).resolve(
+                Instant::now(),
+                &panel.content,
+                &lib,
+                s.living_window.enabled,
+            );
             (d, t0, st)
         };
         self.set_display_status(status);
@@ -645,6 +650,7 @@ impl EngineInputs for AppState {
             t0,
             strip: s.strip,
             power: s.power,
+            lw: None,
         }
     }
 

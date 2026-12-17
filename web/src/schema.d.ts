@@ -704,6 +704,75 @@ export interface components {
             /** Format: int64 */
             upload_bytes: number;
         };
+        LwClock: {
+            /** @default steady */
+            colon: components["schemas"]["LwColon"];
+            /** @default true */
+            h12: boolean;
+            /** @default false */
+            lead0: boolean;
+            /** @default false */
+            seconds: boolean;
+        };
+        /** @enum {string} */
+        LwColon: "steady" | "blink";
+        LwNight: {
+            /**
+             * Format: int32
+             * @description 1-100
+             * @default 15
+             */
+            brightness_pct: number;
+            /**
+             * @description "HH:MM", local time.
+             * @default 07:00
+             */
+            end: string;
+            /**
+             * @description "HH:MM", local time.
+             * @default 21:30
+             */
+            start: string;
+        };
+        LwSettings: {
+            /**
+             * @default {
+             *       "colon": "steady",
+             *       "h12": true,
+             *       "lead0": false,
+             *       "seconds": false
+             *     }
+             */
+            clock: components["schemas"]["LwClock"];
+            /** @default false */
+            enabled: boolean;
+            /**
+             * @default {
+             *       "brightness_pct": 15,
+             *       "end": "07:00",
+             *       "start": "21:30"
+             *     }
+             */
+            night: components["schemas"]["LwNight"];
+            /** @default null */
+            site: components["schemas"]["LwSite"] | null;
+            /** @default c */
+            temp_unit: components["schemas"]["LwTempUnit"];
+        };
+        LwSite: {
+            /**
+             * Format: double
+             * @description -90..90
+             */
+            lat: number;
+            /**
+             * Format: double
+             * @description -180..180
+             */
+            lon: number;
+        };
+        /** @enum {string} */
+        LwTempUnit: "c" | "f";
         MediaInfo: {
             animated: boolean;
             /** Format: int64 */
@@ -1070,6 +1139,25 @@ export interface components {
             fans: components["schemas"]["FanSettings"][];
             /**
              * @default {
+             *       "clock": {
+             *         "colon": "steady",
+             *         "h12": true,
+             *         "lead0": false,
+             *         "seconds": false
+             *       },
+             *       "enabled": false,
+             *       "night": {
+             *         "brightness_pct": 15,
+             *         "end": "07:00",
+             *         "start": "21:30"
+             *       },
+             *       "site": null,
+             *       "temp_unit": "c"
+             *     }
+             */
+            living_window: components["schemas"]["LwSettings"];
+            /**
+             * @default {
              *       "brightness": 100,
              *       "brightness_cap": 50,
              *       "content": {
@@ -1198,7 +1286,7 @@ export interface components {
             uptime_s: number;
         };
         /** @enum {string} */
-        StripEffect: "solid" | "rainbow" | "breathe";
+        StripEffect: "solid" | "rainbow" | "breathe" | "scene";
         StripSettings: {
             /**
              * Format: int32

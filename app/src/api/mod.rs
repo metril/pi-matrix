@@ -4,6 +4,7 @@ mod auth;
 mod backup;
 mod events;
 mod library;
+mod lw;
 mod media;
 mod notify;
 mod preview;

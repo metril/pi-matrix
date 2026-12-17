@@ -96,6 +96,7 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
                 future_wind: v["futureWind"].as_f64(),
             },
             clock: clock_cfg(v),
+            ov: None,
         }),
         "washer" => {
             if v["raw"].is_object() {

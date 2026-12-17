@@ -4,6 +4,7 @@ use crate::display::Drawable;
 use crate::hw::PanelOutput;
 use crate::hw::{Panel, Strip};
 use crate::library::PageKind;
+use crate::lw::{LwInputs, LwStatus};
 use crate::models::{PanelSettings, PowerSettings, StripSettings};
 use crate::pages::{draw_media, render_page, LocalTime, MediaSource, RenderCtx};
 use crate::power::{assess_out, PowerStatus};
@@ -17,6 +18,8 @@ use std::time::{Duration, Instant};
 pub trait EngineInputs: Send + Sync {
     fn frame_inputs(&self) -> FrameInputs;
     fn publish_power(&self, p: PowerStatus);
+    /// Living Window status, about once a second while the Director runs.
+    fn publish_lw(&self, _s: &LwStatus) {}
     /// Called at most 10 times a second with the frame as drawn (before white balance).
     fn publish_frame(&self, f: &Frame);
     /// Decoded media for pages and notifications; memory only.
@@ -40,6 +43,8 @@ pub struct FrameInputs {
     pub t0: Instant,
     pub strip: StripSettings,
     pub power: PowerSettings,
+    /// Set only while Living Window is enabled or a test card is active.
+    pub lw: Option<Arc<LwInputs>>,
 }
 
 /// Draws `d` into `out`; media not yet decoded draws nothing.
@@ -47,6 +52,8 @@ pub fn render_drawable(d: &Drawable, t_ms: u64, ctx: &RenderCtx, out: &mut Frame
     match d {
         Drawable::Content(c) => render_content(c, t_ms, out),
         Drawable::Page(k) => render_page(k, ctx, t_ms, out),
+        // Drawn by the Director (engine-owned), which is not wired yet.
+        Drawable::Lw(_) => out.px.fill([0; 3]),
         Drawable::Notification(n) => match (&n.image, &n.text) {
             (Some(img), _) => {
                 out.px.fill([0; 3]);
@@ -309,6 +316,7 @@ mod tests {
                 t0: self.t0,
                 strip,
                 power,
+                lw: None,
             }
         }
         fn publish_frame(&self, f: &Frame) {
@@ -652,6 +660,7 @@ mod tests {
                 t0,
                 strip: ss.clone(),
                 power: PowerSettings::default(),
+                lw: None,
             };
             let mut bufs = Buffers {
                 frame: Frame::blank(),
