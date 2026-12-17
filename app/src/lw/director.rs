@@ -372,14 +372,15 @@ impl Director {
     }
 
     fn choose(&mut self, now: Instant, mode: &LwMode, plan: &Plan) -> Sel {
+        // A P0 takeover wins over a test card.
+        if plan.takeover.is_some() {
+            return Sel::Alert(plan.takeover_gen);
+        }
         if let LwMode::TestCard { id, until } = mode {
             if now < *until && testcards::is_card(id) {
                 self.sched.reset_loop();
                 return Sel::Card(id.clone());
             }
-        }
-        if plan.takeover.is_some() {
-            return Sel::Alert(plan.takeover_gen);
         }
         if let Some((s, until)) = &self.over {
             if now < *until {
@@ -1383,5 +1384,32 @@ mod tests {
         let (p3, t4) = ptr(&d);
         assert_ne!(p2, p3);
         assert_eq!(st0, t4);
+    }
+
+    #[test]
+    fn p0_takeover_wins_over_test_card() {
+        use crate::lw::data::{LwData, LwHouse, LwSnapshot};
+        let t0 = Instant::now();
+        let mut data = LwData::default();
+        data.apply(
+            &LwSnapshot {
+                house: Some(Some(LwHouse {
+                    alarm: Some("triggered".into()),
+                    ..LwHouse::default()
+                })),
+                ..LwSnapshot::default()
+            },
+            t0,
+            true,
+        );
+        let mut i = inputs(1, true, None);
+        i.data = Arc::new(data);
+        let m = LwMode::TestCard {
+            id: "seam".into(),
+            until: t0 + Duration::from_secs(10),
+        };
+        let mut d = Director::new();
+        run(&mut d, t0, wall(12, 0), &i, &m);
+        assert_eq!(d.status().scene, "alert");
     }
 }

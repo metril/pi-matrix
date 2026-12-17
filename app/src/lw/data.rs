@@ -623,16 +623,6 @@ fn check_since(field: &str, v: Option<&str>) -> Result<(), FieldError> {
     check_str(field, v.unwrap_or(""))
 }
 
-fn check_range(field: &str, v: Option<f64>, lo: f64, hi: f64) -> Result<(), FieldError> {
-    check_num(field, v)?;
-    match v {
-        Some(x) if !(lo..=hi).contains(&x) => {
-            Err(FieldError::new(field, &format!("must be {lo} to {hi}")))
-        }
-        _ => Ok(()),
-    }
-}
-
 /// Calendar event time: RFC 3339, or `YYYY-MM-DD` (all-day; local midnight is the caller's job,
 /// this returns UTC midnight of that date).
 pub fn parse_event_time(s: &str) -> Option<i64> {
@@ -713,7 +703,7 @@ impl LwSnapshot {
         if let Some(Some(w)) = &self.washer {
             check_str("washer.state", w.state.as_deref().unwrap_or(""))?;
             check_str("washer.program", w.program.as_deref().unwrap_or(""))?;
-            check_range("washer.elapsed_s", w.elapsed_s, 0.0, 2.0 * 86_400.0)?;
+            check_num("washer.elapsed_s", w.elapsed_s)?;
             check_num("washer.time_remaining_min", w.time_remaining_min)?;
             check_num("washer.total_min", w.total_min)?;
         }
@@ -723,12 +713,12 @@ impl LwSnapshot {
         if let Some(Some(a)) = &self.air {
             check_num("air.indoor_pm25", a.indoor_pm25)?;
             check_num("air.outdoor_pm25", a.outdoor_pm25)?;
-            check_range("air.fan_pct", a.fan_pct, 0.0, 100.0)?;
-            check_range("air.filter_pct", a.filter_pct, 0.0, 100.0)?;
+            check_num("air.fan_pct", a.fan_pct)?;
+            check_num("air.filter_pct", a.filter_pct)?;
             check_str("air.preset", a.preset.as_deref().unwrap_or(""))?;
         }
         if let Some(Some(e)) = &self.energy {
-            check_range("energy.house_w", e.house_w, 0.0, 100_000.0)?;
+            check_num("energy.house_w", e.house_w)?;
             check_len("energy.circuits", e.circuits.len(), MAX_LIST)?;
             check_len("energy.ups", e.ups.len(), MAX_LIST)?;
             check_len("energy.history_48", e.history_48.len(), MAX_HISTORY)?;
@@ -740,8 +730,8 @@ impl LwSnapshot {
             for (i, u) in e.ups.iter().enumerate() {
                 check_str(&format!("energy.ups[{i}].name"), &u.name)?;
                 let f = |k: &str| format!("energy.ups[{i}].{k}");
-                check_range(&f("charge_pct"), u.charge_pct, 0.0, 100.0)?;
-                check_range(&f("load_pct"), u.load_pct, 0.0, 150.0)?;
+                check_num(&f("charge_pct"), u.charge_pct)?;
+                check_num(&f("load_pct"), u.load_pct)?;
                 check_num(&f("runtime_min"), u.runtime_min)?;
             }
             for (i, v) in e.history_48.iter().enumerate() {
@@ -823,12 +813,27 @@ impl LwData {
         put(&mut self.energy, &s.energy, now, replace);
         put(&mut self.house, &s.house, now, replace);
         put(&mut self.calendar, &s.calendar, now, replace);
-        self.drop_bad_times();
+        self.sanitize();
     }
 
-    /// Unparsable `since` times become unknown and events with an unparsable time are dropped,
-    /// instead of the whole push being rejected.
-    fn drop_bad_times(&mut self) {
+    /// Out-of-range numbers are clamped; unparsable `since` times become unknown and events with
+    /// an unparsable time are dropped, instead of the whole push being rejected.
+    fn sanitize(&mut self) {
+        let cl = |v: &mut Option<f64>, hi: f64| *v = v.map(|x| x.clamp(0.0, hi));
+        if let Some((w, _)) = &mut self.washer {
+            cl(&mut w.elapsed_s, 2.0 * 86_400.0);
+        }
+        if let Some((a, _)) = &mut self.air {
+            cl(&mut a.fan_pct, 100.0);
+            cl(&mut a.filter_pct, 100.0);
+        }
+        if let Some((e, _)) = &mut self.energy {
+            cl(&mut e.house_w, 100_000.0);
+            for u in &mut e.ups {
+                cl(&mut u.charge_pct, 100.0);
+                cl(&mut u.load_pct, 150.0);
+            }
+        }
         let bad = |s: &Option<String>| {
             s.as_deref()
                 .is_some_and(|v| !v.is_empty() && parse_rfc3339(v).is_none())
@@ -1393,35 +1398,31 @@ mod tests {
     }
 
     #[test]
-    fn ranges_rejected_and_bad_times_dropped() {
+    fn ranges_clamped_and_bad_times_dropped() {
         let snap = |j: &str| serde_json::from_str::<LwSnapshot>(j).unwrap();
-        for (j, field) in [
-            (r#"{"air":{"fan_pct":101}}"#, "air.fan_pct"),
-            (r#"{"air":{"filter_pct":-1}}"#, "air.filter_pct"),
-            (r#"{"energy":{"house_w":100001}}"#, "energy.house_w"),
-            (r#"{"energy":{"house_w":-5}}"#, "energy.house_w"),
-            (
-                r#"{"energy":{"ups":[{"name":"u","charge_pct":101}]}}"#,
-                "energy.ups[0].charge_pct",
-            ),
-            (
-                r#"{"energy":{"ups":[{"name":"u","load_pct":151}]}}"#,
-                "energy.ups[0].load_pct",
-            ),
-            (r#"{"washer":{"elapsed_s":-1}}"#, "washer.elapsed_s"),
-            (r#"{"washer":{"elapsed_s":172801}}"#, "washer.elapsed_s"),
-            (
-                r#"{"house":{"windows":[{"label":"K","initial":"KIT","open":true}]}}"#,
-                "house.windows[0].initial",
-            ),
-        ] {
-            assert_eq!(snap(j).validate().unwrap_err().field, field, "{j}");
-        }
-        let ok = snap(
-            r#"{"air":{"fan_pct":100},"energy":{"house_w":100000,"ups":[{"name":"u","charge_pct":0,"load_pct":150}]},
-                "washer":{"elapsed_s":172800}}"#,
+        // Only the initial length is rejected; numbers are clamped on apply.
+        let w = snap(r#"{"house":{"windows":[{"label":"K","initial":"KIT","open":true}]}}"#);
+        assert_eq!(w.validate().unwrap_err().field, "house.windows[0].initial");
+        let s = snap(
+            r#"{"air":{"fan_pct":101,"filter_pct":-1},
+                "energy":{"house_w":-5,"ups":[{"name":"u","charge_pct":101,"load_pct":151}]},
+                "washer":{"elapsed_s":-1}}"#,
         );
-        assert!(ok.validate().is_ok());
+        s.validate().unwrap();
+        let (t, mut d) = (Instant::now(), LwData::default());
+        d.apply(&s, t, true);
+        let (a, e) = (d.air(t).unwrap(), d.energy(t).unwrap());
+        assert_eq!((a.fan_pct, a.filter_pct), (Some(100.0), Some(0.0)));
+        assert_eq!(e.house_w, Some(0.0));
+        assert_eq!(
+            (e.ups[0].charge_pct, e.ups[0].load_pct),
+            (Some(100.0), Some(150.0))
+        );
+        assert_eq!(d.washer(t).unwrap().elapsed_s, Some(0.0));
+        let s = snap(r#"{"energy":{"house_w":1e9},"washer":{"elapsed_s":1e9}}"#);
+        d.apply(&s, t, true);
+        assert_eq!(d.energy(t).unwrap().house_w, Some(100_000.0));
+        assert_eq!(d.washer(t).unwrap().elapsed_s, Some(172_800.0));
         // Unparsable times do not reject the push: they are dropped.
         let s = snap(
             r#"{"dryer":{"running":true,"since":"yesterday"},
