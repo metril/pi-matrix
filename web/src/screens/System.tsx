@@ -305,8 +305,8 @@ function LivingWindow({ unit }: { unit: string }) {
   };
   const rot = lw.rotation ?? { mode: 'fixed' as const, fixed_world: 'skyline', pool: [], seasons: { winter: [], spring: [], summer: [], autumn: [] } };
   const setRot = (p: Partial<typeof rot>) => void put({ rotation: { ...rot, ...p } });
-  const fl = lw.floor ?? { day: 0.22, night: 0.22 };
-  const setFloor = (k: 'day' | 'night', v: string) => {
+  const fl = lw.floor ?? { day: 0.22, night: 0.22, chroma_boost: 1 };
+  const setFloor = (k: 'day' | 'night' | 'chroma_boost', v: string) => {
     const n = parseFloat(v);
     if (Number.isFinite(n) && n !== fl[k]) void put({ floor: { ...fl, [k]: n } });
   };
@@ -332,6 +332,7 @@ function LivingWindow({ unit }: { unit: string }) {
         ))}
         <TextField label="Floor, day" type="number" inputMode="decimal" step={0.01} min={0} max={0.8} value={fl.day} onChange={(e) => setFloor('day', e.currentTarget.value)} helper="Brightness lift for dark pixels (0 to 0.8)." />
         <TextField label="Floor, night" type="number" inputMode="decimal" step={0.01} min={0} max={0.8} value={fl.night} onChange={(e) => setFloor('night', e.currentTarget.value)} />
+        <TextField label="Floor chroma boost" type="number" inputMode="decimal" step={0.05} min={1} max={2} value={fl.chroma_boost} onChange={(e) => setFloor('chroma_boost', e.currentTarget.value)} helper="Colour saturation boost for lifted pixels (1 to 2)." />
         <Select label="Temperature unit" value={lw.temp_unit} error={err} onChange={(e) => void put({ temp_unit: e.currentTarget.value as typeof lw.temp_unit })} helper="Automatic follows Home Assistant.">
           <option value="auto">Automatic</option>
           <option value="c">Celsius</option>
