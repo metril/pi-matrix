@@ -29,6 +29,18 @@ pub struct SettingsStore {
 /// so hardware output is unchanged at cap 50. A panel with no brightness at all gets
 /// defaults (brightness 100, cap 50) on purpose (the safe direction).
 pub(crate) fn migrate_value(v: &mut serde_json::Value) {
+    // On-disk `living_window.strip_scene` stands for strip effect "scene" (see `to_disk_value`).
+    let scene = v
+        .get_mut("living_window")
+        .and_then(|l| l.as_object_mut())
+        .and_then(|l| l.remove("strip_scene"))
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
+    if scene {
+        if let Some(st) = v.get_mut("strip").and_then(|p| p.as_object_mut()) {
+            st.insert("effect".into(), "scene".into());
+        }
+    }
     // The single-slope power model is replaced by `panel_curve`; stored settings
     // without a curve get the measured default one.
     if let Some(p) = v.get_mut("power").and_then(|p| p.as_object_mut()) {
@@ -69,6 +81,22 @@ fn is_v018_default_curve(c: &serde_json::Value) -> bool {
         matches!((f("brightness_pct"), f("amps")), (Some(x), Some(y))
             if (x - b).abs() < 1e-4 && (y - amps).abs() < 1e-4)
     })
+}
+
+/// Settings as stored: strip effect "scene" is written as the underlying "solid" plus
+/// `living_window.strip_scene: true`, so an older release (which lacks the variant) still
+/// accepts the file on rollback.
+pub(crate) fn to_disk_value(s: &Settings) -> io::Result<serde_json::Value> {
+    let mut v = serde_json::to_value(s).map_err(io::Error::other)?;
+    if s.strip.effect == crate::models::StripEffect::Scene {
+        if let Some(e) = v.pointer_mut("/strip/effect") {
+            *e = "solid".into();
+        }
+        if let Some(l) = v.get_mut("living_window").and_then(|l| l.as_object_mut()) {
+            l.insert("strip_scene".into(), true.into());
+        }
+    }
+    Ok(v)
 }
 
 /// serde `deserialize_with` for `Settings` that applies the migration.
@@ -139,10 +167,12 @@ impl SettingsStore {
         f(&mut next);
         next.validate().map_err(SettingsError::Invalid)?;
         next.normalize();
-        write_json_atomic(&self.dir, FILE, &next).map_err(|e| {
-            eprintln!("settings: write failed: {e}");
-            SettingsError::Io(e.to_string())
-        })?;
+        to_disk_value(&next)
+            .and_then(|v| write_json_atomic(&self.dir, FILE, &v))
+            .map_err(|e| {
+                eprintln!("settings: write failed: {e}");
+                SettingsError::Io(e.to_string())
+            })?;
         *lock(&self.current) = next.clone();
         Ok(next)
     }
@@ -390,6 +420,29 @@ mod tests {
         let store = SettingsStore::open(dir.path());
         let e = store.update(|s| s.panel.brightness = 0).unwrap_err();
         assert!(matches!(e, SettingsError::Invalid(ref f) if f.field == "panel.brightness"));
+    }
+
+    #[test]
+    fn strip_scene_is_stored_as_solid() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::open(dir.path());
+        let s = store
+            .update(|s| {
+                s.living_window.enabled = true;
+                s.strip.effect = StripEffect::Scene;
+            })
+            .unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.path().join("settings.json")).unwrap()).unwrap();
+        assert_eq!(raw["strip"]["effect"], "solid");
+        assert_eq!(raw["living_window"]["strip_scene"], true);
+        assert!(!raw.to_string().contains("\"scene\""));
+        assert_eq!(SettingsStore::open(dir.path()).get(), s);
+        store
+            .update(|s| s.strip.effect = StripEffect::Rainbow)
+            .unwrap();
+        let raw = fs::read_to_string(dir.path().join("settings.json")).unwrap();
+        assert!(!raw.contains("strip_scene"));
     }
 
     #[test]
