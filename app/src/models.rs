@@ -1,5 +1,6 @@
 //! Settings models and validation.
 
+use crate::curve::OutputCurve;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use utoipa::ToSchema;
@@ -95,12 +96,21 @@ pub struct PanelSettings {
     pub on: bool,
     /// 1-100, relative to brightness_cap
     pub brightness: u8,
-    /// 1-100 % of hardware maximum; above 50 exceeds the J1 rating of the case build
+    /// 1-100 % of hardware maximum; full-white content above 50 can exceed the J1 rating unless the power limiter scales it
     #[serde(default = "default_cap")]
     pub brightness_cap: u8,
     /// Per-channel gain, 0.0-1.0
     pub white_balance: [f32; 3],
+    /// Output curve applied to pixel values, with 11-bit precision
+    pub output_curve: OutputCurve,
+    /// Exponent for the `gamma` curve, 1.0-3.0
+    #[serde(default = "default_gamma")]
+    pub gamma: f32,
     pub content: Content,
+}
+
+fn default_gamma() -> f32 {
+    2.2
 }
 
 fn default_cap() -> u8 {
@@ -111,6 +121,11 @@ impl PanelSettings {
     /// Hardware brightness: `brightness` scaled by the cap, at least 1.
     pub fn hw_brightness(&self) -> u8 {
         (u16::from(self.brightness) * u16::from(self.brightness_cap) / 100).max(1) as u8
+    }
+
+    /// As `hw_brightness`, unrounded (percent, at least 1).
+    pub fn hw_brightness_f(&self) -> f32 {
+        (f32::from(self.brightness) * f32::from(self.brightness_cap) / 100.0).max(1.0)
     }
 }
 
@@ -125,6 +140,10 @@ pub struct PanelUpdate {
     pub brightness_cap: Option<u8>,
     /// Per-channel gain, 0.0-1.0
     pub white_balance: [f32; 3],
+    /// Absent keeps the current curve.
+    pub output_curve: Option<OutputCurve>,
+    /// Absent keeps the current gamma. 1.0-3.0.
+    pub gamma: Option<f32>,
     pub content: Content,
 }
 
@@ -136,18 +155,22 @@ impl Default for PanelUpdate {
             brightness: p.brightness,
             brightness_cap: None,
             white_balance: p.white_balance,
+            output_curve: None,
+            gamma: None,
             content: p.content,
         }
     }
 }
 
 impl PanelUpdate {
-    pub fn into_settings(self, current_cap: u8) -> PanelSettings {
+    pub fn into_settings(self, current: &PanelSettings) -> PanelSettings {
         PanelSettings {
             on: self.on,
             brightness: self.brightness,
-            brightness_cap: self.brightness_cap.unwrap_or(current_cap),
+            brightness_cap: self.brightness_cap.unwrap_or(current.brightness_cap),
             white_balance: self.white_balance,
+            output_curve: self.output_curve.unwrap_or(current.output_curve),
+            gamma: self.gamma.unwrap_or(current.gamma),
             content: self.content,
         }
     }
@@ -160,6 +183,8 @@ impl Default for PanelSettings {
             brightness: 100,
             brightness_cap: default_cap(),
             white_balance: [1.0, 1.0, 1.0],
+            output_curve: OutputCurve::default(),
+            gamma: default_gamma(),
             content: Content::Blank,
         }
     }
@@ -182,6 +207,9 @@ impl Validate for PanelSettings {
                 "white_balance",
                 "each channel must be 0.0-1.0",
             ));
+        }
+        if !(1.0..=3.0).contains(&self.gamma) {
+            return Err(FieldError::new("gamma", "must be 1.0-3.0"));
         }
         self.content.validate().map_err(|e| e.under("content"))
     }

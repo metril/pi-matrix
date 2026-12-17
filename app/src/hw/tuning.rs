@@ -30,8 +30,10 @@ fn reg<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
 #[derive(Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct PanelTuning {
-    /// Bit planes (1..=11); linear 8-bit input fills only the top 8.
+    /// Bit planes (1..=11); the output curve fills all 11.
     pub pwm_bits: u8,
+    /// Temporal dither bits (`--led-pwm-dither-bits`); unset keeps the library default.
+    pub pwm_dither_bits: Option<u8>,
     pub lsb_ns: u32,
     pub slowdown: u8,
     pub slowdown_data: Option<u8>,
@@ -47,7 +49,8 @@ pub struct PanelTuning {
 impl Default for PanelTuning {
     fn default() -> Self {
         Self {
-            pwm_bits: 8,
+            pwm_bits: 11,
+            pwm_dither_bits: None,
             lsb_ns: 130,
             slowdown: 5,
             slowdown_data: None,
@@ -60,7 +63,7 @@ impl Default for PanelTuning {
 }
 
 impl PanelTuning {
-    /// Flags for the hzeller matrix library (linear output is set separately).
+    /// Flags for the hzeller matrix library (the output curve is set separately).
     pub fn flags(&self) -> Vec<String> {
         let mut f: Vec<String> = [
             "--led-gpio-mapping=regular",
@@ -75,6 +78,9 @@ impl PanelTuning {
         f.push(format!("--led-slowdown-gpio={}", self.slowdown));
         f.push(format!("--led-pwm-bits={}", self.pwm_bits));
         f.push(format!("--led-pwm-lsb-nanoseconds={}", self.lsb_ns));
+        if let Some(n) = self.pwm_dither_bits {
+            f.push(format!("--led-pwm-dither-bits={n}"));
+        }
         if let Some(n) = self.slowdown_data {
             f.push(format!("--led-slowdown-data={n}"));
         }
@@ -111,13 +117,14 @@ mod tests {
         for want in [
             "--led-slowdown-gpio=5",
             "--led-pwm-lsb-nanoseconds=130",
-            "--led-pwm-bits=8",
+            "--led-pwm-bits=11",
             "--led-panel-type=FM6126A",
             "--led-chain=2",
             "--led-no-drop-privs",
         ] {
             assert!(f.contains(&want.to_string()), "{want}");
         }
+        assert!(!f.iter().any(|a| a.contains("dither")));
         assert!(!f.iter().any(|a| a.contains("slowdown-data")));
         assert!(!f.iter().any(|a| a.contains("slowdown-clock")));
     }
@@ -125,7 +132,7 @@ mod tests {
     #[test]
     fn overrides_apply() {
         let t = PanelTuning::parse(
-            r#"{"lsb_ns":200,"pwm_bits":9,"slowdown_data":2,"slowdown_clock":3,"reg13":"0x0400","reg12":65534,"reinit_interval_s":0}"#,
+            r#"{"lsb_ns":200,"pwm_bits":9,"slowdown_data":2,"slowdown_clock":3,"pwm_dither_bits":1,"reg13":"0x0400","reg12":65534,"reinit_interval_s":0}"#,
         )
         .unwrap();
         assert_eq!(
@@ -136,6 +143,7 @@ mod tests {
         for want in [
             "--led-pwm-lsb-nanoseconds=200",
             "--led-pwm-bits=9",
+            "--led-pwm-dither-bits=1",
             "--led-slowdown-data=2",
             "--led-slowdown-clock=3",
         ] {
