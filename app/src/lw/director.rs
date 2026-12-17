@@ -734,7 +734,14 @@ impl Director {
         } else {
             inp.settings.floor.day
         };
-        let mut strip = render_frame(&mut sc, &mut self.cv, &mut fc, floor, &mut self.memo);
+        let mut strip = render_frame(
+            &mut sc,
+            &mut self.cv,
+            &mut fc,
+            floor,
+            inp.settings.floor.chroma_boost,
+            &mut self.memo,
+        );
         if *sel == Sel::Night {
             strip = zero();
         }

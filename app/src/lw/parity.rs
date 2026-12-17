@@ -175,7 +175,7 @@ fn render(sc: &Value) -> Out {
             ev: &mut ev,
             amb: &mut amb,
         };
-        strip = render_frame(scene.as_mut(), &mut cv, &mut c, 0.22, &mut memo);
+        strip = render_frame(scene.as_mut(), &mut cv, &mut c, 0.22, 1.0, &mut memo);
     }
     Out {
         fb: cv.fb,
@@ -615,7 +615,7 @@ fn seam_guard() {
                     ev: &mut ev,
                     amb: &mut amb,
                 };
-                render_frame(sc.as_mut(), &mut cv, &mut c, 0.22, &mut memo);
+                render_frame(sc.as_mut(), &mut cv, &mut c, 0.22, 1.0, &mut memo);
             }
             let log = seamlog_take();
             assert!(log.is_empty(), "{id} t={t}: {log:?}");

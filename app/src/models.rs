@@ -616,6 +616,8 @@ fn is_default_dryer_min(v: &u32) -> bool {
 pub struct LwFloor {
     pub day: f64,
     pub night: f64,
+    /// Chroma boost for lifted pixels (1.0-2.0, default 1.0).
+    pub chroma_boost: f64,
 }
 
 impl Default for LwFloor {
@@ -623,6 +625,7 @@ impl Default for LwFloor {
         Self {
             day: 0.22,
             night: 0.22,
+            chroma_boost: 1.0,
         }
     }
 }
@@ -639,6 +642,9 @@ impl Validate for LwFloor {
             if !(0.0..=0.8).contains(&v) {
                 return Err(FieldError::new(f, "must be 0 to 0.8"));
             }
+        }
+        if !(self.chroma_boost.is_finite() && (1.0..=2.0).contains(&self.chroma_boost)) {
+            return Err(FieldError::new("chroma_boost", "must be 1 to 2"));
         }
         Ok(())
     }
@@ -893,6 +899,16 @@ mod tests {
         for bad in [-0.01, 0.81, f64::NAN, f64::INFINITY] {
             s.floor.day = bad;
             assert_eq!(s.validate().unwrap_err().field, "floor.day");
+        }
+        s.floor.day = 0.22;
+        s.floor.night = 0.22;
+        assert!(!serde_json::to_string(&s).unwrap().contains("floor"));
+        s.floor.chroma_boost = 1.5;
+        assert!(serde_json::to_string(&s).unwrap().contains("chroma_boost"));
+        assert!(s.validate().is_ok());
+        for bad in [0.99, 2.01, f64::NAN, f64::INFINITY] {
+            s.floor.chroma_boost = bad;
+            assert_eq!(s.validate().unwrap_err().field, "floor.chroma_boost");
         }
     }
 
