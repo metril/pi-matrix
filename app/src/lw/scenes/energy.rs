@@ -197,11 +197,17 @@ fn label_options(label: &str) -> Vec<String> {
 pub struct EnergyScene {
     pub view: EnergyView,
     t: f64,
+    /// Label placement for the circuits it was computed from; reused while they are unchanged.
+    slots: Option<(Vec<EnergyCircuit>, Slots)>,
 }
 
 impl EnergyScene {
     pub fn new(view: EnergyView) -> Self {
-        EnergyScene { view, t: 0.0 }
+        EnergyScene {
+            view,
+            t: 0.0,
+            slots: None,
+        }
     }
 }
 
@@ -265,18 +271,22 @@ fn place_labels(circuits: &[EnergyCircuit], edges: &[(f64, f64)]) -> Vec<Option<
         'lab: for (k, o) in c.labels.iter().enumerate() {
             let lw = measure(FontId::Mote, o, 1) as f64;
             let mut cands = inside(x0, x1, lw);
-            if k == 0 && x1 - x0 >= 8.0 {
-                let mid = (x0 + x1) / 2.0 - lw / 2.0;
-                let mut ov: Vec<f64> = (1..=(127.0 - lw) as i64).map(|c| c as f64).collect();
-                ov.sort_by(|a, b| (a - mid).abs().total_cmp(&(b - mid).abs()));
-                cands.extend(ov);
-            }
-            for cx0 in cands {
-                if !straddles(cx0, lw) && free(cx0, lw, &used) {
-                    used.push((cx0, cx0 + lw));
-                    out[i] = Some((o.clone(), cx0));
-                    break 'lab;
+            let mut overflow = k == 0 && x1 - x0 >= 8.0;
+            loop {
+                for &cx0 in &cands {
+                    if !straddles(cx0, lw) && free(cx0, lw, &used) {
+                        used.push((cx0, cx0 + lw));
+                        out[i] = Some((o.clone(), cx0));
+                        break 'lab;
+                    }
                 }
+                if !overflow {
+                    break;
+                }
+                overflow = false;
+                let mid = (x0 + x1) / 2.0 - lw / 2.0;
+                cands = (1..=(127.0 - lw) as i64).map(|c| c as f64).collect();
+                cands.sort_by(|a, b| (a - mid).abs().total_cmp(&(b - mid).abs()));
             }
         }
     }
@@ -313,6 +323,29 @@ fn place_labels(circuits: &[EnergyCircuit], edges: &[(f64, f64)]) -> Vec<Option<
 
 /// REF `scenes.energy.draw`.
 pub fn render(cv: &mut Canvas, t: f64, v: &EnergyView) {
+    let n = v.circuits.len().min(5);
+    let slots = place_labels(&v.circuits, &seg_edges(v, n));
+    render_with(cv, t, v, &slots);
+}
+
+fn seg_edges(v: &EnergyView, n: usize) -> Vec<(f64, f64)> {
+    let (bxa, bw) = (2.0, 124.0);
+    let nrg: f64 = v.circuits.iter().take(n).map(|c| c.w).sum();
+    let mut edges: Vec<(f64, f64)> = Vec::with_capacity(n);
+    if nrg > 0.0 {
+        let mut acc = 0.0;
+        for c in v.circuits.iter().take(n) {
+            let w0 = m::round(bw * acc / nrg);
+            acc += c.w;
+            edges.push((bxa + w0, bxa + m::round(bw * acc / nrg)));
+        }
+    }
+    edges
+}
+
+type Slots = Vec<Option<(String, f64)>>;
+
+fn render_with(cv: &mut Canvas, t: f64, v: &EnergyView, slots: &Slots) {
     let (tot, out) = (v.total_w, v.outage);
     let col = if tot < 1600.0 {
         p::OK
@@ -356,19 +389,9 @@ pub fn render(cv: &mut Canvas, t: f64, v: &EnergyView) {
     cv.hl(bx0, by, (bx1 - bx0 + 1.0) as i32, busc, 1.0);
     cv.hl(70.0, by, 4, busc, 1.0);
     // Stacked bar: segments are normalised to the circuit sum.
-    let (bxa, bw, bya, bh) = (2.0, 124.0, 24.0, 11);
+    let (bya, bh) = (24.0, 11);
     let n = v.circuits.len().min(5);
-    let nrg: f64 = v.circuits.iter().take(n).map(|c| c.w).sum();
-    let mut edges: Vec<(f64, f64)> = Vec::with_capacity(n);
-    if nrg > 0.0 {
-        let mut acc = 0.0;
-        for c in v.circuits.iter().take(n) {
-            let w0 = m::round(bw * acc / nrg);
-            acc += c.w;
-            edges.push((bxa + w0, bxa + m::round(bw * acc / nrg)));
-        }
-    }
-    let slots = place_labels(&v.circuits, &edges);
+    let edges = seg_edges(v, n);
     for (i, &(e0, e1)) in edges.iter().enumerate() {
         let x0 = e0;
         let x1 = e1 - if i < n - 1 { 1.0 } else { 0.0 };
@@ -569,7 +592,14 @@ impl Scene for EnergyScene {
     }
     fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
         self.t = c.t;
-        render(cv, c.t, &self.view);
+        if self.slots.as_ref().map(|s| &s.0) != Some(&self.view.circuits) {
+            let n = self.view.circuits.len().min(5);
+            let sl = place_labels(&self.view.circuits, &seg_edges(&self.view, n));
+            self.slots = Some((self.view.circuits.clone(), sl));
+        }
+        if let Some((_, sl)) = &self.slots {
+            render_with(cv, c.t, &self.view, sl);
+        }
     }
     fn strip(&self, _cv: &Canvas) -> Vec<Rgb> {
         strip(self.t, &self.view)
