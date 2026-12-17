@@ -376,6 +376,66 @@
     "synced": false
    },
    "opts": {}
+  },
+  {
+   "id": "almanac-day",
+   "scene": "almanac",
+   "world": null,
+   "t": 12.35,
+   "warmup": 0,
+   "seeds": {
+    "ev": 1030,
+    "amb": 5030
+   },
+   "state": {
+    "tod": "day"
+   },
+   "opts": {}
+  },
+  {
+   "id": "almanac-dusk",
+   "scene": "almanac",
+   "world": null,
+   "t": 12.35,
+   "warmup": 0,
+   "seeds": {
+    "ev": 1031,
+    "amb": 5031
+   },
+   "state": {
+    "tod": "dusk"
+   },
+   "opts": {}
+  },
+  {
+   "id": "almanac-night",
+   "scene": "almanac",
+   "world": null,
+   "t": 12.35,
+   "warmup": 0,
+   "seeds": {
+    "ev": 1032,
+    "amb": 5032
+   },
+   "state": {
+    "tod": "night"
+   },
+   "opts": {}
+  },
+  {
+   "id": "almanac-dusk-w20",
+   "scene": "almanac",
+   "world": null,
+   "t": 5.0,
+   "warmup": 20,
+   "seeds": {
+    "ev": 1033,
+    "amb": 5033
+   },
+   "state": {
+    "tod": "dusk"
+   },
+   "opts": {}
   }
  ]
 }

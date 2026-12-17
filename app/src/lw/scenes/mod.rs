@@ -1,5 +1,6 @@
 //! Scenes: the `Scene` trait, the registry and the shared frame pipeline.
 
+pub mod almanac;
 pub mod fonts;
 pub mod night;
 pub mod washer;
@@ -54,10 +55,11 @@ pub enum SceneInput {
     Weather(weather::WeatherCtx),
     Night(night::NightClock),
     Washer(washer::WasherView),
+    Almanac(almanac::AlmanacView),
 }
 
 /// Registry ids.
-pub const IDS: &[&str] = &["fonts", "night", "weather", "washer"];
+pub const IDS: &[&str] = &["fonts", "night", "weather", "washer", "almanac"];
 
 struct FontsScene;
 
@@ -130,6 +132,7 @@ pub fn make(id: &str, input: SceneInput) -> Option<Box<dyn Scene>> {
         ("night", SceneInput::Night(n)) => Some(Box::new(NightScene { clock: n })),
         ("weather", SceneInput::Weather(w)) => Some(Box::new(weather::Weather::new(w))),
         ("washer", SceneInput::Washer(v)) => Some(Box::new(WasherScene { view: v, t: 0.0 })),
+        ("almanac", SceneInput::Almanac(v)) => Some(Box::new(almanac::Almanac::new(v))),
         _ => None,
     }
 }

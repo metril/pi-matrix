@@ -4,9 +4,10 @@ use super::gfx::canvas::Canvas;
 use super::gfx::color::{to_lab, FloorMemo};
 use super::gfx::font::ClockCfg;
 use super::rng::{Rand, Seq};
+use super::scenes::almanac::AlmanacView;
 use super::scenes::night::NightClock;
 use super::scenes::washer::WasherView;
-use super::scenes::weather::WeatherCtx;
+use super::scenes::weather::{Overlay, WeatherCtx};
 use super::scenes::{make, render_frame, FrameCtx, SceneInput};
 use super::world::{Tod, WorldIn, Wx};
 use serde_json::Value;
@@ -61,6 +62,7 @@ fn render(sc: &Value) -> Out {
                 ..WorldIn::default()
             },
             clock: ClockCfg::default(),
+            ov: None,
         }),
         "washer" => SceneInput::Washer(WasherView::from_ref(
             st["program"].as_str().unwrap(),
@@ -69,6 +71,10 @@ fn render(sc: &Value) -> Out {
             st["done"].as_bool().unwrap(),
             t - n as f64 * 0.05,
         )),
+        "almanac" => SceneInput::Almanac(AlmanacView {
+            tod: tod(st["tod"].as_str().unwrap()),
+            ..AlmanacView::reference()
+        }),
         _ => panic!("scene {id}"),
     };
     let mut scene = make(id, input).unwrap();
@@ -217,6 +223,75 @@ fn seam_guard() {
                             ..WorldIn::default()
                         },
                         clock: ClockCfg::default(),
+                        ov: None,
+                    })
+                }),
+            ));
+        }
+    }
+    for td in [Tod::Day, Tod::Dusk, Tod::Night] {
+        cases.push((
+            "almanac",
+            Box::new(move |_| {
+                SceneInput::Almanac(AlmanacView {
+                    tod: td,
+                    ..AlmanacView::reference()
+                })
+            }),
+        ));
+    }
+    // Real almanac data: long day delta, 10 hour day, polar placeholders.
+    for (rise, set, len, delta, pct) in [
+        (-1, -1, 0, -12, 100),
+        (6 * 60 + 5, 21 * 60 + 58, 953, -11, 100),
+    ] {
+        cases.push((
+            "almanac",
+            Box::new(move |_| {
+                SceneInput::Almanac(AlmanacView {
+                    rise,
+                    set,
+                    len,
+                    len_delta: delta,
+                    illum_pct: pct,
+                    ..AlmanacView::reference()
+                })
+            }),
+        ));
+    }
+    // Real overlays: 3-digit temperatures, wide captions, unknown temperature, 24h clock with seconds.
+    let ovs = [
+        (Some(-100), Some((-105, -110)), "RAIN 11PM", true),
+        (Some(110), Some((115, 100)), "STORM NOW", false),
+        (Some(-9), Some((-100, -101)), "CLOUDY", true),
+        (None, None, "CLEAR", false),
+    ];
+    for (temp, hi_lo, cap, future) in ovs {
+        for (h12, seconds, lead0) in [(true, false, false), (false, true, true)] {
+            cases.push((
+                "weather",
+                Box::new(move |_| {
+                    SceneInput::Weather(WeatherCtx {
+                        world: WorldIn {
+                            tod: Some(Tod::Day),
+                            wx: Some(Wx::Rain),
+                            ..WorldIn::default()
+                        },
+                        clock: ClockCfg {
+                            h12,
+                            seconds,
+                            lead0,
+                            ..ClockCfg::default()
+                        },
+                        ov: Some(Overlay {
+                            hh: 23,
+                            mm: 59,
+                            ss: 58,
+                            temp,
+                            hi_lo,
+                            caption: cap.to_string(),
+                            future,
+                        }),
                     })
                 }),
             ));
