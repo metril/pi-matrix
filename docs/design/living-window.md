@@ -384,7 +384,7 @@ GET /lw/time -> {"synced": true, "source": "ntp|ptp|none", "state": "ok|unsynced
 - `night{start,end,brightness_pct=15}`
 - `gallery{palette: fixed|adaptive, dither: bayer|fs}`
 - `images{allowed_hosts[]}`
-- `mosaic{base_url, group_id?}`
+- `mosaic{base_url, group_id?}`: no default; empty means the Gallery is off. Validated as an http(s) URL. Editable via `PUT /lw/settings`, the web UI settings page and the HA options flow. Never hard-code or document a real address.
 - `dryer_typical_min=60`
 - `ride{ftp_w=200}`
 
