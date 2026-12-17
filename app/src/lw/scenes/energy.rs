@@ -161,6 +161,8 @@ impl EnergyView {
                 w: c.w.unwrap_or(0.0).max(0.0),
             })
             .collect();
+        let mut circuits = circuits;
+        circuits.sort_by(|a, b| b.w.total_cmp(&a.w));
         let sum: f64 = circuits.iter().map(|c| c.w).sum();
         let total_w = e.house_w.unwrap_or(sum).max(0.0);
         let ups: Vec<EnergyUps> = e
@@ -212,7 +214,7 @@ pub struct EnergyScene {
     pub view: EnergyView,
     t: f64,
     /// Label placement for the circuits it was computed from; reused while they are unchanged.
-    slots: Option<(Vec<EnergyCircuit>, Layout)>,
+    slots: Option<(Vec<EnergyCircuit>, Vec<EnergyUps>, Layout)>,
 }
 
 impl EnergyScene {
@@ -350,6 +352,10 @@ struct LegendItem {
 struct Layout {
     slots: Slots,
     legend: Vec<LegendItem>,
+    /// UPS (index, battery x) to draw.
+    ups: Vec<(usize, f64)>,
+    /// Room for the OK/BAT tag at the right edge.
+    tag: bool,
 }
 
 fn ncirc(v: &EnergyView) -> usize {
@@ -358,16 +364,56 @@ fn ncirc(v: &EnergyView) -> usize {
 
 fn layout(v: &EnergyView) -> Layout {
     if v.legend {
+        let (ups, tag) = ups_layout(&v.ups);
         Layout {
             slots: vec![],
             legend: legend_layout(&v.circuits),
+            ups,
+            tag,
         }
     } else {
         Layout {
             slots: place_labels(&v.circuits, &seg_edges(v, ncirc(v))),
             legend: vec![],
+            ups: (0..v.ups.len().min(5)).map(|i| (i, UPS_X[i])).collect(),
+            tag: true,
         }
     }
+}
+
+/// Runtime UPS row: each cell is its whole name (>= battery icon width), cells >= 3 px apart,
+/// filled left-to-right per half-panel, none across the seam. If not all fit, the lowest-priority
+/// UPS (on battery first, then list order) are dropped.
+fn ups_layout(ups: &[EnergyUps]) -> (Vec<(usize, f64)>, bool) {
+    let cell = |u: &EnergyUps| (measure(FontId::Mote, &u.name, 1) as f64).max(14.0);
+    let place = |keep: &[bool]| -> Option<(Vec<(usize, f64)>, f64)> {
+        let (mut half, mut cur, mut out) = (0, 2.0, vec![]);
+        for (i, u) in ups.iter().enumerate().filter(|&(i, _)| keep[i]) {
+            let w = cell(u);
+            if half == 0 && cur + w > 63.0 {
+                half = 1;
+                cur = 65.0;
+            }
+            if cur + w > 127.0 {
+                return None;
+            }
+            out.push((i, cur + ((w - 10.0) / 2.0).floor()));
+            cur += w + ENT_GAP;
+        }
+        Some((out, if half == 1 { cur } else { 0.0 }))
+    };
+    let mut order: Vec<usize> = (0..ups.len().min(5)).collect();
+    order.sort_by_key(|&i| !ups[i].on_battery);
+    let mut keep = vec![false; ups.len()];
+    let mut best = (vec![], 0.0);
+    for i in order {
+        keep[i] = true;
+        match place(&keep) {
+            Some(r) => best = r,
+            None => keep[i] = false,
+        }
+    }
+    (best.0, best.1 <= 110.0)
 }
 
 /// Legend entries by watts descending, filled left-to-right per half-panel row (never across
@@ -567,8 +613,8 @@ fn render_with(cv: &mut Canvas, t: f64, v: &EnergyView, lay: &Layout) {
     );
     // UPS row.
     let blink = t % 1.0 < 0.5;
-    for (i, u) in v.ups.iter().take(5).enumerate() {
-        let bx = UPS_X[i];
+    for &(i, bx) in &lay.ups {
+        let u = &v.ups[i];
         let onb = u.on_battery;
         let lvl = u.charge.map(|c| {
             if onb && u.demo_drain {
@@ -619,14 +665,16 @@ fn render_with(cv: &mut Canvas, t: f64, v: &EnergyView, lay: &Layout) {
             );
         }
     }
-    mote(
-        cv,
-        if out { "BAT" } else { "OK" },
-        113.0,
-        57.0,
-        if out { p::WARN } else { p::OK },
-        Align::Left,
-    );
+    if lay.tag {
+        mote(
+            cv,
+            if out { "BAT" } else { "OK" },
+            113.0,
+            57.0,
+            if out { p::WARN } else { p::OK },
+            Align::Left,
+        );
+    }
 }
 
 /// Conduit column of a segment: never on the seam (63..64).
@@ -684,10 +732,15 @@ impl Scene for EnergyScene {
     }
     fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
         self.t = c.t;
-        if self.slots.as_ref().map(|s| &s.0) != Some(&self.view.circuits) {
-            self.slots = Some((self.view.circuits.clone(), layout(&self.view)));
+        let same = self
+            .slots
+            .as_ref()
+            .is_some_and(|s| s.0 == self.view.circuits && s.1 == self.view.ups);
+        if !same {
+            let lay = layout(&self.view);
+            self.slots = Some((self.view.circuits.clone(), self.view.ups.clone(), lay));
         }
-        if let Some((_, sl)) = &self.slots {
+        if let Some((_, _, sl)) = &self.slots {
             render_with(cv, c.t, &self.view, sl);
         }
     }
@@ -835,6 +888,56 @@ mod tests {
                 let mut cv = Canvas::new();
                 render(&mut cv, 1.0, &v);
                 assert!(seamlog_take().is_empty(), "{set:?} n={n}");
+            }
+        }
+    }
+
+    #[test]
+    fn ups_names_fit_with_gaps_no_seam() {
+        use crate::lw::gfx::font::{seamlog_start, seamlog_take};
+        let sets: [&[&str]; 3] = [
+            &["USV1", "USV2", "UHOME", "UWS1", "UWS2"],
+            &["WWWWW"; 5],
+            &["USV1", "WWWWW", "UHOME", "UWS1", "UWS2"],
+        ];
+        for set in sets {
+            for bat in [None, Some(4)] {
+                let mut v = rt_view(&["A", "B"], &[1.0, 2.0]);
+                v.ups = set
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| EnergyUps {
+                        name: n.to_string(),
+                        load_pct: Some(30.0),
+                        charge: Some(0.8),
+                        on_battery: bat == Some(i),
+                        demo_drain: false,
+                    })
+                    .collect();
+                let (pos, _) = ups_layout(&v.ups);
+                if set.contains(&"WWWWW") {
+                    // Widest names cannot all fit: lowest priority dropped, none shortened.
+                    assert!(pos.len() >= 3, "{set:?}");
+                } else {
+                    assert_eq!(pos.len(), 5, "{set:?}");
+                }
+                if let Some(b) = bat {
+                    assert!(pos.iter().any(|p| p.0 == b));
+                }
+                let mut last = -10.0;
+                for &(i, bx) in &pos {
+                    let w = (measure(FontId::Mote, &v.ups[i].name, 1) as f64).max(14.0);
+                    let s0 = bx - ((w - 10.0) / 2.0).floor();
+                    assert!(s0 >= last + ENT_GAP - 0.01 && s0 >= 0.0 || last < 0.0);
+                    assert!(s0 + w <= 63.0 || s0 >= 64.0, "{set:?} seam");
+                    assert!(s0 + w <= 128.0);
+                    last = s0 + w;
+                }
+                v.outage = bat.is_some();
+                seamlog_start();
+                let mut cv = Canvas::new();
+                render(&mut cv, 1.0, &v);
+                assert!(seamlog_take().is_empty(), "{set:?}");
             }
         }
     }
