@@ -47,8 +47,23 @@ pub enum LwMode {
 #[derive(Clone, PartialEq, Debug)]
 pub enum LwControl {
     NextScene,
-    Show { scene: String, hold_s: u32 },
-    TestCard { id: String, hold_s: u32 },
+    Show {
+        scene: String,
+        hold_s: u32,
+        /// Switch the world too (Weather and Almanac only); `None` keeps the current one.
+        world: Option<String>,
+    },
+    /// Fire a random event, or this one (event id of the current world).
+    TriggerEvent {
+        id: String,
+    },
+    PauseEvents {
+        on: bool,
+    },
+    TestCard {
+        id: String,
+        hold_s: u32,
+    },
     Release,
 }
 
@@ -84,6 +99,8 @@ pub struct LwOut {
 pub struct LwStatus {
     pub scene: String,
     pub world: Option<String>,
+    /// Running event of the world, if any.
+    pub event: Option<String>,
     pub playlist: String,
     pub render_us_p50: u32,
     pub render_us_p99: u32,

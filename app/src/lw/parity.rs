@@ -9,7 +9,7 @@ use super::scenes::night::NightClock;
 use super::scenes::washer::WasherView;
 use super::scenes::weather::{Overlay, WeatherCtx};
 use super::scenes::{make, render_frame, FrameCtx, SceneInput};
-use super::world::{Tod, WorldIn, Wx};
+use super::world::{make_world, Tod, WorldIn, Wx, WORLD_IDS};
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -40,6 +40,49 @@ fn wx(s: &str) -> Wx {
     }
 }
 
+/// World id of a scenario; `None` for scenes without one.
+fn world_of(sc: &Value) -> Option<&'static str> {
+    let id = sc["world"].as_str()?;
+    WORLD_IDS.iter().copied().find(|w| *w == id)
+}
+
+/// Scenarios of stub worlds are skipped until the world is ported.
+fn skipped(sc: &Value) -> bool {
+    let id = sc["scene"].as_str().unwrap();
+    SKIP_SCENES.contains(&id) || world_of(sc).is_some_and(|w| !make_world(w).unwrap().ported())
+}
+
+/// REF scenario state -> world inputs and controls.
+fn world_ctx(sc: &Value) -> WeatherCtx {
+    let st = &sc["state"];
+    let world = world_of(sc).unwrap();
+    let force = st["forceEvent"].as_str().map(|f| {
+        make_world(world)
+            .unwrap()
+            .events()
+            .iter()
+            .find(|d| d.id == f)
+            .unwrap_or_else(|| panic!("event {f}"))
+            .id
+    });
+    WeatherCtx {
+        world_id: world,
+        world: WorldIn {
+            tod: st["tod"].as_str().map(tod),
+            wx: st["wx"].as_str().map(wx),
+            wind: st["wind"].as_f64(),
+            haze: st["haze"].as_f64(),
+            lights: st["lights"].as_bool(),
+            future: st["future"].as_str().map(wx),
+            future_wind: st["futureWind"].as_f64(),
+        },
+        night_playlist: st["nightPlaylist"].as_bool().unwrap_or(false),
+        paused: st["pauseEvents"].as_bool().unwrap_or(false),
+        force,
+        ..WeatherCtx::default()
+    }
+}
+
 struct Out {
     fb: Vec<u8>,
     strip: Vec<[u8; 3]>,
@@ -53,6 +96,7 @@ fn render(sc: &Value) -> Out {
     let n = sc["warmup"].as_u64().unwrap();
     let st = &sc["state"];
     let input = match id {
+        _ if id.starts_with("world:") => SceneInput::Weather(world_ctx(sc)),
         "fonts" => SceneInput::None,
         "night" => SceneInput::Night(NightClock::reference(t)),
         "weather" => SceneInput::Weather(WeatherCtx {
@@ -61,8 +105,7 @@ fn render(sc: &Value) -> Out {
                 wx: st["wx"].as_str().map(wx),
                 ..WorldIn::default()
             },
-            clock: ClockCfg::default(),
-            ov: None,
+            ..world_ctx(sc)
         }),
         "washer" => SceneInput::Washer(WasherView::from_ref(
             st["program"].as_str().unwrap(),
@@ -77,7 +120,15 @@ fn render(sc: &Value) -> Out {
         }),
         _ => panic!("scene {id}"),
     };
-    let mut scene = make(id, input).unwrap();
+    let mut scene = make(
+        if id.starts_with("world:") {
+            "world"
+        } else {
+            id
+        },
+        input,
+    )
+    .unwrap();
     let mut ev = Seq::new(sc["seeds"]["ev"].as_u64().unwrap() as u32);
     let mut amb = Seq::new(sc["seeds"]["amb"].as_u64().unwrap() as u32);
     let synced = st["synced"].as_bool().unwrap_or(true);
@@ -117,8 +168,8 @@ fn parity_with_ref() {
     let mut fails = Vec::new();
     let mut ran = 0;
     for s in sc["scenarios"].as_array().unwrap() {
-        let (name, id) = (s["id"].as_str().unwrap(), s["scene"].as_str().unwrap());
-        if SKIP_SCENES.contains(&id) {
+        let name = s["id"].as_str().unwrap();
+        if skipped(s) {
             continue;
         }
         ran += 1;
@@ -224,6 +275,7 @@ fn seam_guard() {
                         },
                         clock: ClockCfg::default(),
                         ov: None,
+                        ..WeatherCtx::default()
                     })
                 }),
             ));
@@ -292,6 +344,36 @@ fn seam_guard() {
                             caption: cap.to_string(),
                             future,
                         }),
+                        ..WeatherCtx::default()
+                    })
+                }),
+            ));
+        }
+    }
+    // Every world under the overlay with 3-digit temperatures.
+    for world_id in WORLD_IDS {
+        for td in [Tod::Day, Tod::Dusk, Tod::Night] {
+            cases.push((
+                "weather",
+                Box::new(move |_| {
+                    SceneInput::Weather(WeatherCtx {
+                        world_id,
+                        world: WorldIn {
+                            tod: Some(td),
+                            wx: Some(Wx::Rain),
+                            ..WorldIn::default()
+                        },
+                        clock: ClockCfg::default(),
+                        ov: Some(Overlay {
+                            hh: 12,
+                            mm: 30,
+                            ss: 0,
+                            temp: Some(-101),
+                            hi_lo: Some((-100, -110)),
+                            caption: "RAIN 11PM".to_string(),
+                            future: true,
+                        }),
+                        ..WeatherCtx::default()
                     })
                 }),
             ));
