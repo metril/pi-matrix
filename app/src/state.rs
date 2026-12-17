@@ -649,6 +649,9 @@ impl EngineInputs for AppState {
     }
 
     fn reinit_interval(&self) -> Option<Duration> {
+        if !self.settings.panel_reinit() {
+            return None;
+        }
         match self.reinit_s.load(Relaxed) {
             0 => None,
             s => Some(Duration::from_secs(s.into())),
@@ -822,6 +825,18 @@ mod tests {
         }
         let last = sub.try_iter().last();
         assert_eq!(last, Some(Event::Panel(s.settings.get().panel)));
+    }
+
+    #[test]
+    fn reinit_interval_follows_panel_reinit_setting() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        s.set_reinit_interval(60);
+        assert_eq!(s.reinit_interval(), Some(Duration::from_secs(60)));
+        let mut p = s.settings.get().power;
+        p.panel_reinit = false;
+        s.set_power(p).unwrap();
+        assert_eq!(s.reinit_interval(), None);
     }
 
     #[test]

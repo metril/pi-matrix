@@ -357,6 +357,8 @@ pub struct PowerSettings {
     pub lead_budget_a: f32,
     /// When false the engine does not dim to stay within the budgets.
     pub limiter_enabled: bool,
+    /// Re-send panel chip config every reinit interval; off keeps only the re-send after a supply dip.
+    pub panel_reinit: bool,
 }
 
 impl Default for PowerSettings {
@@ -368,6 +370,7 @@ impl Default for PowerSettings {
             pi_reserve_a: 1.5,
             lead_budget_a: 3.8,
             limiter_enabled: true,
+            panel_reinit: true,
         }
     }
 }
