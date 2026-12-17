@@ -426,7 +426,7 @@
    "id": "almanac-dusk-w20",
    "scene": "almanac",
    "world": null,
-   "t": 5.0,
+   "t": 5,
    "warmup": 20,
    "seeds": {
     "ev": 1033,
@@ -434,6 +434,3850 @@
    },
    "state": {
     "tod": "dusk"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-skyline-day-clear",
+   "scene": "world:skyline",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2001,
+    "amb": 6001
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-skyline-dusk-cloudy",
+   "scene": "world:skyline",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2002,
+    "amb": 6002
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-skyline-night-clear",
+   "scene": "world:skyline",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2003,
+    "amb": 6003
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-skyline-day-rain",
+   "scene": "world:skyline",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2004,
+    "amb": 6004
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-skyline-night-snow",
+   "scene": "world:skyline",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2005,
+    "amb": 6005
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-skyline-dusk-storm",
+   "scene": "world:skyline",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2006,
+    "amb": 6006
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-skyline-fut",
+   "scene": "world:skyline",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2007,
+    "amb": 6007
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-skyline-np",
+   "scene": "world:skyline",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2008,
+    "amb": 6008
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "night",
+    "wx": "clear",
+    "nightPlaylist": true
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-lakeside-day-clear",
+   "scene": "world:lakeside",
+   "world": "lakeside",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2009,
+    "amb": 6009
+   },
+   "state": {
+    "world": "lakeside",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-lakeside-dusk-cloudy",
+   "scene": "world:lakeside",
+   "world": "lakeside",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2010,
+    "amb": 6010
+   },
+   "state": {
+    "world": "lakeside",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-lakeside-night-clear",
+   "scene": "world:lakeside",
+   "world": "lakeside",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2011,
+    "amb": 6011
+   },
+   "state": {
+    "world": "lakeside",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-lakeside-day-rain",
+   "scene": "world:lakeside",
+   "world": "lakeside",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2012,
+    "amb": 6012
+   },
+   "state": {
+    "world": "lakeside",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-lakeside-night-snow",
+   "scene": "world:lakeside",
+   "world": "lakeside",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2013,
+    "amb": 6013
+   },
+   "state": {
+    "world": "lakeside",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-lakeside-dusk-storm",
+   "scene": "world:lakeside",
+   "world": "lakeside",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2014,
+    "amb": 6014
+   },
+   "state": {
+    "world": "lakeside",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-lakeside-fut",
+   "scene": "world:lakeside",
+   "world": "lakeside",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2015,
+    "amb": 6015
+   },
+   "state": {
+    "world": "lakeside",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-coast-day-clear",
+   "scene": "world:coast",
+   "world": "coast",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2016,
+    "amb": 6016
+   },
+   "state": {
+    "world": "coast",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-coast-dusk-cloudy",
+   "scene": "world:coast",
+   "world": "coast",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2017,
+    "amb": 6017
+   },
+   "state": {
+    "world": "coast",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-coast-night-clear",
+   "scene": "world:coast",
+   "world": "coast",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2018,
+    "amb": 6018
+   },
+   "state": {
+    "world": "coast",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-coast-day-rain",
+   "scene": "world:coast",
+   "world": "coast",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2019,
+    "amb": 6019
+   },
+   "state": {
+    "world": "coast",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-coast-night-snow",
+   "scene": "world:coast",
+   "world": "coast",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2020,
+    "amb": 6020
+   },
+   "state": {
+    "world": "coast",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-coast-dusk-storm",
+   "scene": "world:coast",
+   "world": "coast",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2021,
+    "amb": 6021
+   },
+   "state": {
+    "world": "coast",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-coast-fut",
+   "scene": "world:coast",
+   "world": "coast",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2022,
+    "amb": 6022
+   },
+   "state": {
+    "world": "coast",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-forest-day-clear",
+   "scene": "world:forest",
+   "world": "forest",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2023,
+    "amb": 6023
+   },
+   "state": {
+    "world": "forest",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-forest-dusk-cloudy",
+   "scene": "world:forest",
+   "world": "forest",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2024,
+    "amb": 6024
+   },
+   "state": {
+    "world": "forest",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-forest-night-clear",
+   "scene": "world:forest",
+   "world": "forest",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2025,
+    "amb": 6025
+   },
+   "state": {
+    "world": "forest",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-forest-day-rain",
+   "scene": "world:forest",
+   "world": "forest",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2026,
+    "amb": 6026
+   },
+   "state": {
+    "world": "forest",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-forest-night-snow",
+   "scene": "world:forest",
+   "world": "forest",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2027,
+    "amb": 6027
+   },
+   "state": {
+    "world": "forest",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-forest-dusk-storm",
+   "scene": "world:forest",
+   "world": "forest",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2028,
+    "amb": 6028
+   },
+   "state": {
+    "world": "forest",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-forest-fut",
+   "scene": "world:forest",
+   "world": "forest",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2029,
+    "amb": 6029
+   },
+   "state": {
+    "world": "forest",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-desert-day-clear",
+   "scene": "world:desert",
+   "world": "desert",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2030,
+    "amb": 6030
+   },
+   "state": {
+    "world": "desert",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-desert-dusk-cloudy",
+   "scene": "world:desert",
+   "world": "desert",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2031,
+    "amb": 6031
+   },
+   "state": {
+    "world": "desert",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-desert-night-clear",
+   "scene": "world:desert",
+   "world": "desert",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2032,
+    "amb": 6032
+   },
+   "state": {
+    "world": "desert",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-desert-day-rain",
+   "scene": "world:desert",
+   "world": "desert",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2033,
+    "amb": 6033
+   },
+   "state": {
+    "world": "desert",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-desert-night-snow",
+   "scene": "world:desert",
+   "world": "desert",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2034,
+    "amb": 6034
+   },
+   "state": {
+    "world": "desert",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-desert-dusk-storm",
+   "scene": "world:desert",
+   "world": "desert",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2035,
+    "amb": 6035
+   },
+   "state": {
+    "world": "desert",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-desert-fut",
+   "scene": "world:desert",
+   "world": "desert",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2036,
+    "amb": 6036
+   },
+   "state": {
+    "world": "desert",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-snowvillage-day-clear",
+   "scene": "world:snowvillage",
+   "world": "snowvillage",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2037,
+    "amb": 6037
+   },
+   "state": {
+    "world": "snowvillage",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-snowvillage-dusk-cloudy",
+   "scene": "world:snowvillage",
+   "world": "snowvillage",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2038,
+    "amb": 6038
+   },
+   "state": {
+    "world": "snowvillage",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-snowvillage-night-clear",
+   "scene": "world:snowvillage",
+   "world": "snowvillage",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2039,
+    "amb": 6039
+   },
+   "state": {
+    "world": "snowvillage",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-snowvillage-day-rain",
+   "scene": "world:snowvillage",
+   "world": "snowvillage",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2040,
+    "amb": 6040
+   },
+   "state": {
+    "world": "snowvillage",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-snowvillage-night-snow",
+   "scene": "world:snowvillage",
+   "world": "snowvillage",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2041,
+    "amb": 6041
+   },
+   "state": {
+    "world": "snowvillage",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-snowvillage-dusk-storm",
+   "scene": "world:snowvillage",
+   "world": "snowvillage",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2042,
+    "amb": 6042
+   },
+   "state": {
+    "world": "snowvillage",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-snowvillage-fut",
+   "scene": "world:snowvillage",
+   "world": "snowvillage",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2043,
+    "amb": 6043
+   },
+   "state": {
+    "world": "snowvillage",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-harbor-day-clear",
+   "scene": "world:harbor",
+   "world": "harbor",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2044,
+    "amb": 6044
+   },
+   "state": {
+    "world": "harbor",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-harbor-dusk-cloudy",
+   "scene": "world:harbor",
+   "world": "harbor",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2045,
+    "amb": 6045
+   },
+   "state": {
+    "world": "harbor",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-harbor-night-clear",
+   "scene": "world:harbor",
+   "world": "harbor",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2046,
+    "amb": 6046
+   },
+   "state": {
+    "world": "harbor",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-harbor-day-rain",
+   "scene": "world:harbor",
+   "world": "harbor",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2047,
+    "amb": 6047
+   },
+   "state": {
+    "world": "harbor",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-harbor-night-snow",
+   "scene": "world:harbor",
+   "world": "harbor",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2048,
+    "amb": 6048
+   },
+   "state": {
+    "world": "harbor",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-harbor-dusk-storm",
+   "scene": "world:harbor",
+   "world": "harbor",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2049,
+    "amb": 6049
+   },
+   "state": {
+    "world": "harbor",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-harbor-fut",
+   "scene": "world:harbor",
+   "world": "harbor",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2050,
+    "amb": 6050
+   },
+   "state": {
+    "world": "harbor",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-farm-day-clear",
+   "scene": "world:farm",
+   "world": "farm",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2051,
+    "amb": 6051
+   },
+   "state": {
+    "world": "farm",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-farm-dusk-cloudy",
+   "scene": "world:farm",
+   "world": "farm",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2052,
+    "amb": 6052
+   },
+   "state": {
+    "world": "farm",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-farm-night-clear",
+   "scene": "world:farm",
+   "world": "farm",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2053,
+    "amb": 6053
+   },
+   "state": {
+    "world": "farm",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-farm-day-rain",
+   "scene": "world:farm",
+   "world": "farm",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2054,
+    "amb": 6054
+   },
+   "state": {
+    "world": "farm",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-farm-night-snow",
+   "scene": "world:farm",
+   "world": "farm",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2055,
+    "amb": 6055
+   },
+   "state": {
+    "world": "farm",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-farm-dusk-storm",
+   "scene": "world:farm",
+   "world": "farm",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2056,
+    "amb": 6056
+   },
+   "state": {
+    "world": "farm",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-farm-fut",
+   "scene": "world:farm",
+   "world": "farm",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2057,
+    "amb": 6057
+   },
+   "state": {
+    "world": "farm",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-orbit-day-clear",
+   "scene": "world:orbit",
+   "world": "orbit",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2058,
+    "amb": 6058
+   },
+   "state": {
+    "world": "orbit",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-orbit-dusk-cloudy",
+   "scene": "world:orbit",
+   "world": "orbit",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2059,
+    "amb": 6059
+   },
+   "state": {
+    "world": "orbit",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-orbit-night-clear",
+   "scene": "world:orbit",
+   "world": "orbit",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2060,
+    "amb": 6060
+   },
+   "state": {
+    "world": "orbit",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-orbit-day-rain",
+   "scene": "world:orbit",
+   "world": "orbit",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2061,
+    "amb": 6061
+   },
+   "state": {
+    "world": "orbit",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-orbit-night-snow",
+   "scene": "world:orbit",
+   "world": "orbit",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2062,
+    "amb": 6062
+   },
+   "state": {
+    "world": "orbit",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-orbit-dusk-storm",
+   "scene": "world:orbit",
+   "world": "orbit",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2063,
+    "amb": 6063
+   },
+   "state": {
+    "world": "orbit",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-orbit-fut",
+   "scene": "world:orbit",
+   "world": "orbit",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2064,
+    "amb": 6064
+   },
+   "state": {
+    "world": "orbit",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-reef-day-clear",
+   "scene": "world:reef",
+   "world": "reef",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2065,
+    "amb": 6065
+   },
+   "state": {
+    "world": "reef",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-reef-dusk-cloudy",
+   "scene": "world:reef",
+   "world": "reef",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2066,
+    "amb": 6066
+   },
+   "state": {
+    "world": "reef",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-reef-night-clear",
+   "scene": "world:reef",
+   "world": "reef",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2067,
+    "amb": 6067
+   },
+   "state": {
+    "world": "reef",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-reef-day-rain",
+   "scene": "world:reef",
+   "world": "reef",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2068,
+    "amb": 6068
+   },
+   "state": {
+    "world": "reef",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-reef-night-snow",
+   "scene": "world:reef",
+   "world": "reef",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2069,
+    "amb": 6069
+   },
+   "state": {
+    "world": "reef",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-reef-dusk-storm",
+   "scene": "world:reef",
+   "world": "reef",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2070,
+    "amb": 6070
+   },
+   "state": {
+    "world": "reef",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-reef-fut",
+   "scene": "world:reef",
+   "world": "reef",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2071,
+    "amb": 6071
+   },
+   "state": {
+    "world": "reef",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-tide-day-clear",
+   "scene": "world:tide",
+   "world": "tide",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2072,
+    "amb": 6072
+   },
+   "state": {
+    "world": "tide",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-tide-dusk-cloudy",
+   "scene": "world:tide",
+   "world": "tide",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2073,
+    "amb": 6073
+   },
+   "state": {
+    "world": "tide",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-tide-night-clear",
+   "scene": "world:tide",
+   "world": "tide",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2074,
+    "amb": 6074
+   },
+   "state": {
+    "world": "tide",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-tide-day-rain",
+   "scene": "world:tide",
+   "world": "tide",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2075,
+    "amb": 6075
+   },
+   "state": {
+    "world": "tide",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-tide-night-snow",
+   "scene": "world:tide",
+   "world": "tide",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2076,
+    "amb": 6076
+   },
+   "state": {
+    "world": "tide",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-tide-dusk-storm",
+   "scene": "world:tide",
+   "world": "tide",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2077,
+    "amb": 6077
+   },
+   "state": {
+    "world": "tide",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-tide-fut",
+   "scene": "world:tide",
+   "world": "tide",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2078,
+    "amb": 6078
+   },
+   "state": {
+    "world": "tide",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-tide-np",
+   "scene": "world:tide",
+   "world": "tide",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2079,
+    "amb": 6079
+   },
+   "state": {
+    "world": "tide",
+    "tod": "night",
+    "wx": "clear",
+    "nightPlaylist": true
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-coral-day-clear",
+   "scene": "world:coral",
+   "world": "coral",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2080,
+    "amb": 6080
+   },
+   "state": {
+    "world": "coral",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-coral-dusk-cloudy",
+   "scene": "world:coral",
+   "world": "coral",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2081,
+    "amb": 6081
+   },
+   "state": {
+    "world": "coral",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-coral-night-clear",
+   "scene": "world:coral",
+   "world": "coral",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2082,
+    "amb": 6082
+   },
+   "state": {
+    "world": "coral",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-coral-day-rain",
+   "scene": "world:coral",
+   "world": "coral",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2083,
+    "amb": 6083
+   },
+   "state": {
+    "world": "coral",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-coral-night-snow",
+   "scene": "world:coral",
+   "world": "coral",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2084,
+    "amb": 6084
+   },
+   "state": {
+    "world": "coral",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-coral-dusk-storm",
+   "scene": "world:coral",
+   "world": "coral",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2085,
+    "amb": 6085
+   },
+   "state": {
+    "world": "coral",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-coral-fut",
+   "scene": "world:coral",
+   "world": "coral",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2086,
+    "amb": 6086
+   },
+   "state": {
+    "world": "coral",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-weave-day-clear",
+   "scene": "world:weave",
+   "world": "weave",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2087,
+    "amb": 6087
+   },
+   "state": {
+    "world": "weave",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-weave-dusk-cloudy",
+   "scene": "world:weave",
+   "world": "weave",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2088,
+    "amb": 6088
+   },
+   "state": {
+    "world": "weave",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-weave-night-clear",
+   "scene": "world:weave",
+   "world": "weave",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2089,
+    "amb": 6089
+   },
+   "state": {
+    "world": "weave",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-weave-day-rain",
+   "scene": "world:weave",
+   "world": "weave",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2090,
+    "amb": 6090
+   },
+   "state": {
+    "world": "weave",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-weave-night-snow",
+   "scene": "world:weave",
+   "world": "weave",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2091,
+    "amb": 6091
+   },
+   "state": {
+    "world": "weave",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-weave-dusk-storm",
+   "scene": "world:weave",
+   "world": "weave",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2092,
+    "amb": 6092
+   },
+   "state": {
+    "world": "weave",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-weave-fut",
+   "scene": "world:weave",
+   "world": "weave",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2093,
+    "amb": 6093
+   },
+   "state": {
+    "world": "weave",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-flow-day-clear",
+   "scene": "world:flow",
+   "world": "flow",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2094,
+    "amb": 6094
+   },
+   "state": {
+    "world": "flow",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-flow-dusk-cloudy",
+   "scene": "world:flow",
+   "world": "flow",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2095,
+    "amb": 6095
+   },
+   "state": {
+    "world": "flow",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-flow-night-clear",
+   "scene": "world:flow",
+   "world": "flow",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2096,
+    "amb": 6096
+   },
+   "state": {
+    "world": "flow",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-flow-day-rain",
+   "scene": "world:flow",
+   "world": "flow",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2097,
+    "amb": 6097
+   },
+   "state": {
+    "world": "flow",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-flow-night-snow",
+   "scene": "world:flow",
+   "world": "flow",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2098,
+    "amb": 6098
+   },
+   "state": {
+    "world": "flow",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-flow-dusk-storm",
+   "scene": "world:flow",
+   "world": "flow",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2099,
+    "amb": 6099
+   },
+   "state": {
+    "world": "flow",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-flow-fut",
+   "scene": "world:flow",
+   "world": "flow",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2100,
+    "amb": 6100
+   },
+   "state": {
+    "world": "flow",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-lamp-day-clear",
+   "scene": "world:lamp",
+   "world": "lamp",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2101,
+    "amb": 6101
+   },
+   "state": {
+    "world": "lamp",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-lamp-dusk-cloudy",
+   "scene": "world:lamp",
+   "world": "lamp",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2102,
+    "amb": 6102
+   },
+   "state": {
+    "world": "lamp",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-lamp-night-clear",
+   "scene": "world:lamp",
+   "world": "lamp",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2103,
+    "amb": 6103
+   },
+   "state": {
+    "world": "lamp",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-lamp-day-rain",
+   "scene": "world:lamp",
+   "world": "lamp",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2104,
+    "amb": 6104
+   },
+   "state": {
+    "world": "lamp",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-lamp-night-snow",
+   "scene": "world:lamp",
+   "world": "lamp",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2105,
+    "amb": 6105
+   },
+   "state": {
+    "world": "lamp",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-lamp-dusk-storm",
+   "scene": "world:lamp",
+   "world": "lamp",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2106,
+    "amb": 6106
+   },
+   "state": {
+    "world": "lamp",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-lamp-fut",
+   "scene": "world:lamp",
+   "world": "lamp",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2107,
+    "amb": 6107
+   },
+   "state": {
+    "world": "lamp",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-alpine-day-clear",
+   "scene": "world:alpine",
+   "world": "alpine",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2108,
+    "amb": 6108
+   },
+   "state": {
+    "world": "alpine",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-alpine-dusk-cloudy",
+   "scene": "world:alpine",
+   "world": "alpine",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2109,
+    "amb": 6109
+   },
+   "state": {
+    "world": "alpine",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-alpine-night-clear",
+   "scene": "world:alpine",
+   "world": "alpine",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2110,
+    "amb": 6110
+   },
+   "state": {
+    "world": "alpine",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-alpine-day-rain",
+   "scene": "world:alpine",
+   "world": "alpine",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2111,
+    "amb": 6111
+   },
+   "state": {
+    "world": "alpine",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-alpine-night-snow",
+   "scene": "world:alpine",
+   "world": "alpine",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2112,
+    "amb": 6112
+   },
+   "state": {
+    "world": "alpine",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-alpine-dusk-storm",
+   "scene": "world:alpine",
+   "world": "alpine",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2113,
+    "amb": 6113
+   },
+   "state": {
+    "world": "alpine",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-alpine-fut",
+   "scene": "world:alpine",
+   "world": "alpine",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2114,
+    "amb": 6114
+   },
+   "state": {
+    "world": "alpine",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-rail-day-clear",
+   "scene": "world:rail",
+   "world": "rail",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2115,
+    "amb": 6115
+   },
+   "state": {
+    "world": "rail",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-rail-dusk-cloudy",
+   "scene": "world:rail",
+   "world": "rail",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2116,
+    "amb": 6116
+   },
+   "state": {
+    "world": "rail",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-rail-night-clear",
+   "scene": "world:rail",
+   "world": "rail",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2117,
+    "amb": 6117
+   },
+   "state": {
+    "world": "rail",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-rail-day-rain",
+   "scene": "world:rail",
+   "world": "rail",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2118,
+    "amb": 6118
+   },
+   "state": {
+    "world": "rail",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-rail-night-snow",
+   "scene": "world:rail",
+   "world": "rail",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2119,
+    "amb": 6119
+   },
+   "state": {
+    "world": "rail",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-rail-dusk-storm",
+   "scene": "world:rail",
+   "world": "rail",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2120,
+    "amb": 6120
+   },
+   "state": {
+    "world": "rail",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-rail-fut",
+   "scene": "world:rail",
+   "world": "rail",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2121,
+    "amb": 6121
+   },
+   "state": {
+    "world": "rail",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-terrace-day-clear",
+   "scene": "world:terrace",
+   "world": "terrace",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2122,
+    "amb": 6122
+   },
+   "state": {
+    "world": "terrace",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-terrace-dusk-cloudy",
+   "scene": "world:terrace",
+   "world": "terrace",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2123,
+    "amb": 6123
+   },
+   "state": {
+    "world": "terrace",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-terrace-night-clear",
+   "scene": "world:terrace",
+   "world": "terrace",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2124,
+    "amb": 6124
+   },
+   "state": {
+    "world": "terrace",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-terrace-day-rain",
+   "scene": "world:terrace",
+   "world": "terrace",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2125,
+    "amb": 6125
+   },
+   "state": {
+    "world": "terrace",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-terrace-night-snow",
+   "scene": "world:terrace",
+   "world": "terrace",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2126,
+    "amb": 6126
+   },
+   "state": {
+    "world": "terrace",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-terrace-dusk-storm",
+   "scene": "world:terrace",
+   "world": "terrace",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2127,
+    "amb": 6127
+   },
+   "state": {
+    "world": "terrace",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-terrace-fut",
+   "scene": "world:terrace",
+   "world": "terrace",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2128,
+    "amb": 6128
+   },
+   "state": {
+    "world": "terrace",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-marsh-day-clear",
+   "scene": "world:marsh",
+   "world": "marsh",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2129,
+    "amb": 6129
+   },
+   "state": {
+    "world": "marsh",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-marsh-dusk-cloudy",
+   "scene": "world:marsh",
+   "world": "marsh",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2130,
+    "amb": 6130
+   },
+   "state": {
+    "world": "marsh",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-marsh-night-clear",
+   "scene": "world:marsh",
+   "world": "marsh",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2131,
+    "amb": 6131
+   },
+   "state": {
+    "world": "marsh",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-marsh-day-rain",
+   "scene": "world:marsh",
+   "world": "marsh",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2132,
+    "amb": 6132
+   },
+   "state": {
+    "world": "marsh",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-marsh-night-snow",
+   "scene": "world:marsh",
+   "world": "marsh",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2133,
+    "amb": 6133
+   },
+   "state": {
+    "world": "marsh",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-marsh-dusk-storm",
+   "scene": "world:marsh",
+   "world": "marsh",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2134,
+    "amb": 6134
+   },
+   "state": {
+    "world": "marsh",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-marsh-fut",
+   "scene": "world:marsh",
+   "world": "marsh",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2135,
+    "amb": 6135
+   },
+   "state": {
+    "world": "marsh",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-aurora-day-clear",
+   "scene": "world:aurora",
+   "world": "aurora",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2136,
+    "amb": 6136
+   },
+   "state": {
+    "world": "aurora",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-aurora-dusk-cloudy",
+   "scene": "world:aurora",
+   "world": "aurora",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2137,
+    "amb": 6137
+   },
+   "state": {
+    "world": "aurora",
+    "tod": "dusk",
+    "wx": "cloudy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-aurora-night-clear",
+   "scene": "world:aurora",
+   "world": "aurora",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2138,
+    "amb": 6138
+   },
+   "state": {
+    "world": "aurora",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-aurora-day-rain",
+   "scene": "world:aurora",
+   "world": "aurora",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2139,
+    "amb": 6139
+   },
+   "state": {
+    "world": "aurora",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-aurora-night-snow",
+   "scene": "world:aurora",
+   "world": "aurora",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2140,
+    "amb": 6140
+   },
+   "state": {
+    "world": "aurora",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-aurora-dusk-storm",
+   "scene": "world:aurora",
+   "world": "aurora",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2141,
+    "amb": 6141
+   },
+   "state": {
+    "world": "aurora",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-aurora-fut",
+   "scene": "world:aurora",
+   "world": "aurora",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2142,
+    "amb": 6142
+   },
+   "state": {
+    "world": "aurora",
+    "tod": "day",
+    "wx": "clear",
+    "future": "rain",
+    "futureWind": 25
+   },
+   "opts": {}
+  },
+  {
+   "id": "w-aurora-np",
+   "scene": "world:aurora",
+   "world": "aurora",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2143,
+    "amb": 6143
+   },
+   "state": {
+    "world": "aurora",
+    "tod": "night",
+    "wx": "clear",
+    "nightPlaylist": true
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-skyline-plane",
+   "scene": "world:skyline",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2144,
+    "amb": 6144
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "plane"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-skyline-wins",
+   "scene": "world:skyline",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 10,
+   "seeds": {
+    "ev": 2145,
+    "amb": 6145
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "dusk",
+    "wx": "clear",
+    "forceEvent": "wins"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-skyline-pigeons",
+   "scene": "world:skyline",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2146,
+    "amb": 6146
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "pigeons"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-skyline-heli",
+   "scene": "world:skyline",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2147,
+    "amb": 6147
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "heli"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-lakeside-fish",
+   "scene": "world:lakeside",
+   "world": "lakeside",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2148,
+    "amb": 6148
+   },
+   "state": {
+    "world": "lakeside",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "fish"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-lakeside-loon",
+   "scene": "world:lakeside",
+   "world": "lakeside",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2149,
+    "amb": 6149
+   },
+   "state": {
+    "world": "lakeside",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "loon"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-lakeside-canoe",
+   "scene": "world:lakeside",
+   "world": "lakeside",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2150,
+    "amb": 6150
+   },
+   "state": {
+    "world": "lakeside",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "canoe"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-lakeside-shoot",
+   "scene": "world:lakeside",
+   "world": "lakeside",
+   "t": 12.35,
+   "warmup": 10,
+   "seeds": {
+    "ev": 2151,
+    "amb": 6151
+   },
+   "state": {
+    "world": "lakeside",
+    "tod": "night",
+    "wx": "clear",
+    "forceEvent": "shoot"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-coast-ship",
+   "scene": "world:coast",
+   "world": "coast",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2152,
+    "amb": 6152
+   },
+   "state": {
+    "world": "coast",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "ship"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-coast-gulls",
+   "scene": "world:coast",
+   "world": "coast",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2153,
+    "amb": 6153
+   },
+   "state": {
+    "world": "coast",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "gulls"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-coast-spray",
+   "scene": "world:coast",
+   "world": "coast",
+   "t": 12.35,
+   "warmup": 30,
+   "seeds": {
+    "ev": 2154,
+    "amb": 6154
+   },
+   "state": {
+    "world": "coast",
+    "tod": "day",
+    "wx": "storm",
+    "forceEvent": "spray"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-coast-seal",
+   "scene": "world:coast",
+   "world": "coast",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2155,
+    "amb": 6155
+   },
+   "state": {
+    "world": "coast",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "seal"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-forest-deer",
+   "scene": "world:forest",
+   "world": "forest",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2156,
+    "amb": 6156
+   },
+   "state": {
+    "world": "forest",
+    "tod": "dusk",
+    "wx": "clear",
+    "forceEvent": "deer"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-forest-owl",
+   "scene": "world:forest",
+   "world": "forest",
+   "t": 12.35,
+   "warmup": 30,
+   "seeds": {
+    "ev": 2157,
+    "amb": 6157
+   },
+   "state": {
+    "world": "forest",
+    "tod": "night",
+    "wx": "clear",
+    "forceEvent": "owl"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-forest-squirrel",
+   "scene": "world:forest",
+   "world": "forest",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2158,
+    "amb": 6158
+   },
+   "state": {
+    "world": "forest",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "squirrel"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-forest-leaf",
+   "scene": "world:forest",
+   "world": "forest",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2159,
+    "amb": 6159
+   },
+   "state": {
+    "world": "forest",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "leaf"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-desert-hawk",
+   "scene": "world:desert",
+   "world": "desert",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2160,
+    "amb": 6160
+   },
+   "state": {
+    "world": "desert",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "hawk"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-desert-devil",
+   "scene": "world:desert",
+   "world": "desert",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2161,
+    "amb": 6161
+   },
+   "state": {
+    "world": "desert",
+    "tod": "day",
+    "wx": "clear",
+    "wind": 25,
+    "forceEvent": "devil"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-desert-coyote",
+   "scene": "world:desert",
+   "world": "desert",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2162,
+    "amb": 6162
+   },
+   "state": {
+    "world": "desert",
+    "tod": "dusk",
+    "wx": "clear",
+    "forceEvent": "coyote"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-desert-shoot",
+   "scene": "world:desert",
+   "world": "desert",
+   "t": 12.35,
+   "warmup": 10,
+   "seeds": {
+    "ev": 2163,
+    "amb": 6163
+   },
+   "state": {
+    "world": "desert",
+    "tod": "night",
+    "wx": "clear",
+    "forceEvent": "shoot"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-snowvillage-sled",
+   "scene": "world:snowvillage",
+   "world": "snowvillage",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2164,
+    "amb": 6164
+   },
+   "state": {
+    "world": "snowvillage",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "sled"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-snowvillage-puff",
+   "scene": "world:snowvillage",
+   "world": "snowvillage",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2165,
+    "amb": 6165
+   },
+   "state": {
+    "world": "snowvillage",
+    "tod": "dusk",
+    "wx": "clear",
+    "forceEvent": "puff"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-snowvillage-bird",
+   "scene": "world:snowvillage",
+   "world": "snowvillage",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2166,
+    "amb": 6166
+   },
+   "state": {
+    "world": "snowvillage",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "bird"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-snowvillage-win",
+   "scene": "world:snowvillage",
+   "world": "snowvillage",
+   "t": 12.35,
+   "warmup": 10,
+   "seeds": {
+    "ev": 2167,
+    "amb": 6167
+   },
+   "state": {
+    "world": "snowvillage",
+    "tod": "night",
+    "wx": "clear",
+    "forceEvent": "win"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-harbor-ferry",
+   "scene": "world:harbor",
+   "world": "harbor",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2168,
+    "amb": 6168
+   },
+   "state": {
+    "world": "harbor",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "ferry"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-harbor-cars",
+   "scene": "world:harbor",
+   "world": "harbor",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2169,
+    "amb": 6169
+   },
+   "state": {
+    "world": "harbor",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "cars"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-harbor-cormorant",
+   "scene": "world:harbor",
+   "world": "harbor",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2170,
+    "amb": 6170
+   },
+   "state": {
+    "world": "harbor",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "cormorant"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-farm-tractor",
+   "scene": "world:farm",
+   "world": "farm",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2171,
+    "amb": 6171
+   },
+   "state": {
+    "world": "farm",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "tractor"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-farm-cat",
+   "scene": "world:farm",
+   "world": "farm",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2172,
+    "amb": 6172
+   },
+   "state": {
+    "world": "farm",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "cat"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-farm-crows",
+   "scene": "world:farm",
+   "world": "farm",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2173,
+    "amb": 6173
+   },
+   "state": {
+    "world": "farm",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "crows"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-farm-owl",
+   "scene": "world:farm",
+   "world": "farm",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2174,
+    "amb": 6174
+   },
+   "state": {
+    "world": "farm",
+    "tod": "night",
+    "wx": "clear",
+    "forceEvent": "owl"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-orbit-meteor",
+   "scene": "world:orbit",
+   "world": "orbit",
+   "t": 12.35,
+   "warmup": 10,
+   "seeds": {
+    "ev": 2175,
+    "amb": 6175
+   },
+   "state": {
+    "world": "orbit",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "meteor"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-orbit-sat",
+   "scene": "world:orbit",
+   "world": "orbit",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2176,
+    "amb": 6176
+   },
+   "state": {
+    "world": "orbit",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "sat"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-orbit-thruster",
+   "scene": "world:orbit",
+   "world": "orbit",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2177,
+    "amb": 6177
+   },
+   "state": {
+    "world": "orbit",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "thruster"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-orbit-lightning",
+   "scene": "world:orbit",
+   "world": "orbit",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2178,
+    "amb": 6178
+   },
+   "state": {
+    "world": "orbit",
+    "tod": "day",
+    "wx": "storm",
+    "forceEvent": "lightning"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-orbit-comet",
+   "scene": "world:orbit",
+   "world": "orbit",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2179,
+    "amb": 6179
+   },
+   "state": {
+    "world": "orbit",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "comet"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-reef-turtle",
+   "scene": "world:reef",
+   "world": "reef",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2180,
+    "amb": 6180
+   },
+   "state": {
+    "world": "reef",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "turtle"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-reef-school",
+   "scene": "world:reef",
+   "world": "reef",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2181,
+    "amb": 6181
+   },
+   "state": {
+    "world": "reef",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "school"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-reef-bubbles",
+   "scene": "world:reef",
+   "world": "reef",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2182,
+    "amb": 6182
+   },
+   "state": {
+    "world": "reef",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "bubbles"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-reef-ray",
+   "scene": "world:reef",
+   "world": "reef",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2183,
+    "amb": 6183
+   },
+   "state": {
+    "world": "reef",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "ray"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-reef-whale",
+   "scene": "world:reef",
+   "world": "reef",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2184,
+    "amb": 6184
+   },
+   "state": {
+    "world": "reef",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "whale"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-tide-swell",
+   "scene": "world:tide",
+   "world": "tide",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2185,
+    "amb": 6185
+   },
+   "state": {
+    "world": "tide",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "swell"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-tide-eddy",
+   "scene": "world:tide",
+   "world": "tide",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2186,
+    "amb": 6186
+   },
+   "state": {
+    "world": "tide",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "eddy"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-tide-glint",
+   "scene": "world:tide",
+   "world": "tide",
+   "t": 12.35,
+   "warmup": 30,
+   "seeds": {
+    "ev": 2187,
+    "amb": 6187
+   },
+   "state": {
+    "world": "tide",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "glint"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-tide-moonpool",
+   "scene": "world:tide",
+   "world": "tide",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2188,
+    "amb": 6188
+   },
+   "state": {
+    "world": "tide",
+    "tod": "night",
+    "wx": "clear",
+    "forceEvent": "moonpool"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-coral-bloom",
+   "scene": "world:coral",
+   "world": "coral",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2189,
+    "amb": 6189
+   },
+   "state": {
+    "world": "coral",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "bloom"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-coral-wipe",
+   "scene": "world:coral",
+   "world": "coral",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2190,
+    "amb": 6190
+   },
+   "state": {
+    "world": "coral",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "wipe"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-coral-pulse",
+   "scene": "world:coral",
+   "world": "coral",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2191,
+    "amb": 6191
+   },
+   "state": {
+    "world": "coral",
+    "tod": "day",
+    "wx": "storm",
+    "forceEvent": "pulse"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-weave-road",
+   "scene": "world:weave",
+   "world": "weave",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2192,
+    "amb": 6192
+   },
+   "state": {
+    "world": "weave",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "road"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-weave-cascade",
+   "scene": "world:weave",
+   "world": "weave",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2193,
+    "amb": 6193
+   },
+   "state": {
+    "world": "weave",
+    "tod": "day",
+    "wx": "storm",
+    "forceEvent": "cascade"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-weave-knot",
+   "scene": "world:weave",
+   "world": "weave",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2194,
+    "amb": 6194
+   },
+   "state": {
+    "world": "weave",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "knot"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-flow-gust",
+   "scene": "world:flow",
+   "world": "flow",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2195,
+    "amb": 6195
+   },
+   "state": {
+    "world": "flow",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "gust"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-flow-vortex",
+   "scene": "world:flow",
+   "world": "flow",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2196,
+    "amb": 6196
+   },
+   "state": {
+    "world": "flow",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "vortex"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-flow-lantern",
+   "scene": "world:flow",
+   "world": "flow",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2197,
+    "amb": 6197
+   },
+   "state": {
+    "world": "flow",
+    "tod": "dusk",
+    "wx": "clear",
+    "forceEvent": "lantern"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-lamp-merge",
+   "scene": "world:lamp",
+   "world": "lamp",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2198,
+    "amb": 6198
+   },
+   "state": {
+    "world": "lamp",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "merge"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-lamp-bubble",
+   "scene": "world:lamp",
+   "world": "lamp",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2199,
+    "amb": 6199
+   },
+   "state": {
+    "world": "lamp",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "bubble"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-lamp-settle",
+   "scene": "world:lamp",
+   "world": "lamp",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2200,
+    "amb": 6200
+   },
+   "state": {
+    "world": "lamp",
+    "tod": "night",
+    "wx": "clear",
+    "forceEvent": "settle"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-alpine-eagle",
+   "scene": "world:alpine",
+   "world": "alpine",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2201,
+    "amb": 6201
+   },
+   "state": {
+    "world": "alpine",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "eagle"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-alpine-avalanche",
+   "scene": "world:alpine",
+   "world": "alpine",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2202,
+    "amb": 6202
+   },
+   "state": {
+    "world": "alpine",
+    "tod": "day",
+    "wx": "snow",
+    "forceEvent": "avalanche"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-alpine-marmot",
+   "scene": "world:alpine",
+   "world": "alpine",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2203,
+    "amb": 6203
+   },
+   "state": {
+    "world": "alpine",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "marmot"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-alpine-ibex",
+   "scene": "world:alpine",
+   "world": "alpine",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2204,
+    "amb": 6204
+   },
+   "state": {
+    "world": "alpine",
+    "tod": "dusk",
+    "wx": "clear",
+    "forceEvent": "ibex"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-rail-freight",
+   "scene": "world:rail",
+   "world": "rail",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2205,
+    "amb": 6205
+   },
+   "state": {
+    "world": "rail",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "freight"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-rail-tumble",
+   "scene": "world:rail",
+   "world": "rail",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2206,
+    "amb": 6206
+   },
+   "state": {
+    "world": "rail",
+    "tod": "day",
+    "wx": "storm",
+    "forceEvent": "tumble"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-rail-heat",
+   "scene": "world:rail",
+   "world": "rail",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2207,
+    "amb": 6207
+   },
+   "state": {
+    "world": "rail",
+    "tod": "day",
+    "wx": "storm",
+    "forceEvent": "heat"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-rail-pheasant",
+   "scene": "world:rail",
+   "world": "rail",
+   "t": 12.35,
+   "warmup": 30,
+   "seeds": {
+    "ev": 2208,
+    "amb": 6208
+   },
+   "state": {
+    "world": "rail",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "pheasant"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-terrace-heron",
+   "scene": "world:terrace",
+   "world": "terrace",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2209,
+    "amb": 6209
+   },
+   "state": {
+    "world": "terrace",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "heron"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-terrace-dragonfly",
+   "scene": "world:terrace",
+   "world": "terrace",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2210,
+    "amb": 6210
+   },
+   "state": {
+    "world": "terrace",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "dragonfly"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-terrace-firefly",
+   "scene": "world:terrace",
+   "world": "terrace",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2211,
+    "amb": 6211
+   },
+   "state": {
+    "world": "terrace",
+    "tod": "night",
+    "wx": "clear",
+    "forceEvent": "firefly"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-marsh-duck",
+   "scene": "world:marsh",
+   "world": "marsh",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2212,
+    "amb": 6212
+   },
+   "state": {
+    "world": "marsh",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "duck"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-marsh-frog",
+   "scene": "world:marsh",
+   "world": "marsh",
+   "t": 12.35,
+   "warmup": 20,
+   "seeds": {
+    "ev": 2213,
+    "amb": 6213
+   },
+   "state": {
+    "world": "marsh",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "frog"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-marsh-geese",
+   "scene": "world:marsh",
+   "world": "marsh",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2214,
+    "amb": 6214
+   },
+   "state": {
+    "world": "marsh",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "geese"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-marsh-mist",
+   "scene": "world:marsh",
+   "world": "marsh",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2215,
+    "amb": 6215
+   },
+   "state": {
+    "world": "marsh",
+    "tod": "night",
+    "wx": "clear",
+    "haze": 0.5,
+    "forceEvent": "mist"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-aurora-corona",
+   "scene": "world:aurora",
+   "world": "aurora",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2216,
+    "amb": 6216
+   },
+   "state": {
+    "world": "aurora",
+    "tod": "night",
+    "wx": "clear",
+    "forceEvent": "corona"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-aurora-fox",
+   "scene": "world:aurora",
+   "world": "aurora",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2217,
+    "amb": 6217
+   },
+   "state": {
+    "world": "aurora",
+    "tod": "day",
+    "wx": "clear",
+    "forceEvent": "fox"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-aurora-moose",
+   "scene": "world:aurora",
+   "world": "aurora",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2218,
+    "amb": 6218
+   },
+   "state": {
+    "world": "aurora",
+    "tod": "dusk",
+    "wx": "clear",
+    "forceEvent": "moose"
+   },
+   "opts": {}
+  },
+  {
+   "id": "ev-aurora-sat",
+   "scene": "world:aurora",
+   "world": "aurora",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 2219,
+    "amb": 6219
+   },
+   "state": {
+    "world": "aurora",
+    "tod": "night",
+    "wx": "clear",
+    "forceEvent": "sat"
    },
    "opts": {}
   }
