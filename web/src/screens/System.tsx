@@ -258,7 +258,7 @@ function LivingWindow({ unit }: { unit: string }) {
       if (r.data) { setLw(r.data); st.set({ toast: 'Saved' }); } else setErr(errorText('generic', r.response.status, unit));
     } catch { setErr(errorText('generic', 'network', unit)); }
   };
-  const rot = lw.rotation;
+  const rot = lw.rotation ?? { mode: 'fixed' as const, fixed_world: 'skyline', pool: [], seasons: { winter: [], spring: [], summer: [], autumn: [] } };
   const setRot = (p: Partial<typeof rot>) => void put({ rotation: { ...rot, ...p } });
   return (
     <Group title="Living Window">
