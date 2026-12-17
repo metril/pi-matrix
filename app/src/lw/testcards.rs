@@ -114,7 +114,7 @@ fn seam(cv: &mut Canvas, t: f64) {
     let right = TextOpts::default();
     // Text hugs the gap from both sides; nothing may cross x=63/64.
     for (font, s, y) in [
-        (FontId::Mote, "NEAR GAP", 3.0),
+        (FontId::Mote, "SEAM", 3.0),
         (FontId::Glyph, "0123456789", 13.0),
         (FontId::Mote, "MWMWMW", 24.0),
     ] {
@@ -150,36 +150,45 @@ fn floor(cv: &mut Canvas) {
 }
 
 fn palette(cv: &mut Canvas) {
-    let sw: [Rgb; 24] = [
-        p::VOID,
-        p::STRUCTURE,
-        p::SKYLINE,
-        p::TEXT,
-        p::TEXT2,
-        p::ACCENT,
-        p::OK,
-        p::WARN,
-        p::DANGER,
-        p::SUN,
-        p::DUSK1,
-        p::DUSK2,
-        p::DAY1,
-        p::DAY2,
-        p::NIGHT1,
-        p::NIGHT2,
-        p::CLOUD,
-        p::SHADE,
-        p::RAIN,
-        p::MOON,
-        p::GLOW,
-        p::STRUCTURE,
-        p::SKYLINE,
-        p::TEXT,
+    let sw: [(Rgb, &str); 21] = [
+        (p::VOID, "VOD"),
+        (p::STRUCTURE, "STR"),
+        (p::SKYLINE, "SKY"),
+        (p::TEXT, "TXT"),
+        (p::TEXT2, "TX2"),
+        (p::ACCENT, "ACC"),
+        (p::OK, "OK"),
+        (p::WARN, "WRN"),
+        (p::DANGER, "DNG"),
+        (p::SUN, "SUN"),
+        (p::DUSK1, "DK1"),
+        (p::DUSK2, "DK2"),
+        (p::DAY1, "DY1"),
+        (p::DAY2, "DY2"),
+        (p::NIGHT1, "NT1"),
+        (p::NIGHT2, "NT2"),
+        (p::CLOUD, "CLD"),
+        (p::SHADE, "SHD"),
+        (p::RAIN, "RN"),
+        (p::MOON, "MON"),
+        (p::GLOW, "GLW"),
     ];
-    for (i, c) in sw.iter().enumerate() {
-        let (cx, cy) = ((i % 8) * 16, (i / 8) * 21);
-        cv.rect(cx as f64, cy as f64, 16, 21, *c, 1.0);
+    let o = TextOpts::default();
+    // 16px cells: four per panel, so nothing crosses the seam.
+    for (i, (c, lbl)) in sw.iter().enumerate() {
+        let (cx, cy) = (((i % 8) * 16) as f64, ((i / 8) * 14) as f64);
+        cv.rect(cx, cy, 16, 14, *c, 1.0);
+        let lum = 0.3 * c[0] as f64 + 0.59 * c[1] as f64 + 0.11 * c[2] as f64;
+        let ink = if lum > 110.0 {
+            [0, 0, 0]
+        } else {
+            [255, 255, 255]
+        };
+        text(cv, FontId::Mote, lbl, cx + 2.0, cy + 4.0, ink, &o);
     }
+    text(cv, FontId::Mote, "TEXT Aa09", 2.0, 46.0, p::TEXT, &o);
+    text(cv, FontId::Mote, "TEXT2 Aa09", 66.0, 46.0, p::TEXT2, &o);
+    text(cv, FontId::Mote, "STR+SKY BESIDE", 2.0, 54.0, p::TEXT2, &o);
 }
 
 fn sky(cv: &mut Canvas) {
@@ -233,17 +242,17 @@ fn clock(cv: &mut Canvas, t: f64, user: &ClockCfg, now: &NightClock) {
                 lead0: true,
                 ..steady
             },
-            "LEAD 0",
+            "LEAD0",
         ),
         (
             ClockCfg {
                 seconds: true,
                 ..steady
             },
-            "SECONDS",
+            "SEC",
         ),
         (blink, "BLINK"),
-        (steady, "SYNC DOT"),
+        (steady, "NO SYNC DOT"),
     ];
     let ph = (m::floor(t / CLOCK_HOLD).max(0.0) as usize) % variants.len();
     let (cfg, lbl) = &variants[ph];
@@ -281,6 +290,9 @@ fn strip_map(cv: &mut Canvas, t: f64) {
     for i in 0..=STRIPN {
         cv.px((i * W / STRIPN) as f64, 63.0, p::TEXT2, 1.0);
     }
+    let o = TextOpts::default();
+    text(cv, FontId::Mote, "STRIP LED", 2.0, 2.0, p::TEXT, &o);
+    text(cv, FontId::Mote, "FOLLOWS BAR", 66.0, 2.0, p::TEXT, &o);
 }
 
 #[cfg(test)]
