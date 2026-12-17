@@ -10,6 +10,7 @@ pub mod fanlink;
 pub mod fanlogic;
 pub mod hw;
 pub mod library;
+pub mod lw;
 pub mod media;
 pub mod models;
 pub mod pages;
