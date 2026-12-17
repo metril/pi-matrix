@@ -1,7 +1,7 @@
 //! Test cards (seam, floor, palette, sky, fonts, clock, night, strip-map), shown on request only.
 
 use super::gfx::canvas::{strip_fill, Canvas, H, STRIPN, W};
-use super::gfx::color::{from_lab, hex, p, Rgb};
+use super::gfx::color::{hex, p, Rgb};
 use super::gfx::font::{
     draw_clock, marquee, text, Align, ClockCfg, ClockOpts, Colon, FontId, TextOpts,
 };
@@ -129,16 +129,22 @@ fn seam(cv: &mut Canvas, t: f64) {
     }
 }
 
-/// OKLab lightness rows 0.18..0.30 and a black row; labels sit right of the swatches.
+/// Grey rows at sRGB 48..96 (step 8) and a black row; labels give the sRGB value.
 fn floor(cv: &mut Canvas) {
     let o = TextOpts::default();
-    for k in 0..7 {
-        let l = 0.18 + 0.02 * k as f64;
-        let c = from_lab([l, 0.0, 0.0]);
-        let y = (k * 8) as f64;
-        cv.rect(0.0, y, 100, 8, c, 1.0);
-        let lbl = format!("L{:02}", m::round(l * 100.0) as i32);
-        text(cv, FontId::Mote, &lbl, 106.0, y + 1.0, p::TEXT2, &o);
+    for k in 0..7u8 {
+        let v = 48 + 8 * k;
+        let y = (k as usize * 8) as f64;
+        cv.rect(0.0, y, 100, 8, [v, v, v], 1.0);
+        text(
+            cv,
+            FontId::Mote,
+            &format!("{v}"),
+            106.0,
+            y + 1.0,
+            p::TEXT2,
+            &o,
+        );
     }
     text(cv, FontId::Mote, "BLK", 106.0, 57.0, p::TEXT2, &o);
 }
