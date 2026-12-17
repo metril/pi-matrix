@@ -595,6 +595,9 @@ pub struct LwSettings {
     /// Which world the weather scene shows. Omitted from settings.json while default.
     #[serde(skip_serializing_if = "LwRotation::is_default")]
     pub rotation: LwRotation,
+    /// Perceptual floor (OKLab L) for dark pixels. Omitted from settings.json while default.
+    #[serde(skip_serializing_if = "LwFloor::is_default")]
+    pub floor: LwFloor,
     /// Typical dryer run in minutes (1-600, default 60). Omitted from settings.json while default.
     #[serde(skip_serializing_if = "is_default_dryer_min")]
     pub dryer_typical_min: u32,
@@ -605,6 +608,40 @@ pub const DRYER_TYPICAL_MIN: u32 = 60;
 
 fn is_default_dryer_min(v: &u32) -> bool {
     *v == DRYER_TYPICAL_MIN
+}
+
+/// Perceptual floor per mode (0.0-0.8).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct LwFloor {
+    pub day: f64,
+    pub night: f64,
+}
+
+impl Default for LwFloor {
+    fn default() -> Self {
+        Self {
+            day: 0.22,
+            night: 0.22,
+        }
+    }
+}
+
+impl LwFloor {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Validate for LwFloor {
+    fn validate(&self) -> Result<(), FieldError> {
+        for (f, v) in [("day", self.day), ("night", self.night)] {
+            if !(0.0..=0.8).contains(&v) {
+                return Err(FieldError::new(f, "must be 0 to 0.8"));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// How the world changes (always at a Home loop boundary).
@@ -780,6 +817,7 @@ impl Default for LwSettings {
             time: LwTime::default(),
             rotation: LwRotation::default(),
             dryer_typical_min: DRYER_TYPICAL_MIN,
+            floor: LwFloor::default(),
         }
     }
 }
@@ -816,6 +854,7 @@ impl Validate for LwSettings {
         }
         self.time.validate().map_err(|e| e.under("time"))?;
         self.rotation.validate().map_err(|e| e.under("rotation"))?;
+        self.floor.validate().map_err(|e| e.under("floor"))?;
         Ok(())
     }
 }
@@ -843,6 +882,19 @@ impl Validate for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lw_floor_validation_and_default_omitted() {
+        let mut s = LwSettings::default();
+        assert!(!serde_json::to_string(&s).unwrap().contains("floor"));
+        s.floor.night = 0.3;
+        assert!(serde_json::to_string(&s).unwrap().contains("floor"));
+        assert!(s.validate().is_ok());
+        for bad in [-0.01, 0.81, f64::NAN, f64::INFINITY] {
+            s.floor.day = bad;
+            assert_eq!(s.validate().unwrap_err().field, "floor.day");
+        }
+    }
 
     #[test]
     fn lw_rotation_validation_and_default_omitted() {
