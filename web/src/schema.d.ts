@@ -971,6 +971,11 @@ export interface components {
              */
             panel_curve: components["schemas"]["PanelCurvePoint"][];
             /**
+             * @description Re-send panel chip config every reinit interval; off keeps only the re-send after a supply dip.
+             * @default true
+             */
+            panel_reinit: boolean;
+            /**
              * Format: float
              * @default 1.5
              */
@@ -1089,6 +1094,7 @@ export interface components {
              *           "brightness_pct": 100
              *         }
              *       ],
+             *       "panel_reinit": true,
              *       "pi_reserve_a": 1.5,
              *       "strip_ma_per_led": 60
              *     }
