@@ -73,3 +73,5 @@ textarea.inp.mono{font-size:13px}
 .meter.ind i{width:40%;animation:ind 1.2s ease-in-out infinite alternate}
 @keyframes ind{to{transform:translateX(150%)}}
 @media (prefers-reduced-motion:reduce){.meter.ind i{animation:none}}
+.wlist{margin:8px 0;padding:8px 0;border-top:1px solid var(--surface-2)}.wlist summary{cursor:pointer;font:var(--t-body);display:flex;gap:8px;align-items:center}
+.wgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:4px 12px;margin:8px 0}.wopt{display:flex;gap:8px;align-items:center;font:var(--t-small);min-height:32px}
