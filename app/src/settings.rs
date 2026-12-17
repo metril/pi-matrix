@@ -123,6 +123,11 @@ impl SettingsStore {
         }
     }
 
+    /// Whether the periodic panel re-send is enabled (no clone).
+    pub fn panel_reinit(&self) -> bool {
+        lock(&self.current).power.panel_reinit
+    }
+
     pub fn get(&self) -> Settings {
         lock(&self.current).clone()
     }
@@ -352,12 +357,14 @@ mod tests {
         let p = v["power"].as_object_mut().unwrap();
         p.remove("panel_curve");
         p.remove("limiter_enabled");
+        p.remove("panel_reinit");
         p.insert("full_white_a_per_panel".into(), 4.0.into());
         p.insert("j1_budget_a".into(), 6.5.into());
         fs::write(dir.path().join("settings.json"), v.to_string()).unwrap();
         let s = SettingsStore::open(dir.path()).get();
         assert_eq!(s.power.panel_curve, crate::models::default_panel_curve());
         assert!(s.power.limiter_enabled);
+        assert!(s.power.panel_reinit);
         assert_eq!(s.power.j1_budget_a, 6.5);
         assert!(!dir.path().join("settings.json.bad").exists());
         let out = serde_json::to_value(&s).unwrap();
