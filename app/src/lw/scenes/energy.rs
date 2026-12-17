@@ -26,6 +26,27 @@ const ESEG_COL: [Rgb; 7] = [
     hex("#ff5fa2"),
     hex("#6fd04a"),
 ];
+/// Runtime circuit palette, by circuit identity (position in the configured list), not watts rank.
+/// OKLCh source (hue, L, C): 25/.76/.143, 76.4/.73/.153, 127.9/.77/.17, 179.3/.74/.135,
+/// 230.7/.72/.144, 282.1/.78/.114, 333.6/.75/.17; hues 360/7 apart, C reduced until in sRGB.
+const RT_COL: [Rgb; 7] = [
+    hex("#ff8a82"),
+    hex("#dd9800"),
+    hex("#95c842"),
+    hex("#00c6ad"),
+    hex("#05b3ed"),
+    hex("#acaeff"),
+    hex("#ec81db"),
+];
+/// Segment/swatch colour: REF demo by bar index, runtime by circuit identity.
+fn circ_col(v: &EnergyView, i: usize) -> Rgb {
+    let c = v.circuits[i].ci % MAX_CIRC;
+    if v.legend {
+        RT_COL[c]
+    } else {
+        ESEG_COL[c]
+    }
+}
 /// Runtime: circuits shown on the bar.
 const MAX_CIRC: usize = 7;
 /// Legend rows (Mote text top y) under the runtime bar.
@@ -59,6 +80,8 @@ pub struct EnergyCircuit {
     /// Label candidates, longest first (REF `lab`); a `"<first> <w>"` form is tried before them.
     pub labels: Vec<String>,
     pub w: f64,
+    /// Colour identity: position in the configured circuit list (stable across watts rank).
+    pub ci: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -116,9 +139,11 @@ impl EnergyView {
         let circuits: Vec<EnergyCircuit> = ws
             .iter()
             .zip(ESEG_LAB)
-            .map(|(&w, l)| EnergyCircuit {
+            .enumerate()
+            .map(|(ci, (&w, l))| EnergyCircuit {
                 labels: l.iter().map(|s| s.to_string()).collect(),
                 w,
+                ci,
             })
             .collect();
         let total_w: f64 = ws.iter().sum();
@@ -156,9 +181,11 @@ impl EnergyView {
             .circuits
             .iter()
             .take(MAX_CIRC)
-            .map(|c| EnergyCircuit {
+            .enumerate()
+            .map(|(ci, c)| EnergyCircuit {
                 labels: label_options(&c.label),
                 w: c.w.unwrap_or(0.0).max(0.0),
+                ci,
             })
             .collect();
         let mut circuits = circuits;
@@ -520,7 +547,7 @@ fn render_with(cv: &mut Canvas, t: f64, v: &EnergyView, lay: &Layout) {
     for (i, &(e0, e1)) in edges.iter().enumerate() {
         let x0 = e0;
         let x1 = e1 - if i < n - 1 { 1.0 } else { 0.0 };
-        let cc = ESEG_COL[i];
+        let cc = circ_col(v, i);
         cv.rect(x0, bya, (x1 - x0) as i32, bh, scl(cc, 0.9 * dim), 1.0);
         cv.hl(x0, bya, (x1 - x0) as i32, scl(cc, dim), 1.0);
         cv.hl(
@@ -549,7 +576,7 @@ fn render_with(cv: &mut Canvas, t: f64, v: &EnergyView, lay: &Layout) {
         }
     }
     for it in &lay.legend {
-        let cc = ESEG_COL[it.idx];
+        let cc = circ_col(v, it.idx);
         let y = LEG_Y[it.row];
         cv.rect(it.x, y + 1.0, SW_W as i32, 3, scl(cc, 0.95 * dim), 1.0);
         mote(
@@ -758,9 +785,11 @@ mod tests {
         v.circuits = labels
             .iter()
             .zip(ws)
-            .map(|(l, &w)| EnergyCircuit {
+            .enumerate()
+            .map(|(ci, (l, &w))| EnergyCircuit {
                 labels: label_options(l),
                 w,
+                ci,
             })
             .collect();
         v.total_w = ws.iter().sum();
@@ -993,6 +1022,46 @@ mod tests {
                 // 10 s at <= 3 Hz (+1 for the initial edge).
                 assert!(edges <= 31, "{w} W led {led}: {edges}");
             }
+        }
+    }
+
+    #[test]
+    fn rt_palette_separated_and_identity_stable() {
+        use crate::lw::gfx::color::to_lab;
+        let lab: Vec<[f64; 3]> = RT_COL.iter().map(|&c| to_lab(c)).collect();
+        let mut hues: Vec<f64> = lab
+            .iter()
+            .map(|l| l[2].atan2(l[1]).to_degrees().rem_euclid(360.0))
+            .collect();
+        for i in 0..7 {
+            for j in i + 1..7 {
+                let d = ((lab[i][0] - lab[j][0]).powi(2)
+                    + (lab[i][1] - lab[j][1]).powi(2)
+                    + (lab[i][2] - lab[j][2]).powi(2))
+                .sqrt();
+                assert!(d >= 0.12, "dE {i}-{j} = {d}");
+            }
+        }
+        hues.sort_by(|a, b| a.total_cmp(b));
+        for k in 0..7 {
+            let nx = if k == 6 { hues[0] + 360.0 } else { hues[k + 1] };
+            assert!(nx - hues[k] >= 45.0, "hue gap {k}: {}", nx - hues[k]);
+        }
+        for c in RT_COL {
+            for bg in [p::TEXT, p::TEXT2, p::VOID, BUS, BUS_OUT] {
+                let (a, b) = (to_lab(c), to_lab(bg));
+                let d =
+                    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+                assert!(d >= 0.1, "{c:?} vs {bg:?}: {d}");
+            }
+        }
+        let a = rt_view(&["SRV1", "SRV2", "DSK1"], &[500.0, 300.0, 100.0]);
+        let mut b = a.clone();
+        b.circuits[0].w = 10.0;
+        b.circuits[2].w = 900.0;
+        for (i, &c) in RT_COL.iter().enumerate().take(3) {
+            assert_eq!(circ_col(&a, i), circ_col(&b, i));
+            assert_eq!(circ_col(&a, i), c);
         }
     }
 }
