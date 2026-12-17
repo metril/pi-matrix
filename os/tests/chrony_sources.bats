@@ -28,9 +28,14 @@ server b.example iburst
 server 10.0.0.1 iburst" ]
 }
 
-@test "empty_lists_give_empty_file" {
+@test "empty_lists_fall_back_to_seed" {
   echo '{"living_window":{"time":{"primary":[],"backup":[]}}}' >"$S"
-  run "$X"; [ "$status" -eq 0 ]; [ ! -s "$OUT" ]
+  run "$X"; [ "$status" -eq 0 ]; seeded
+}
+
+@test "only_invalid_hosts_fall_back_to_seed" {
+  echo '{"living_window":{"time":{"primary":["a b"],"backup":"nope"}}}' >"$S"
+  run "$X"; [ "$status" -eq 0 ]; seeded
 }
 
 @test "missing_array_is_empty" {
@@ -54,6 +59,7 @@ server 5 iburst prefer" ]
 
 @test "chrony_conf_has_no_disk_or_default_servers" {
   c=$T/../board/rootfs-overlay/etc/chrony.conf
-  ! grep -Eq 'driftfile|dumpdir|logdir|rtc|pool|^server' <(grep -v '^#' "$c")
+  run grep -Eq 'driftfile|dumpdir|logdir|rtc|pool|^server' <(grep -v '^#' "$c")
+  [ "$status" -ne 0 ]
   grep -q '^sourcedir /run/chrony.d' "$c"
 }

@@ -1,5 +1,7 @@
 #!/bin/sh
-# Write chrony sources from living_window.time in settings.json (seeded with Google time when unset).
+# Write chrony sources from living_window.time in settings.json.
+# The seed (Google time, what timesyncd used before) is used when the field is unset or when no
+# valid server remains: without an RTC the unit must never boot with no sources.
 # Always exits 0: a bad settings file must not keep chrony down.
 # shellcheck source=lib.sh source-path=SCRIPTDIR
 . "$(dirname "$0")/lib.sh"
@@ -12,12 +14,11 @@ mkdir -p "$d" || exit 0
 if [ -f "$s" ] && jq -e '.living_window.time | type == "object"' "$s" >/dev/null 2>&1; then
   primary=$(jq -r '(.living_window.time.primary // [])[]? | strings' "$s" 2>/dev/null)
   backup=$(jq -r '(.living_window.time.backup // [])[]? | strings' "$s" 2>/dev/null)
-else
-  primary=time1.google.com
-  backup="time2.google.com
+fi
+seed_primary=time1.google.com
+seed_backup="time2.google.com
 time3.google.com
 time4.google.com"
-fi
 
 emit() { # emit <max> <suffix>; hosts on stdin
   n=0
@@ -32,5 +33,12 @@ emit() { # emit <max> <suffix>; hosts on stdin
 {
   printf '%s\n' "$primary" | emit 4 ' prefer'
   printf '%s\n' "$backup" | emit 8 ''
-} >"$out.tmp" && mv "$out.tmp" "$out"
+} >"$out.tmp" || exit 0
+if [ ! -s "$out.tmp" ]; then
+  {
+    printf '%s\n' "$seed_primary" | emit 4 ' prefer'
+    printf '%s\n' "$seed_backup" | emit 8 ''
+  } >"$out.tmp" || exit 0
+fi
+mv "$out.tmp" "$out"
 exit 0
