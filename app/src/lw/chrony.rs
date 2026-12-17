@@ -65,9 +65,56 @@ pub fn apply(t: &LwTime) {
         });
 }
 
+/// Removes `dir/dhcp-*.sources`; returns whether any were deleted.
+pub fn remove_dhcp_sources(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let mut any = false;
+    for e in rd.flatten() {
+        let n = e.file_name();
+        let n = n.to_string_lossy();
+        if n.starts_with("dhcp-")
+            && n.ends_with(".sources")
+            && std::fs::remove_file(e.path()).is_ok()
+        {
+            any = true;
+        }
+    }
+    any
+}
+
+/// `dhcp_backups` switched off: drop DHCP-provided sources now (background). Switching it
+/// on needs nothing here; the OS dispatcher reads the setting at the next DHCP lease event.
+pub fn dhcp_backups_off() {
+    let _ = std::thread::Builder::new()
+        .name("lw-chrony-dhcp".into())
+        .spawn(|| {
+            if remove_dhcp_sources(Path::new(DIR)) {
+                super::time::run_timeout("chronyc", &["reload", "sources"]);
+            }
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removes_only_dhcp_sources() {
+        let d = tempfile::tempdir().unwrap();
+        for f in [
+            "dhcp-eth0.sources",
+            "dhcp-wlan0.sources",
+            "pi-matrix.sources",
+        ] {
+            std::fs::write(d.path().join(f), "x").unwrap();
+        }
+        assert!(remove_dhcp_sources(d.path()));
+        assert!(!d.path().join("dhcp-eth0.sources").exists());
+        assert!(d.path().join("pi-matrix.sources").exists());
+        assert!(!remove_dhcp_sources(d.path()));
+    }
 
     #[test]
     fn renders_and_writes_once() {

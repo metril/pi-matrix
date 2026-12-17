@@ -717,6 +717,9 @@ impl AppState {
         if s.living_window.time != before.living_window.time {
             crate::lw::chrony::apply(&s.living_window.time);
         }
+        if before.living_window.time.dhcp_backups && !s.living_window.time.dhcp_backups {
+            crate::lw::chrony::dhcp_backups_off();
+        }
         if s.panel != before.panel {
             self.publish(Event::Panel(s.panel.clone()));
         }
