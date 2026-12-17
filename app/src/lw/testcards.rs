@@ -1,7 +1,7 @@
 //! Test cards (seam, floor, palette, sky, fonts, clock, night, strip-map), shown on request only.
 
 use super::gfx::canvas::{strip_fill, Canvas, H, STRIPN, W};
-use super::gfx::color::{from_lab, hex, p, Rgb};
+use super::gfx::color::{hex, p, Rgb};
 use super::gfx::font::{
     draw_clock, marquee, text, Align, ClockCfg, ClockOpts, Colon, FontId, TextOpts,
 };
@@ -59,7 +59,13 @@ impl Scene for Card {
                 lint: night::LINT,
                 nofloor: night::NOFLOOR,
             },
-            // The floor card must show the floor pass; the rest keep REF defaults.
+            // Raw rows: the floor pass and lint would lift every row to the floor and hide
+            // which ones are visible.
+            "floor" => SceneFlags {
+                nofloor: true,
+                lint: 0,
+                ..SceneFlags::default()
+            },
             _ => SceneFlags::default(),
         }
     }
@@ -108,7 +114,7 @@ fn seam(cv: &mut Canvas, t: f64) {
     let right = TextOpts::default();
     // Text hugs the gap from both sides; nothing may cross x=63/64.
     for (font, s, y) in [
-        (FontId::Mote, "NEAR GAP", 3.0),
+        (FontId::Mote, "SEAM", 3.0),
         (FontId::Glyph, "0123456789", 13.0),
         (FontId::Mote, "MWMWMW", 24.0),
     ] {
@@ -123,51 +129,66 @@ fn seam(cv: &mut Canvas, t: f64) {
     }
 }
 
-/// OKLab lightness rows 0.18..0.30 and a black row; labels sit right of the swatches.
+/// Grey rows at sRGB 48..96 (step 8) and a black row; labels give the sRGB value.
 fn floor(cv: &mut Canvas) {
     let o = TextOpts::default();
-    for k in 0..7 {
-        let l = 0.18 + 0.02 * k as f64;
-        let c = from_lab([l, 0.0, 0.0]);
-        let y = (k * 8) as f64;
-        cv.rect(0.0, y, 100, 8, c, 1.0);
-        let lbl = format!("L{:02}", m::round(l * 100.0) as i32);
-        text(cv, FontId::Mote, &lbl, 106.0, y + 1.0, p::TEXT2, &o);
+    for k in 0..7u8 {
+        let v = 48 + 8 * k;
+        let y = (k as usize * 8) as f64;
+        cv.rect(0.0, y, 100, 8, [v, v, v], 1.0);
+        text(
+            cv,
+            FontId::Mote,
+            &format!("{v}"),
+            106.0,
+            y + 1.0,
+            p::TEXT2,
+            &o,
+        );
     }
     text(cv, FontId::Mote, "BLK", 106.0, 57.0, p::TEXT2, &o);
 }
 
 fn palette(cv: &mut Canvas) {
-    let sw: [Rgb; 24] = [
-        p::VOID,
-        p::STRUCTURE,
-        p::SKYLINE,
-        p::TEXT,
-        p::TEXT2,
-        p::ACCENT,
-        p::OK,
-        p::WARN,
-        p::DANGER,
-        p::SUN,
-        p::DUSK1,
-        p::DUSK2,
-        p::DAY1,
-        p::DAY2,
-        p::NIGHT1,
-        p::NIGHT2,
-        p::CLOUD,
-        p::SHADE,
-        p::RAIN,
-        p::MOON,
-        p::GLOW,
-        p::STRUCTURE,
-        p::SKYLINE,
-        p::TEXT,
+    let sw: [(Rgb, &str); 21] = [
+        (p::VOID, "VOD"),
+        (p::STRUCTURE, "STR"),
+        (p::SKYLINE, "SKY"),
+        (p::TEXT, "TXT"),
+        (p::TEXT2, "TX2"),
+        (p::ACCENT, "ACC"),
+        (p::OK, "OK"),
+        (p::WARN, "WRN"),
+        (p::DANGER, "DNG"),
+        (p::SUN, "SUN"),
+        (p::DUSK1, "DK1"),
+        (p::DUSK2, "DK2"),
+        (p::DAY1, "DY1"),
+        (p::DAY2, "DY2"),
+        (p::NIGHT1, "NT1"),
+        (p::NIGHT2, "NT2"),
+        (p::CLOUD, "CLD"),
+        (p::SHADE, "SHD"),
+        (p::RAIN, "RN"),
+        (p::MOON, "MON"),
+        (p::GLOW, "GLW"),
     ];
-    for (i, c) in sw.iter().enumerate() {
-        let (cx, cy) = ((i % 8) * 16, (i / 8) * 21);
-        cv.rect(cx as f64, cy as f64, 16, 21, *c, 1.0);
+    let o = TextOpts::default();
+    // 16px cells: four per panel, so nothing crosses the seam.
+    for (i, (c, lbl)) in sw.iter().enumerate() {
+        let (cx, cy) = (((i % 8) * 16) as f64, ((i / 8) * 14) as f64);
+        cv.rect(cx, cy, 16, 14, *c, 1.0);
+        let lum = 0.3 * c[0] as f64 + 0.59 * c[1] as f64 + 0.11 * c[2] as f64;
+        let ink = if lum > 110.0 {
+            [0, 0, 0]
+        } else {
+            [255, 255, 255]
+        };
+        text(cv, FontId::Mote, lbl, cx + 2.0, cy + 4.0, ink, &o);
     }
+    text(cv, FontId::Mote, "TEXT Aa09", 2.0, 46.0, p::TEXT, &o);
+    text(cv, FontId::Mote, "TEXT2 Aa09", 66.0, 46.0, p::TEXT2, &o);
+    text(cv, FontId::Mote, "STR+SKY BESIDE", 2.0, 54.0, p::TEXT2, &o);
 }
 
 fn sky(cv: &mut Canvas) {
@@ -221,17 +242,17 @@ fn clock(cv: &mut Canvas, t: f64, user: &ClockCfg, now: &NightClock) {
                 lead0: true,
                 ..steady
             },
-            "LEAD 0",
+            "LEAD0",
         ),
         (
             ClockCfg {
                 seconds: true,
                 ..steady
             },
-            "SECONDS",
+            "SEC",
         ),
         (blink, "BLINK"),
-        (steady, "SYNC DOT"),
+        (steady, "NO SYNC DOT"),
     ];
     let ph = (m::floor(t / CLOCK_HOLD).max(0.0) as usize) % variants.len();
     let (cfg, lbl) = &variants[ph];
@@ -269,6 +290,9 @@ fn strip_map(cv: &mut Canvas, t: f64) {
     for i in 0..=STRIPN {
         cv.px((i * W / STRIPN) as f64, 63.0, p::TEXT2, 1.0);
     }
+    let o = TextOpts::default();
+    text(cv, FontId::Mote, "STRIP LED", 2.0, 2.0, p::TEXT, &o);
+    text(cv, FontId::Mote, "FOLLOWS BAR", 66.0, 2.0, p::TEXT, &o);
 }
 
 #[cfg(test)]
@@ -332,5 +356,12 @@ mod tests {
     fn night_card_scale_is_a_reduction() {
         let sc = make("night", ClockCfg::default(), NightClock::reference(0.0)).unwrap();
         assert!((sc.flags().bright - 0.15).abs() < 1e-9);
+    }
+
+    #[test]
+    fn floor_card_shows_raw_rows() {
+        let card = make("floor", ClockCfg::default(), NightClock::reference(0.0)).unwrap();
+        let f = card.flags();
+        assert!(f.nofloor && f.lint == 0);
     }
 }
