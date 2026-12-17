@@ -184,18 +184,14 @@ impl EnergyView {
     }
 }
 
-/// Label candidates, longest first: 5 characters down to 1.
+/// Runtime label: the whole text (max 5 chars), never shortened; omitted if no slot fits.
 fn label_options(label: &str) -> Vec<String> {
-    let up: Vec<char> = label.to_uppercase().chars().take(5).collect();
-    let mut out: Vec<String> = Vec::new();
-    for n in [up.len(), 3, 2, 1] {
-        let n = n.min(up.len());
-        let s: String = up[..n].iter().collect();
-        if !s.is_empty() && !out.contains(&s) {
-            out.push(s);
-        }
+    let s: String = label.to_uppercase().chars().take(5).collect();
+    if s.is_empty() {
+        vec![]
+    } else {
+        vec![s]
     }
-    out
 }
 
 pub struct EnergyScene {
@@ -639,7 +635,7 @@ mod tests {
                         .sum();
                     let crowded = need > 120.0;
                     for (i, s) in slots.iter().enumerate() {
-                        // Slivers (< 12 px) may be left unlabelled or abbreviated.
+                        // Omitted (never shortened) only when no whole-label slot exists.
                         let sliver = crowded || edges[i].1 - edges[i].0 < 12.0;
                         let Some((o, x)) = s else {
                             assert!(sliver, "{set:?} {ws:?} {i}");
@@ -647,7 +643,7 @@ mod tests {
                         };
                         let full = set[i].to_uppercase();
                         assert!(
-                            sliver || *o == full || o.starts_with(&format!("{full} ")),
+                            *o == full || o.starts_with(&format!("{full} ")),
                             "{set:?} {ws:?} n={n}: {o}"
                         );
                         let lw = measure(FontId::Mote, o, 1) as f64;
