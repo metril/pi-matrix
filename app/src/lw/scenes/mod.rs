@@ -169,6 +169,7 @@ pub fn render_frame(
     c: &mut FrameCtx,
     floor: f64,
     boost: f64,
+    spread: f64,
     memo: &mut FloorMemo,
 ) -> Vec<Rgb> {
     cv.clr();
@@ -180,6 +181,6 @@ pub fn render_frame(
     }
     let f = sc.flags();
     finish_frame(&mut cv.fb, f.lint);
-    floor_pass(&mut cv.fb, floor, boost, f.nofloor, memo);
+    floor_pass(&mut cv.fb, floor, boost, spread, f.nofloor, memo);
     sc.strip(cv)
 }

@@ -319,7 +319,7 @@ mod tests {
                     ev: &mut ev,
                     amb: &mut amb,
                 };
-                let strip = render_frame(sc.as_mut(), &mut cv, &mut c, 0.22, 1.0, &mut memo);
+                let strip = render_frame(sc.as_mut(), &mut cv, &mut c, 0.22, 1.0, 0.0, &mut memo);
                 assert_eq!(strip.len(), STRIPN);
                 // The fonts specimen is REF's own and spans the gap by design.
                 assert!(id == "fonts" || seamlog_take().is_empty(), "{id} t={t}");
