@@ -958,6 +958,19 @@ export interface components {
             /** @default [] */
             ups: components["schemas"]["LwUps"][];
         };
+        /** @description Perceptual floor per mode (0.0-0.8). */
+        LwFloor: {
+            /**
+             * Format: double
+             * @default 0.22
+             */
+            day: number;
+            /**
+             * Format: double
+             * @default 0.22
+             */
+            night: number;
+        };
         LwGarage: {
             /** @default  */
             label: string;
@@ -1173,6 +1186,14 @@ export interface components {
             dryer_typical_min: number;
             /** @default false */
             enabled: boolean;
+            /**
+             * @description Perceptual floor (OKLab L) for dark pixels. Omitted from settings.json while default.
+             * @default {
+             *       "day": 0.22,
+             *       "night": 0.22
+             *     }
+             */
+            floor: components["schemas"]["LwFloor"];
             /**
              * @default {
              *       "brightness_pct": 15,
