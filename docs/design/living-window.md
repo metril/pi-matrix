@@ -379,8 +379,9 @@ GET /lw/time -> {"synced": true, "source": "ntp|ptp|none", "state": "ok|unsynced
 - `enabled`
 - `site{lat,lon}`
 - `clock{h12,seconds,lead0,colon}`
-- `time{ntp_servers[],ptp{}}`
-- `rotation{mode,fixed_world,pool[],seasons{}}`
+- `time{primary[≤4], backup[≤8], dhcp_backups}`: seeded time1 / time2–4.google.com (see §7)
+- `temp_unit: auto|c|f` (default auto: follows HA's unit system, re-pushed on change; `/lw/state` carries `units{temp}`)
+- `rotation{mode,fixed_world,pool[],seasons{}}`: modes fixed (default, `skyline`), daily_shuffle, pool, seasons. Omitted from settings.json while default; `GET/PUT /lw/settings` always return it. Rotation progress is RAM-only.
 - `night{start,end,brightness_pct=15}`
 - `gallery{palette: fixed|adaptive, dither: bayer|fs}`
 - `images{allowed_hosts[]}`
@@ -397,7 +398,8 @@ GET /lw/time -> {"synced": true, "source": "ntp|ptp|none", "state": "ok|unsynced
   - When `entity_picture` changes, fetch the art with the existing `services._fetch_image` and `PUT /lw/images/now_playing`.
 - **select:**
   - The playlist select lists the built-in `lw-*` playlists too (`GET /playlists` returns them with `builtin: true`).
-  - New selects: rotation mode, fixed world, gallery palette, colon mode.
+  - New selects: world (a fixed world, or `rotation`), temperature unit (auto/c/f), media player (from the options-flow list), rotation mode, gallery palette, colon mode.
+  - Media players: the options flow takes one or more in priority order; the first one playing wins. Nothing hard-coded.
 - **switch:** enabled, 12h, seconds, leading zero.
 - **binary_sensor:** `time_synced`.
 - **sensor:** `clock_offset_ms`, `time_source`, `lw_scene`, `lw_world`.
@@ -416,7 +418,7 @@ GET /lw/time -> {"synced": true, "source": "ntp|ptp|none", "state": "ok|unsynced
 | washer.total_min | `sensor.washer_total_duration` |
 | dryer.running | `input_boolean.dryer_running` (`last_changed` → `since`) |
 | air.indoor_pm25 | `sensor.smartmi_air_purifier_pm2_5` |
-| air.outdoor_pm25 | `sensor.east_hartford_connecticut_usa_pm2_5` |
+| air.outdoor_pm25 | the outdoor air-quality integration's PM2.5 sensor (picked in the options flow; its ID contains a location, so never commit it) |
 | air.fan | `fan.airmega_400s` (`percentage`, `preset_mode`; has no PM2.5) |
 | energy.house_w | `sensor.house_power_w` |
 | energy.circuits | servers_1/2, desktop_1/2, apc, tv `*_electric_consumption_w`; appliances = `sensor.total_appliance_power_usage` |
