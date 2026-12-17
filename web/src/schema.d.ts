@@ -1324,12 +1324,18 @@ export interface components {
             brightness_scale: number;
             /** @description Running event of the world, if any. */
             event?: string | null;
+            /** @description Active P0 interrupts (`alarm|leak|battery`). */
+            p0?: string[];
+            /** @description Active P1 interrupts (`garage|window|event|laundry`). */
+            p1?: string[];
             playlist: string;
             /** Format: int32 */
             render_us_p50: number;
             /** Format: int32 */
             render_us_p99: number;
             scene: string;
+            /** @description Washer as the scheduler sees it: `idle|detecting|running|done`. */
+            washer?: string | null;
             world?: string | null;
         };
         /** @enum {string} */

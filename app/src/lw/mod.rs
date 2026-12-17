@@ -37,6 +37,7 @@ pub enum LwPlaylist {
     Auto,
     Home,
     Night,
+    Laundry,
 }
 
 /// What the Director is asked to show.
@@ -108,4 +109,13 @@ pub struct LwStatus {
     pub render_us_p50: u32,
     pub render_us_p99: u32,
     pub brightness_scale: f32,
+    /// Washer as the scheduler sees it: `idle|detecting|running|done`.
+    #[serde(default)]
+    pub washer: Option<String>,
+    /// Active P0 interrupts (`alarm|leak|battery`).
+    #[serde(default)]
+    pub p0: Vec<String>,
+    /// Active P1 interrupts (`garage|window|event|laundry`).
+    #[serde(default)]
+    pub p1: Vec<String>,
 }
