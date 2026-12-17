@@ -793,13 +793,70 @@ export interface components {
         /** @description Seconds since each block was received; `None` when absent. */
         LwAges: {
             /** Format: int64 */
+            air?: number | null;
+            /** Format: int64 */
+            calendar?: number | null;
+            /** Format: int64 */
+            dryer?: number | null;
+            /** Format: int64 */
+            energy?: number | null;
+            /** Format: int64 */
+            house?: number | null;
+            /** Format: int64 */
             lights_on?: number | null;
             /** Format: int64 */
             night_force?: number | null;
             /** Format: int64 */
             site?: number | null;
             /** Format: int64 */
+            washer?: number | null;
+            /** Format: int64 */
             weather?: number | null;
+        };
+        LwAir: {
+            /**
+             * Format: double
+             * @description Fan speed 0..100.
+             * @default null
+             */
+            fan_pct: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            filter_pct: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            indoor_pm25: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            outdoor_pm25: number | null;
+            /** @default null */
+            preset: string | null;
+        };
+        LwCalEvent: {
+            /** @default false */
+            all_day: boolean;
+            /** @default  */
+            end: string;
+            /**
+             * @description RFC 3339, or a date for all-day events.
+             * @default
+             */
+            start: string;
+            /** @default  */
+            title: string;
+        };
+        LwCalendar: {
+            /**
+             * @description Next events, soonest first (at most 8 accepted; scenes use 3).
+             * @default []
+             */
+            events: components["schemas"]["LwCalEvent"][];
         };
         LwCardInfo: {
             id: string;
@@ -810,6 +867,17 @@ export interface components {
             scenes: string[];
             test_cards: components["schemas"]["LwCardInfo"][];
             worlds: components["schemas"]["LwWorldInfo"][];
+        };
+        LwCircuit: {
+            /** @default  */
+            key: string;
+            /** @default  */
+            label: string;
+            /**
+             * Format: double
+             * @default null
+             */
+            w: number | null;
         };
         LwClock: {
             /** @default steady */
@@ -863,8 +931,41 @@ export interface components {
             /** @enum {string} */
             action: "release";
         };
+        LwDryer: {
+            /** @default null */
+            running: boolean | null;
+            /**
+             * @description RFC 3339 `last_changed` of the running flag.
+             * @default null
+             */
+            since: string | null;
+        };
+        LwEnergy: {
+            /** @default [] */
+            circuits: components["schemas"]["LwCircuit"][];
+            /**
+             * @description Optional seed for the sparkline: up to 48 half-hour means of `house_w`, oldest first.
+             * @default []
+             */
+            history_48: number[];
+            /**
+             * Format: double
+             * @default null
+             */
+            house_w: number | null;
+            /** @default null */
+            on_battery_any: boolean | null;
+            /** @default [] */
+            ups: components["schemas"]["LwUps"][];
+        };
         /** @description Perceptual floor per mode (0.0-0.8). */
         LwFloor: {
+            /**
+             * Format: double
+             * @description Chroma boost for lifted pixels (1.0-2.0, default 1.0).
+             * @default 1
+             */
+            chroma_boost: number;
             /**
              * Format: double
              * @default 0.22
@@ -875,6 +976,17 @@ export interface components {
              * @default 0.22
              */
             night: number;
+        };
+        LwGarage: {
+            /** @default  */
+            label: string;
+            /** @default null */
+            open: boolean | null;
+            /**
+             * @description RFC 3339 `last_changed`.
+             * @default null
+             */
+            since: string | null;
         };
         LwHourly: {
             /** @default null */
@@ -899,6 +1011,27 @@ export interface components {
              * @default null
              */
             wind_mph: number | null;
+        };
+        LwHouse: {
+            /**
+             * @description `disarmed|armed_*|pending|triggered`; free text is kept.
+             * @default null
+             */
+            alarm: string | null;
+            /** @default [] */
+            garage: components["schemas"]["LwGarage"][];
+            /** @default null */
+            hvac_running: boolean | null;
+            /** @default [] */
+            leaks: components["schemas"]["LwLeak"][];
+            /** @default [] */
+            windows: components["schemas"]["LwWindow"][];
+        };
+        LwLeak: {
+            /** @default  */
+            label: string;
+            /** @default null */
+            wet: boolean | null;
         };
         LwNight: {
             /**
@@ -1051,11 +1184,18 @@ export interface components {
              *     }
              */
             clock: components["schemas"]["LwClock"];
+            /**
+             * Format: int32
+             * @description Typical dryer run in minutes (1-600, default 60). Omitted from settings.json while default.
+             * @default 60
+             */
+            dryer_typical_min: number;
             /** @default false */
             enabled: boolean;
             /**
              * @description Perceptual floor (OKLab L) for dark pixels. Omitted from settings.json while default.
              * @default {
+             *       "chroma_boost": 1,
              *       "day": 0.22,
              *       "night": 0.22
              *     }
@@ -1165,6 +1305,16 @@ export interface components {
          */
         LwSnapshot: {
             /** @default null */
+            air: components["schemas"]["LwAir"] | null;
+            /** @default null */
+            calendar: components["schemas"]["LwCalendar"] | null;
+            /** @default null */
+            dryer: components["schemas"]["LwDryer"] | null;
+            /** @default null */
+            energy: components["schemas"]["LwEnergy"] | null;
+            /** @default null */
+            house: components["schemas"]["LwHouse"] | null;
+            /** @default null */
             lights_on: boolean | null;
             /** @default null */
             night_force: boolean | null;
@@ -1173,19 +1323,27 @@ export interface components {
             /** @default null */
             units: components["schemas"]["LwUnits"] | null;
             /** @default null */
+            washer: components["schemas"]["LwWasher"] | null;
+            /** @default null */
             weather: components["schemas"]["LwWeather"] | null;
         };
         /** @description `GET /lw/state`: the stored blocks plus what the unit derived from them. */
         LwStateView: {
             /** @description Seconds since each block was received. */
             ages: components["schemas"]["LwAges"];
+            air?: components["schemas"]["LwAir"] | null;
+            calendar?: components["schemas"]["LwCalendar"] | null;
             derived?: components["schemas"]["WxDerived"] | null;
+            dryer?: components["schemas"]["LwDryer"] | null;
+            energy?: components["schemas"]["LwEnergy"] | null;
+            house?: components["schemas"]["LwHouse"] | null;
             lights_on?: boolean | null;
             night_force?: boolean | null;
             /** Format: int64 */
             rev: number;
             site?: components["schemas"]["LwSite"] | null;
             status?: components["schemas"]["LwStatus"] | null;
+            washer?: components["schemas"]["LwWasher"] | null;
             weather?: components["schemas"]["LwWeather"] | null;
         };
         /** @description Published at 1 Hz; shown in `/state`. */
@@ -1194,12 +1352,18 @@ export interface components {
             brightness_scale: number;
             /** @description Running event of the world, if any. */
             event?: string | null;
+            /** @description Active P0 interrupts (`alarm|leak|battery`). */
+            p0?: string[];
+            /** @description Active P1 interrupts (`garage|window|event|laundry`). */
+            p1?: string[];
             playlist: string;
             /** Format: int32 */
             render_us_p50: number;
             /** Format: int32 */
             render_us_p99: number;
             scene: string;
+            /** @description Washer as the scheduler sees it: `idle|detecting|running|done`. */
+            washer?: string | null;
             world?: string | null;
         };
         /** @enum {string} */
@@ -1257,6 +1421,58 @@ export interface components {
             /** @description `c` or `f` (not `auto`). */
             temp: components["schemas"]["LwTempUnit"];
         };
+        LwUps: {
+            /**
+             * Format: double
+             * @default null
+             */
+            charge_pct: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            load_pct: number | null;
+            /** @default  */
+            name: string;
+            /** @default null */
+            on_battery: boolean | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            runtime_min: number | null;
+        };
+        /**
+         * @description Washer raw values (HA enum state, program name, seconds and minutes). The washer state
+         *     machine (`WasherSm`) turns them into a view.
+         */
+        LwWasher: {
+            /**
+             * Format: double
+             * @default null
+             */
+            elapsed_s: number | null;
+            /**
+             * @description `detecting...`, `Autosoak 30`, ...
+             * @default null
+             */
+            program: string | null;
+            /**
+             * @description `off|idle|starting|running|paused|user_paused|ending|finished`; free text is kept.
+             * @default null
+             */
+            state: string | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            time_remaining_min: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            total_min: number | null;
+        };
         LwWeather: {
             /**
              * @description Home Assistant condition (`sunny`, `rainy`, ...).
@@ -1284,6 +1500,17 @@ export interface components {
              * @default null
              */
             wind_mph: number | null;
+        };
+        LwWindow: {
+            /**
+             * @description Up to 2 characters shown on the digest card.
+             * @default
+             */
+            initial: string;
+            /** @default  */
+            label: string;
+            /** @default null */
+            open: boolean | null;
         };
         LwWorldInfo: {
             /** @description Event ids of the world (empty until the world is ported). */

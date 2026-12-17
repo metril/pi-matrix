@@ -4,7 +4,14 @@ use super::gfx::canvas::Canvas;
 use super::gfx::color::{to_lab, FloorMemo};
 use super::gfx::font::ClockCfg;
 use super::rng::{Rand, Seq};
+use super::scenes::air::AirView;
+use super::scenes::alert::AlertView;
 use super::scenes::almanac::AlmanacView;
+use super::scenes::banner::BannerView;
+use super::scenes::calendar::CalendarView;
+use super::scenes::digest::DigestView;
+use super::scenes::dryer::DryerView;
+use super::scenes::energy::EnergyView;
 use super::scenes::night::NightClock;
 use super::scenes::washer::WasherView;
 use super::scenes::weather::{Overlay, WeatherCtx};
@@ -13,7 +20,8 @@ use super::world::{make_world, Tod, WorldIn, Wx, WORLD_IDS};
 use serde_json::Value;
 use std::path::PathBuf;
 
-/// Scenarios not covered yet. Remove entries as scenes arrive.
+/// Scenarios not covered yet. Remove entries as scenes arrive: A removes dryer, calendar, air;
+/// All scenes covered.
 const SKIP_SCENES: &[&str] = &[];
 
 fn root() -> PathBuf {
@@ -118,11 +126,33 @@ fn render(sc: &Value) -> Out {
             tod: tod(st["tod"].as_str().unwrap()),
             ..AlmanacView::reference()
         }),
+        "dryer" => SceneInput::Dryer(DryerView::from_ref(st["view"].as_str())),
+        "calendar" => {
+            SceneInput::Calendar(CalendarView::from_ref(st["min"].as_i64().unwrap() as i32))
+        }
+        "air" => SceneInput::Air(AirView::from_ref(
+            st["indoor"].as_f64().unwrap_or(48.0),
+            st["outdoor"].as_f64().unwrap_or(6.0),
+            st["fan"].as_u64().unwrap_or(3) as u8,
+            st["preset"].as_str().unwrap_or("Manual"),
+            st["filter"].as_f64().unwrap_or(23.0),
+        )),
+        "energy" => SceneInput::Energy(EnergyView::from_ref(
+            st["mode"].as_str().unwrap_or("normal"),
+        )),
+        // REF sentinel cycles 18 s: banner 0-6, alert 6-12 (kind n % 3), digest 12-18.
+        "sentinel" => match sentinel_part(t) {
+            "banner" => SceneInput::Banner(BannerView::from_ref()),
+            "alert" => SceneInput::Alert(AlertView::from_ref((t / 18.0) as usize)),
+            _ => SceneInput::Digest(DigestView::from_ref()),
+        },
         _ => panic!("scene {id}"),
     };
     let mut scene = make(
         if id.starts_with("world:") {
             "world"
+        } else if id == "sentinel" {
+            sentinel_part(t)
         } else {
             id
         },
@@ -145,13 +175,22 @@ fn render(sc: &Value) -> Out {
             ev: &mut ev,
             amb: &mut amb,
         };
-        strip = render_frame(scene.as_mut(), &mut cv, &mut c, 0.22, &mut memo);
+        strip = render_frame(scene.as_mut(), &mut cv, &mut c, 0.22, 1.0, &mut memo);
     }
     Out {
         fb: cv.fb,
         strip,
         ev: ev.draws(),
         amb: amb.draws(),
+    }
+}
+
+/// Registry id of the REF sentinel phase at `t`.
+fn sentinel_part(t: f64) -> &'static str {
+    match t % 18.0 {
+        ph if ph < 6.0 => "banner",
+        ph if ph < 12.0 => "alert",
+        _ => "digest",
     }
 }
 
@@ -340,6 +379,7 @@ fn seam_guard() {
                             mm: 59,
                             ss: 58,
                             temp,
+                            temp_c: temp.map(f64::from),
                             hi_lo,
                             caption: cap.to_string(),
                             future,
@@ -369,6 +409,7 @@ fn seam_guard() {
                             mm: 30,
                             ss: 0,
                             temp: Some(-101),
+                            temp_c: Some(-101.0),
                             hi_lo: Some((-100, -110)),
                             caption: "RAIN 11PM".to_string(),
                             future: true,
@@ -391,6 +432,176 @@ fn seam_guard() {
             Box::new(move |_| SceneInput::Washer(WasherView::from_ref(prog, el, known, done, 0.0))),
         ));
     }
+    // M4 scenes. Worst-case labels (64-character titles, 3-digit PM2.5, 600-minute elapsed).
+    for v in [None, Some("single"), Some("split")] {
+        cases.push((
+            "dryer",
+            Box::new(move |_| SceneInput::Dryer(DryerView::from_ref(v))),
+        ));
+    }
+    // Dryer: 600 min elapsed, 1 min typical, long washer program name, unknown washer finish.
+    for (view, el0, typ, known) in [
+        (Some("single"), 600.0, 1.0, true),
+        (Some("split"), 600.0, 1.0, false),
+        (None, 0.0, 600.0, true),
+        (Some("single"), 0.0, 600.0, true),
+    ] {
+        cases.push((
+            "dryer",
+            Box::new(move |_| {
+                let mut v = DryerView::from_ref(view);
+                v.el0_min = el0;
+                v.typical_min = typ;
+                if let Some(w) = v.washer.as_mut() {
+                    w.name = "W".repeat(64);
+                    w.known = known;
+                    w.rem = 999.0;
+                }
+                SceneInput::Dryer(v)
+            }),
+        ));
+    }
+    for (mins, all_day) in [(600, false), (1440, false), (0, true), (15, false)] {
+        cases.push((
+            "calendar",
+            Box::new(move |_| {
+                let mut v = CalendarView::from_ref(mins);
+                v.title = "T".repeat(64);
+                v.title2 = "u".repeat(64);
+                v.all_day = all_day;
+                if all_day {
+                    v.tail = "ALL DAY".into();
+                }
+                SceneInput::Calendar(v)
+            }),
+        ));
+    }
+    for (i, o, f, pre) in [
+        (999.0, 999.0, 3, "W".repeat(64)),
+        (100.0, 0.0, 2, String::new()),
+    ] {
+        cases.push((
+            "air",
+            Box::new(move |_| SceneInput::Air(AirView::from_ref(i, o, f, &pre, 0.0))),
+        ));
+    }
+    for mins in [42, 12, 0] {
+        cases.push((
+            "calendar",
+            Box::new(move |_| SceneInput::Calendar(CalendarView::from_ref(mins))),
+        ));
+    }
+    for (i, o, f) in [(48.0, 6.0, 3), (7.0, 50.0, 1), (150.0, 120.0, 2)] {
+        cases.push((
+            "air",
+            Box::new(move |_| SceneInput::Air(AirView::from_ref(i, o, f, "Manual", 23.0))),
+        ));
+    }
+    for mode in ["normal", "peak", "outage"] {
+        cases.push((
+            "energy",
+            Box::new(move |_| SceneInput::Energy(EnergyView::from_ref(mode))),
+        ));
+    }
+    cases.push((
+        "banner",
+        Box::new(|_| SceneInput::Banner(BannerView::from_ref())),
+    ));
+    for n in 0..3 {
+        cases.push((
+            "alert",
+            Box::new(move |_| SceneInput::Alert(AlertView::from_ref(n))),
+        ));
+    }
+    cases.push((
+        "digest",
+        Box::new(|_| SceneInput::Digest(DigestView::from_ref())),
+    ));
+    // Worst-case labels: 5-character circuits with big watts, 64-character titles, many digits.
+    {
+        use super::scenes::banner::BannerKind;
+        use super::scenes::digest::{DigestCard, DigestIcon};
+        use super::scenes::energy::{EnergyCircuit, EnergyUps};
+        let long = "W".repeat(64);
+        let long2 = long.clone();
+        cases.push((
+            "energy",
+            Box::new(move |_| {
+                let mut v = EnergyView::from_ref("normal");
+                v.circuits = [(1, 12345.0), (5, 7.0), (5, 3210.0), (2, 1.0), (5, 99999.0)]
+                    .iter()
+                    .map(|&(n, w): &(usize, f64)| EnergyCircuit {
+                        labels: vec!["WWWWW"[..n].to_string(), "W".into()],
+                        w,
+                    })
+                    .collect();
+                v.total_w = 99999.0;
+                v.ups = (0..5)
+                    .map(|_| EnergyUps {
+                        name: "WWWWW".into(),
+                        load_pct: 100.0,
+                        charge: 0.5,
+                        on_battery: true,
+                        demo_drain: false,
+                    })
+                    .collect();
+                v.outage = true;
+                v.outage_line = long2.clone();
+                SceneInput::Energy(v)
+            }),
+        ));
+        for kind in [
+            BannerKind::Garage,
+            BannerKind::Window,
+            BannerKind::Event,
+            BannerKind::Laundry,
+        ] {
+            let l = long.clone();
+            cases.push((
+                "banner",
+                Box::new(move |_| {
+                    let mut v = BannerView::from_ref();
+                    v.kind = kind;
+                    v.label = l.clone();
+                    v.detail = l.clone();
+                    SceneInput::Banner(v)
+                }),
+            ));
+        }
+        let l = long.clone();
+        cases.push((
+            "alert",
+            Box::new(move |_| {
+                let mut v = AlertView::from_ref(0);
+                v.line_a = l.clone();
+                v.line_b = l.clone();
+                v.since_s = 1e9;
+                SceneInput::Alert(v)
+            }),
+        ));
+        for n in 1..=3 {
+            for garage in [true, false] {
+                let l = long.clone();
+                cases.push((
+                    "digest",
+                    Box::new(move |_| {
+                        let cards = (0..n)
+                            .map(|i| DigestCard {
+                                icon: if garage && i == 0 {
+                                    DigestIcon::Garage
+                                } else {
+                                    DigestIcon::Window
+                                },
+                                a: l.clone(),
+                                b: l.clone(),
+                            })
+                            .collect();
+                        SceneInput::Digest(DigestView { cards, t0: 0.0 })
+                    }),
+                ));
+            }
+        }
+    }
     for (id, mk) in &cases {
         for t in [0.0, 2.5, 7.0] {
             let mut sc = make(id, mk(t)).unwrap();
@@ -406,7 +617,7 @@ fn seam_guard() {
                     ev: &mut ev,
                     amb: &mut amb,
                 };
-                render_frame(sc.as_mut(), &mut cv, &mut c, 0.22, &mut memo);
+                render_frame(sc.as_mut(), &mut cv, &mut c, 0.22, 1.0, &mut memo);
             }
             let log = seamlog_take();
             assert!(log.is_empty(), "{id} t={t}: {log:?}");

@@ -598,6 +598,16 @@ pub struct LwSettings {
     /// Perceptual floor (OKLab L) for dark pixels. Omitted from settings.json while default.
     #[serde(skip_serializing_if = "LwFloor::is_default")]
     pub floor: LwFloor,
+    /// Typical dryer run in minutes (1-600, default 60). Omitted from settings.json while default.
+    #[serde(skip_serializing_if = "is_default_dryer_min")]
+    pub dryer_typical_min: u32,
+}
+
+/// Default typical dryer run, minutes.
+pub const DRYER_TYPICAL_MIN: u32 = 60;
+
+fn is_default_dryer_min(v: &u32) -> bool {
+    *v == DRYER_TYPICAL_MIN
 }
 
 /// Perceptual floor per mode (0.0-0.8).
@@ -606,6 +616,8 @@ pub struct LwSettings {
 pub struct LwFloor {
     pub day: f64,
     pub night: f64,
+    /// Chroma boost for lifted pixels (1.0-2.0, default 1.0).
+    pub chroma_boost: f64,
 }
 
 impl Default for LwFloor {
@@ -613,6 +625,7 @@ impl Default for LwFloor {
         Self {
             day: 0.22,
             night: 0.22,
+            chroma_boost: 1.0,
         }
     }
 }
@@ -629,6 +642,9 @@ impl Validate for LwFloor {
             if !(0.0..=0.8).contains(&v) {
                 return Err(FieldError::new(f, "must be 0 to 0.8"));
             }
+        }
+        if !(self.chroma_boost.is_finite() && (1.0..=2.0).contains(&self.chroma_boost)) {
+            return Err(FieldError::new("chroma_boost", "must be 1 to 2"));
         }
         Ok(())
     }
@@ -806,6 +822,7 @@ impl Default for LwSettings {
             temp_unit: LwTempUnit::Auto,
             time: LwTime::default(),
             rotation: LwRotation::default(),
+            dryer_typical_min: DRYER_TYPICAL_MIN,
             floor: LwFloor::default(),
         }
     }
@@ -819,6 +836,9 @@ impl LwSettings {
 
 impl Validate for LwSettings {
     fn validate(&self) -> Result<(), FieldError> {
+        if !(1..=600).contains(&self.dryer_typical_min) {
+            return Err(FieldError::new("dryer_typical_min", "must be 1 to 600"));
+        }
         if let Some(s) = &self.site {
             if !(-90.0..=90.0).contains(&s.lat) {
                 return Err(FieldError::new("site.lat", "must be -90 to 90"));
@@ -880,6 +900,16 @@ mod tests {
             s.floor.day = bad;
             assert_eq!(s.validate().unwrap_err().field, "floor.day");
         }
+        s.floor.day = 0.22;
+        s.floor.night = 0.22;
+        assert!(!serde_json::to_string(&s).unwrap().contains("floor"));
+        s.floor.chroma_boost = 1.5;
+        assert!(serde_json::to_string(&s).unwrap().contains("chroma_boost"));
+        assert!(s.validate().is_ok());
+        for bad in [0.99, 2.01, f64::NAN, f64::INFINITY] {
+            s.floor.chroma_boost = bad;
+            assert_eq!(s.validate().unwrap_err().field, "floor.chroma_boost");
+        }
     }
 
     #[test]
@@ -910,6 +940,24 @@ mod tests {
         assert!(s.validate().is_err());
         s.rotation.pool = vec!["tide".into()];
         assert!(s.validate().is_ok());
+    }
+
+    #[test]
+    fn lw_dryer_typical_min_default_omitted() {
+        let mut s = LwSettings::default();
+        assert_eq!(s.dryer_typical_min, 60);
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("dryer_typical_min"));
+        assert_eq!(serde_json::from_str::<LwSettings>("{}").unwrap(), s);
+        s.dryer_typical_min = 45;
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"dryer_typical_min\":45"));
+        assert_eq!(serde_json::from_str::<LwSettings>(&json).unwrap(), s);
+        assert!(s.validate().is_ok());
+        for bad in [0, 601] {
+            s.dryer_typical_min = bad;
+            assert!(s.validate().is_err());
+        }
     }
 
     #[test]

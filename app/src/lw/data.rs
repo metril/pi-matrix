@@ -13,8 +13,14 @@ use utoipa::ToSchema;
 pub const MAX_STR: usize = 64;
 /// Longest accepted hourly forecast list.
 pub const MAX_HOURLY: usize = 24;
+/// Longest accepted list in the house/energy/calendar blocks.
+pub const MAX_LIST: usize = 8;
+/// Half-hour means in `energy.history_48`.
+pub const MAX_HISTORY: usize = 48;
 const TTL_WEATHER: Duration = Duration::from_secs(3 * 3600);
 const TTL_OTHER: Duration = Duration::from_secs(24 * 3600);
+const TTL_AIR: Duration = Duration::from_secs(30 * 60);
+const TTL_ENERGY: Duration = Duration::from_secs(5 * 60);
 /// Forecast hour must be this close to now+3 h to count as the "future".
 const FUTURE_TOL_S: i64 = 90 * 60;
 const CAPTION_WINDOW_S: i64 = 12 * 3600;
@@ -49,6 +55,10 @@ fn lenient_bool_value(v: Value) -> Result<Option<bool>, String> {
         },
         _ => Err("expected a boolean".into()),
     }
+}
+
+fn lenient_bool<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    lenient_bool_value(Value::deserialize(d)?).map_err(serde::de::Error::custom)
 }
 
 /// Absent = `None`, `null` = `Some(None)`.
@@ -150,6 +160,42 @@ pub struct LwSnapshot {
     )]
     #[schema(value_type = Option<LwUnits>)]
     pub units: Option<Option<LwUnits>>,
+    #[serde(
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<LwWasher>)]
+    pub washer: Option<Option<LwWasher>>,
+    #[serde(
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<LwDryer>)]
+    pub dryer: Option<Option<LwDryer>>,
+    #[serde(
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<LwAir>)]
+    pub air: Option<Option<LwAir>>,
+    #[serde(
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<LwEnergy>)]
+    pub energy: Option<Option<LwEnergy>>,
+    #[serde(
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<LwHouse>)]
+    pub house: Option<Option<LwHouse>>,
+    #[serde(
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<LwCalendar>)]
+    pub calendar: Option<Option<LwCalendar>>,
 }
 
 /// Units pushed by Home Assistant.
@@ -157,6 +203,153 @@ pub struct LwSnapshot {
 pub struct LwUnits {
     /// `c` or `f` (not `auto`).
     pub temp: LwTempUnit,
+}
+
+/// Washer raw values (HA enum state, program name, seconds and minutes). The washer state
+/// machine (`WasherSm`) turns them into a view.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwWasher {
+    /// `off|idle|starting|running|paused|user_paused|ending|finished`; free text is kept.
+    #[serde(deserialize_with = "lenient_str")]
+    pub state: Option<String>,
+    /// `detecting...`, `Autosoak 30`, ...
+    #[serde(deserialize_with = "lenient_str")]
+    pub program: Option<String>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub elapsed_s: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub time_remaining_min: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub total_min: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwDryer {
+    #[serde(deserialize_with = "lenient_bool")]
+    #[schema(value_type = Option<bool>)]
+    pub running: Option<bool>,
+    /// RFC 3339 `last_changed` of the running flag.
+    #[serde(deserialize_with = "lenient_str")]
+    pub since: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwAir {
+    #[serde(deserialize_with = "lenient_f64")]
+    pub indoor_pm25: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub outdoor_pm25: Option<f64>,
+    /// Fan speed 0..100.
+    #[serde(deserialize_with = "lenient_f64")]
+    pub fan_pct: Option<f64>,
+    #[serde(deserialize_with = "lenient_str")]
+    pub preset: Option<String>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub filter_pct: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwCircuit {
+    pub key: String,
+    pub label: String,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub w: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwUps {
+    pub name: String,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub charge_pct: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub load_pct: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub runtime_min: Option<f64>,
+    #[serde(deserialize_with = "lenient_bool")]
+    #[schema(value_type = Option<bool>)]
+    pub on_battery: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwEnergy {
+    #[serde(deserialize_with = "lenient_f64")]
+    pub house_w: Option<f64>,
+    pub circuits: Vec<LwCircuit>,
+    pub ups: Vec<LwUps>,
+    #[serde(deserialize_with = "lenient_bool")]
+    #[schema(value_type = Option<bool>)]
+    pub on_battery_any: Option<bool>,
+    /// Optional seed for the sparkline: up to 48 half-hour means of `house_w`, oldest first.
+    pub history_48: Vec<f64>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwLeak {
+    pub label: String,
+    #[serde(deserialize_with = "lenient_bool")]
+    #[schema(value_type = Option<bool>)]
+    pub wet: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwGarage {
+    pub label: String,
+    #[serde(deserialize_with = "lenient_bool")]
+    #[schema(value_type = Option<bool>)]
+    pub open: Option<bool>,
+    /// RFC 3339 `last_changed`.
+    #[serde(deserialize_with = "lenient_str")]
+    pub since: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwWindow {
+    pub label: String,
+    /// Up to 2 characters shown on the digest card.
+    pub initial: String,
+    #[serde(deserialize_with = "lenient_bool")]
+    #[schema(value_type = Option<bool>)]
+    pub open: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwHouse {
+    /// `disarmed|armed_*|pending|triggered`; free text is kept.
+    #[serde(deserialize_with = "lenient_str")]
+    pub alarm: Option<String>,
+    pub leaks: Vec<LwLeak>,
+    pub garage: Vec<LwGarage>,
+    pub windows: Vec<LwWindow>,
+    #[serde(deserialize_with = "lenient_bool")]
+    #[schema(value_type = Option<bool>)]
+    pub hvac_running: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwCalEvent {
+    pub title: String,
+    /// RFC 3339, or a date for all-day events.
+    pub start: String,
+    pub end: String,
+    pub all_day: bool,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwCalendar {
+    /// Next events, soonest first (at most 8 accepted; scenes use 3).
+    pub events: Vec<LwCalEvent>,
 }
 
 type Stamped<T> = Option<(T, Instant)>;
@@ -169,6 +362,12 @@ pub struct LwData {
     night_force: Stamped<bool>,
     weather: Stamped<LwWeather>,
     units: Stamped<LwUnits>,
+    washer: Stamped<LwWasher>,
+    dryer: Stamped<LwDryer>,
+    air: Stamped<LwAir>,
+    energy: Stamped<LwEnergy>,
+    house: Stamped<LwHouse>,
+    calendar: Stamped<LwCalendar>,
 }
 
 /// Seconds since each block was received; `None` when absent.
@@ -178,6 +377,12 @@ pub struct LwAges {
     pub lights_on: Option<u64>,
     pub night_force: Option<u64>,
     pub weather: Option<u64>,
+    pub washer: Option<u64>,
+    pub dryer: Option<u64>,
+    pub air: Option<u64>,
+    pub energy: Option<u64>,
+    pub house: Option<u64>,
+    pub calendar: Option<u64>,
 }
 
 /// Weather reduced to what the scenes draw (all temperatures in Celsius).
@@ -406,6 +611,33 @@ fn check_str(field: &str, s: &str) -> Result<(), FieldError> {
     Ok(())
 }
 
+fn check_len(field: &str, n: usize, max: usize) -> Result<(), FieldError> {
+    if n > max {
+        return Err(FieldError::new(field, &format!("at most {max} entries")));
+    }
+    Ok(())
+}
+
+/// Length only: an unparsable time is dropped on apply, not rejected.
+fn check_since(field: &str, v: Option<&str>) -> Result<(), FieldError> {
+    check_str(field, v.unwrap_or(""))
+}
+
+/// Calendar event time: RFC 3339, or `YYYY-MM-DD` (all-day; local midnight is the caller's job,
+/// this returns UTC midnight of that date).
+pub fn parse_event_time(s: &str) -> Option<i64> {
+    if let Some(t) = parse_rfc3339(s) {
+        return Some(t);
+    }
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let n = |a: usize, z: usize| s.get(a..z)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
+    ((1..=12).contains(&m) && (1..=31).contains(&d)).then(|| days_from_civil(y, m, d) * 86_400)
+}
+
 fn check_num(field: &str, v: Option<f64>) -> Result<(), FieldError> {
     match v {
         Some(x) if !x.is_finite() => Err(FieldError::new(field, "must be finite")),
@@ -468,6 +700,76 @@ impl LwSnapshot {
                 }
             }
         }
+        if let Some(Some(w)) = &self.washer {
+            check_str("washer.state", w.state.as_deref().unwrap_or(""))?;
+            check_str("washer.program", w.program.as_deref().unwrap_or(""))?;
+            check_num("washer.elapsed_s", w.elapsed_s)?;
+            check_num("washer.time_remaining_min", w.time_remaining_min)?;
+            check_num("washer.total_min", w.total_min)?;
+        }
+        if let Some(Some(d)) = &self.dryer {
+            check_since("dryer.since", d.since.as_deref())?;
+        }
+        if let Some(Some(a)) = &self.air {
+            check_num("air.indoor_pm25", a.indoor_pm25)?;
+            check_num("air.outdoor_pm25", a.outdoor_pm25)?;
+            check_num("air.fan_pct", a.fan_pct)?;
+            check_num("air.filter_pct", a.filter_pct)?;
+            check_str("air.preset", a.preset.as_deref().unwrap_or(""))?;
+        }
+        if let Some(Some(e)) = &self.energy {
+            check_num("energy.house_w", e.house_w)?;
+            check_len("energy.circuits", e.circuits.len(), MAX_LIST)?;
+            check_len("energy.ups", e.ups.len(), MAX_LIST)?;
+            check_len("energy.history_48", e.history_48.len(), MAX_HISTORY)?;
+            for (i, c) in e.circuits.iter().enumerate() {
+                check_str(&format!("energy.circuits[{i}].key"), &c.key)?;
+                check_str(&format!("energy.circuits[{i}].label"), &c.label)?;
+                check_num(&format!("energy.circuits[{i}].w"), c.w)?;
+            }
+            for (i, u) in e.ups.iter().enumerate() {
+                check_str(&format!("energy.ups[{i}].name"), &u.name)?;
+                let f = |k: &str| format!("energy.ups[{i}].{k}");
+                check_num(&f("charge_pct"), u.charge_pct)?;
+                check_num(&f("load_pct"), u.load_pct)?;
+                check_num(&f("runtime_min"), u.runtime_min)?;
+            }
+            for (i, v) in e.history_48.iter().enumerate() {
+                check_num(&format!("energy.history_48[{i}]"), Some(*v))?;
+            }
+        }
+        if let Some(Some(h)) = &self.house {
+            check_str("house.alarm", h.alarm.as_deref().unwrap_or(""))?;
+            check_len("house.leaks", h.leaks.len(), MAX_LIST)?;
+            check_len("house.garage", h.garage.len(), MAX_LIST)?;
+            check_len("house.windows", h.windows.len(), MAX_LIST)?;
+            for (i, l) in h.leaks.iter().enumerate() {
+                check_str(&format!("house.leaks[{i}].label"), &l.label)?;
+            }
+            for (i, g) in h.garage.iter().enumerate() {
+                check_str(&format!("house.garage[{i}].label"), &g.label)?;
+                check_since(&format!("house.garage[{i}].since"), g.since.as_deref())?;
+            }
+            for (i, w) in h.windows.iter().enumerate() {
+                check_str(&format!("house.windows[{i}].label"), &w.label)?;
+                check_str(&format!("house.windows[{i}].initial"), &w.initial)?;
+                if w.initial.chars().count() > 2 {
+                    return Err(FieldError::new(
+                        &format!("house.windows[{i}].initial"),
+                        "at most 2 characters",
+                    ));
+                }
+            }
+        }
+        if let Some(Some(c)) = &self.calendar {
+            check_len("calendar.events", c.events.len(), MAX_LIST)?;
+            for (i, e) in c.events.iter().enumerate() {
+                check_str(&format!("calendar.events[{i}].title"), &e.title)?;
+                for (k, v) in [("start", &e.start), ("end", &e.end)] {
+                    check_str(&format!("calendar.events[{i}].{k}"), v)?;
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -505,6 +807,54 @@ impl LwData {
         put(&mut self.night_force, &s.night_force, now, replace);
         put(&mut self.weather, &s.weather, now, replace);
         put(&mut self.units, &s.units, now, replace);
+        put(&mut self.washer, &s.washer, now, replace);
+        put(&mut self.dryer, &s.dryer, now, replace);
+        put(&mut self.air, &s.air, now, replace);
+        put(&mut self.energy, &s.energy, now, replace);
+        put(&mut self.house, &s.house, now, replace);
+        put(&mut self.calendar, &s.calendar, now, replace);
+        self.sanitize();
+    }
+
+    /// Out-of-range numbers are clamped; unparsable `since` times become unknown and events with
+    /// an unparsable time are dropped, instead of the whole push being rejected.
+    fn sanitize(&mut self) {
+        let cl = |v: &mut Option<f64>, hi: f64| *v = v.map(|x| x.clamp(0.0, hi));
+        if let Some((w, _)) = &mut self.washer {
+            cl(&mut w.elapsed_s, 2.0 * 86_400.0);
+        }
+        if let Some((a, _)) = &mut self.air {
+            cl(&mut a.fan_pct, 100.0);
+            cl(&mut a.filter_pct, 100.0);
+        }
+        if let Some((e, _)) = &mut self.energy {
+            cl(&mut e.house_w, 100_000.0);
+            for u in &mut e.ups {
+                cl(&mut u.charge_pct, 100.0);
+                cl(&mut u.load_pct, 150.0);
+            }
+        }
+        let bad = |s: &Option<String>| {
+            s.as_deref()
+                .is_some_and(|v| !v.is_empty() && parse_rfc3339(v).is_none())
+        };
+        if let Some((d, _)) = &mut self.dryer {
+            if bad(&d.since) {
+                d.since = None;
+            }
+        }
+        if let Some((h, _)) = &mut self.house {
+            for g in &mut h.garage {
+                if bad(&g.since) {
+                    g.since = None;
+                }
+            }
+        }
+        if let Some((c, _)) = &mut self.calendar {
+            c.events.retain(|e| {
+                parse_event_time(&e.start).is_some() && parse_event_time(&e.end).is_some()
+            });
+        }
     }
 
     /// Unit system last pushed by Home Assistant.
@@ -532,12 +882,48 @@ impl LwData {
         fresh(&self.weather, TTL_WEATHER, now)
     }
 
+    /// Unexpired `washer` block.
+    pub fn washer(&self, now: Instant) -> Option<&LwWasher> {
+        fresh(&self.washer, TTL_OTHER, now)
+    }
+
+    /// Unexpired `dryer` block.
+    pub fn dryer(&self, now: Instant) -> Option<&LwDryer> {
+        fresh(&self.dryer, TTL_OTHER, now)
+    }
+
+    /// Unexpired `air` block.
+    pub fn air(&self, now: Instant) -> Option<&LwAir> {
+        fresh(&self.air, TTL_AIR, now)
+    }
+
+    /// Unexpired `energy` block.
+    pub fn energy(&self, now: Instant) -> Option<&LwEnergy> {
+        fresh(&self.energy, TTL_ENERGY, now)
+    }
+
+    /// Unexpired `house` block.
+    pub fn house(&self, now: Instant) -> Option<&LwHouse> {
+        fresh(&self.house, TTL_OTHER, now)
+    }
+
+    /// Unexpired `calendar` block.
+    pub fn calendar(&self, now: Instant) -> Option<&LwCalendar> {
+        fresh(&self.calendar, TTL_OTHER, now)
+    }
+
     pub fn ages(&self, now: Instant) -> LwAges {
         LwAges {
             site: age(&self.site, now),
             lights_on: age(&self.lights_on, now),
             night_force: age(&self.night_force, now),
             weather: age(&self.weather, now),
+            washer: age(&self.washer, now),
+            dryer: age(&self.dryer, now),
+            air: age(&self.air, now),
+            energy: age(&self.energy, now),
+            house: age(&self.house, now),
+            calendar: age(&self.calendar, now),
         }
     }
 
@@ -549,6 +935,12 @@ impl LwData {
             night_force: self.night_force.map(|(v, _)| Some(v)),
             weather: self.weather.clone().map(|(v, _)| Some(v)),
             units: self.units.map(|(v, _)| Some(v)),
+            washer: self.washer.clone().map(|(v, _)| Some(v)),
+            dryer: self.dryer.clone().map(|(v, _)| Some(v)),
+            air: self.air.clone().map(|(v, _)| Some(v)),
+            energy: self.energy.clone().map(|(v, _)| Some(v)),
+            house: self.house.clone().map(|(v, _)| Some(v)),
+            calendar: self.calendar.clone().map(|(v, _)| Some(v)),
         }
     }
 
@@ -585,6 +977,7 @@ impl LwData {
                 .as_ref()
                 .and_then(|d| d.temp_c)
                 .map(|c| unit_temp(c, unit)),
+            temp_c: d.as_ref().and_then(|d| d.temp_c),
             hi_lo: d
                 .as_ref()
                 .and_then(|d| d.hi_lo_c)
@@ -964,5 +1357,87 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(s.validate().unwrap_err().field, "site.lat");
+    }
+
+    #[test]
+    fn m4_blocks_ttl_and_validation() {
+        let j = r#"{"air":{"indoor_pm25":"unknown","fan_pct":66},"energy":{"house_w":1247,"circuits":[{"key":"s1","label":"S1","w":542}]},
+            "washer":{"state":"running","elapsed_s":410},"dryer":{"running":"on","since":"2026-01-01T12:00:00Z"},
+            "house":{"leaks":[{"label":"W","wet":false}]},"calendar":{"events":[{"title":"x","start":"2026-01-02","end":"2026-01-03","all_day":true}]}}"#;
+        let s: LwSnapshot = serde_json::from_str(j).unwrap();
+        assert!(s.validate().is_ok());
+        let t = Instant::now();
+        let mut d = LwData::default();
+        d.apply(&s, t, true);
+        let at = |m: u64| t + Duration::from_secs(m * 60);
+        assert!(d.air(at(29)).is_some() && d.air(at(31)).is_none());
+        assert!(d.energy(at(4)).is_some() && d.energy(at(6)).is_none());
+        assert!(d.washer(at(60)).is_some() && d.calendar(at(60)).is_some());
+        assert_eq!(d.dryer(t).unwrap().running, Some(true));
+        assert_eq!(d.air(t).unwrap().indoor_pm25, None);
+        let bad = LwSnapshot {
+            house: Some(Some(LwHouse {
+                leaks: vec![LwLeak::default(); 9],
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        assert!(bad.validate().is_err());
+        let long = LwSnapshot {
+            calendar: Some(Some(LwCalendar {
+                events: vec![LwCalEvent {
+                    title: "x".repeat(65),
+                    start: "2026-01-02".into(),
+                    end: "2026-01-02".into(),
+                    all_day: true,
+                }],
+            })),
+            ..Default::default()
+        };
+        assert!(long.validate().is_err());
+    }
+
+    #[test]
+    fn ranges_clamped_and_bad_times_dropped() {
+        let snap = |j: &str| serde_json::from_str::<LwSnapshot>(j).unwrap();
+        // Only the initial length is rejected; numbers are clamped on apply.
+        let w = snap(r#"{"house":{"windows":[{"label":"K","initial":"KIT","open":true}]}}"#);
+        assert_eq!(w.validate().unwrap_err().field, "house.windows[0].initial");
+        let s = snap(
+            r#"{"air":{"fan_pct":101,"filter_pct":-1},
+                "energy":{"house_w":-5,"ups":[{"name":"u","charge_pct":101,"load_pct":151}]},
+                "washer":{"elapsed_s":-1}}"#,
+        );
+        s.validate().unwrap();
+        let (t, mut d) = (Instant::now(), LwData::default());
+        d.apply(&s, t, true);
+        let (a, e) = (d.air(t).unwrap(), d.energy(t).unwrap());
+        assert_eq!((a.fan_pct, a.filter_pct), (Some(100.0), Some(0.0)));
+        assert_eq!(e.house_w, Some(0.0));
+        assert_eq!(
+            (e.ups[0].charge_pct, e.ups[0].load_pct),
+            (Some(100.0), Some(150.0))
+        );
+        assert_eq!(d.washer(t).unwrap().elapsed_s, Some(0.0));
+        let s = snap(r#"{"energy":{"house_w":1e9},"washer":{"elapsed_s":1e9}}"#);
+        d.apply(&s, t, true);
+        assert_eq!(d.energy(t).unwrap().house_w, Some(100_000.0));
+        assert_eq!(d.washer(t).unwrap().elapsed_s, Some(172_800.0));
+        // Unparsable times do not reject the push: they are dropped.
+        let s = snap(
+            r#"{"dryer":{"running":true,"since":"yesterday"},
+                "house":{"garage":[{"label":"G","open":true,"since":"soon"}]},
+                "calendar":{"events":[
+                  {"title":"bad","start":"tomorrow","end":"2026-01-03"},
+                  {"title":"good","start":"2026-01-02","end":"2026-01-03","all_day":true}]}}"#,
+        );
+        s.validate().unwrap();
+        let (t, mut d) = (Instant::now(), LwData::default());
+        d.apply(&s, t, true);
+        assert_eq!(d.dryer(t).unwrap().since, None);
+        assert_eq!(d.house(t).unwrap().garage[0].since, None);
+        let ev = &d.calendar(t).unwrap().events;
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].title, "good");
     }
 }
