@@ -2,7 +2,6 @@
 //! Colours are `[u8; 3]`; REF byte stores that wrap (`Uint8Array`) saturate here, which only differs out of range.
 
 use crate::lw::m;
-use std::collections::HashMap;
 
 pub type Rgb = [u8; 3];
 
@@ -257,14 +256,18 @@ pub fn floor_color(r: u8, g: u8, b: u8, lm: f64) -> u32 {
 
 /// Memo for `floor_pass` (REF `FLOORMAP`/`FLOORV`), reset when `lm` changes.
 pub struct FloorMemo {
-    map: HashMap<u32, u32>,
+    /// Direct-mapped (key, value); key `u32::MAX` marks an empty slot (real keys are 24-bit).
+    tab: Box<[(u32, u32)]>,
     v: f64,
 }
+
+const MEMO_BITS: u32 = 13;
+const EMPTY: u32 = u32::MAX;
 
 impl FloorMemo {
     pub fn new() -> Self {
         FloorMemo {
-            map: HashMap::new(),
+            tab: vec![(EMPTY, 0); 1 << MEMO_BITS].into_boxed_slice(),
             v: -1.0,
         }
     }
@@ -281,7 +284,7 @@ pub fn floor_pass(fb: &mut [u8], lm: f64, nofloor: bool, memo: &mut FloorMemo) {
         return;
     }
     if memo.v != lm {
-        memo.map.clear();
+        memo.tab.fill((EMPTY, 0));
         memo.v = lm;
     }
     for px in fb.as_chunks_mut::<3>().0.iter_mut() {
@@ -290,10 +293,11 @@ pub fn floor_pass(fb: &mut [u8], lm: f64, nofloor: bool, memo: &mut FloorMemo) {
             continue;
         }
         let key = pack(r, g, b);
-        let o = *memo
-            .map
-            .entry(key)
-            .or_insert_with(|| floor_color(r, g, b, lm));
+        let slot = &mut memo.tab[(key.wrapping_mul(0x9E37_79B1) >> (32 - MEMO_BITS)) as usize];
+        if slot.0 != key {
+            *slot = (key, floor_color(r, g, b, lm));
+        }
+        let o = slot.1;
         if o != key {
             px[0] = (o >> 16) as u8;
             px[1] = (o >> 8) as u8;

@@ -333,8 +333,8 @@ fn opts_outline() -> TextOpts {
 }
 
 pub fn render(cv: &mut Canvas, t: f64, v: &WasherView) {
-    let (tot, done, known, el, rem) = (v.total(), v.done, v.known || v.done, v.el(), v.rem);
-    let fin_txt = if known {
+    let (tot, done, known, el, rem) = (v.total(), v.done, v.known, v.el(), v.rem);
+    let fin_txt = if known || done {
         format!("DONE {}", clock_small(v.fin_min, &v.clk))
     } else {
         "DONE ?".to_string()
@@ -346,6 +346,8 @@ pub fn render(cv: &mut Canvas, t: f64, v: &WasherView) {
     porthole_washer(cv, 13.0, 13.0, t, v);
     let (title, tc) = if known {
         (v.name.as_str(), p::TEXT)
+    } else if done {
+        ("Washer", p::TEXT2)
     } else {
         ("Detecting", p::TEXT2)
     };
@@ -361,7 +363,7 @@ pub fn render(cv: &mut Canvas, t: f64, v: &WasherView) {
         text(
             cv,
             FontId::Slab,
-            &(m::floor(el) as i64).to_string(),
+            &(m::floor(v.elapsed) as i64).to_string(),
             30.0,
             14.0,
             p::TEXT2,
@@ -420,7 +422,9 @@ pub fn render(cv: &mut Canvas, t: f64, v: &WasherView) {
     } else {
         indeterminate(cv, 3, 122, 44, 6, el, p::ACCENT);
     }
-    let left = if done {
+    let left = if done && !known {
+        String::new()
+    } else if done {
         format!("{}M TOTAL", m::round(tot) as i64)
     } else if known {
         format!("{}M IN", m::floor(el) as i64)
@@ -438,7 +442,7 @@ pub fn render(cv: &mut Canvas, t: f64, v: &WasherView) {
 
 /// REF `scenes.washer.strip`.
 pub fn strip(t: f64, v: &WasherView) -> Vec<Rgb> {
-    let known = v.known || v.done;
+    let known = v.known;
     let tot = v.total();
     let el = v.el();
     let u0 = if known {
@@ -494,6 +498,8 @@ pub struct WasherSm {
     done_t: f64,
     done_fin: i32,
     last: Option<(String, Vec<(String, f64)>)>,
+    /// Raw program string locked this cycle.
+    last_prog: Option<String>,
 }
 
 impl WasherSm {
@@ -520,14 +526,19 @@ impl WasherSm {
         let pl = raw.program.trim().to_ascii_lowercase();
         let finished = st == "finished";
         let detecting = pl.starts_with("detecting");
-        let idle_prog = matches!(
-            pl.as_str(),
-            "" | "off" | "idle" | "unknown" | "unavailable" | "none"
-        );
+        // §13 A4: unknown/unavailable are null, not idle.
+        let null_prog = matches!(pl.as_str(), "" | "unknown" | "unavailable" | "none");
+        let idle_prog = matches!(pl.as_str(), "off" | "idle");
         let off_state = matches!(st.as_str(), "" | "off" | "idle");
         let active = !finished && (detecting || !(idle_prog || off_state));
-        if active {
-            self.done_since = None;
+        let detecting = detecting || (active && null_prog && self.last_prog.is_none());
+        if active && detecting {
+            self.last = None;
+            self.last_prog = None;
+        }
+        if active && self.done_since.take().is_some() {
+            self.last = None;
+            self.last_prog = None;
         }
         if finished && self.done_since.is_none() {
             self.done_since = Some(now_s);
@@ -537,17 +548,18 @@ impl WasherSm {
         }
         if let Some(ds) = self.done_since {
             if now_s - ds <= DONE_HOLD_S {
-                let (name, steps) = self.last.clone().unwrap_or_else(|| {
-                    let (n, s) = progs::segments("autosoak30", 70.0);
-                    (n, s)
-                });
+                let known = self.last.is_some();
+                let (name, steps) = self
+                    .last
+                    .clone()
+                    .unwrap_or_else(|| ("Washer".to_string(), Vec::new()));
                 let tot: f64 = steps.iter().map(|s| s.1).sum();
                 return Some(WasherView {
                     name,
                     steps,
                     elapsed: tot,
                     rem: 0.0,
-                    known: true,
+                    known,
                     done: true,
                     done_t: self.done_t,
                     fin_min: self.done_fin,
@@ -559,15 +571,22 @@ impl WasherSm {
         }
         if !active {
             self.reset_playhead();
+            self.last = None;
+            self.last_prog = None;
             return None;
         }
         let el_min = raw.elapsed_s / 60.0;
+        let prog: String = if null_prog {
+            self.last_prog.clone().unwrap_or_default()
+        } else {
+            raw.program.trim().to_string()
+        };
         let total = if detecting {
             None
         } else {
             raw.total_min
                 .filter(|v| *v > 0.0)
-                .or_else(|| progs::lookup(raw.program).map(|(_, s)| s.iter().map(|x| x.1).sum()))
+                .or_else(|| progs::lookup(&prog).map(|(_, s)| s.iter().map(|x| x.1).sum()))
         };
         let Some(total) = total else {
             self.reset_playhead();
@@ -585,8 +604,9 @@ impl WasherSm {
         }
         self.last_elapsed_s = Some(raw.elapsed_s);
         self.prev_p = f64::max(self.prev_p, clamp(el_min / total, 0.0, 1.0));
-        let (name, steps) = progs::segments(raw.program.trim(), total);
+        let (name, steps) = progs::segments(&prog, total);
         self.last = Some((name.clone(), steps.clone()));
+        self.last_prog = Some(prog);
         let rem = raw.remaining_min.unwrap_or(total - el_min);
         Some(WasherView {
             name,
@@ -750,6 +770,49 @@ mod tests {
         )
         .unwrap();
         assert!(!v.done && !v.known);
+    }
+
+    #[test]
+    fn done_without_last_is_unknown() {
+        let mut sm = WasherSm::new();
+        let v = up(&mut sm, &raw("x", "finished", 0.0, None, None), 0.0).unwrap();
+        assert!(v.done && !v.known && v.total() == 0.0);
+        // previous cycle's program does not leak into the next cycle's Done
+        let mut sm = WasherSm::new();
+        up(
+            &mut sm,
+            &raw("Cottons Medium", "running", 600.0, Some(35.0), None),
+            0.0,
+        );
+        up(&mut sm, &raw("off", "off", 0.0, None, None), 1.0);
+        let v = up(&mut sm, &raw("x", "finished", 0.0, None, None), 2.0).unwrap();
+        assert!(v.done && !v.known);
+        let mut cv = Canvas::new();
+        render(&mut cv, 0.0, &v);
+        strip(0.0, &v);
+    }
+
+    #[test]
+    fn null_program_while_running() {
+        for null in ["unknown", "unavailable"] {
+            let mut sm = WasherSm::new();
+            // never locked: Detecting view, scene stays up
+            let v = up(&mut sm, &raw(null, "running", 125.0, None, None), 0.0).unwrap();
+            assert!(!v.known && !v.done);
+            // locked this cycle: keep program
+            up(
+                &mut sm,
+                &raw("Cottons Medium", "running", 600.0, Some(35.0), None),
+                1.0,
+            );
+            let v = up(&mut sm, &raw(null, "ending", 660.0, Some(35.0), None), 2.0).unwrap();
+            assert!(v.known && v.name == "Cottons Medium");
+            // off state with null program: inactive
+            assert!(up(&mut sm, &raw(null, "off", 0.0, None, None), 3.0).is_none());
+            // and the lock does not survive the reset
+            let v = up(&mut sm, &raw(null, "running", 10.0, None, None), 4.0).unwrap();
+            assert!(!v.known);
+        }
     }
 
     #[test]
