@@ -691,9 +691,10 @@ impl AppState {
         let _o = lock(&self.order);
         let before = self.settings.get();
         let mut saved = lock(&self.lw).saved.clone();
+        let falling = before.living_window.enabled && !new.enabled;
         let s = self.settings.update(|s| {
             s.living_window = new;
-            if !s.living_window.enabled {
+            if falling {
                 if is_lw_content(&s.panel.content) {
                     s.panel.content = saved.take().unwrap_or(Content::Blank);
                 }
@@ -705,13 +706,16 @@ impl AppState {
         {
             let mut rt = lock(&self.lw);
             rt.rev += 1;
-            if !s.living_window.enabled {
+            if falling {
                 rt.saved = None;
                 rt.control = None;
                 if rt.ovr.as_ref().is_some_and(|o| o.card.is_none()) {
                     rt.ovr = None;
                 }
             }
+        }
+        if s.living_window.time != before.living_window.time {
+            crate::lw::chrony::apply(&s.living_window.time);
         }
         if s.panel != before.panel {
             self.publish(Event::Panel(s.panel.clone()));
@@ -816,7 +820,8 @@ impl AppState {
         }
         self.refresh_fans();
         let now = self.stats.read();
-        let time = lock(&self.time).poll(Instant::now()).clone();
+        let tcfg = self.settings.get().living_window.time;
+        let time = lock(&self.time).poll(Instant::now(), &tcfg).clone();
         let mut l = lock(&self.live);
         l.time = time;
         let rev = self.library.revision();
@@ -840,6 +845,7 @@ impl AppState {
     pub fn start_pollers(self: &Arc<Self>, period: Duration) {
         let weak: Weak<AppState> = Arc::downgrade(self);
         crate::pages::refresh_timezone();
+        crate::lw::chrony::apply(&self.settings.get().living_window.time);
         spawn(move || {
             let mut epoch = 0;
             let mut flushed = Instant::now();
@@ -1268,6 +1274,31 @@ mod tests {
         assert_eq!(s.snapshot().display.source, Source::Override);
         s.clear_panel_override();
         assert!(matches!(s.frame_inputs().shown, Drawable::Notification(_)));
+    }
+
+    #[test]
+    fn redundant_disable_changes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let mut p = s.settings.get().panel;
+        p.content = Content::Page { id: "keep".into() };
+        s.settings.update(|x| x.panel = p.clone()).unwrap();
+        let mut lw = s.settings.get().living_window;
+        lw.enabled = false;
+        s.set_lw_settings(lw).unwrap();
+        assert_eq!(s.settings.get().panel.content, p.content);
+        // true -> false restores saved content.
+        let mut lw = s.settings.get().living_window;
+        lw.enabled = true;
+        s.set_lw_settings(lw.clone()).unwrap();
+        let mut q = p.clone();
+        q.content = Content::Playlist {
+            id: "lw-home".into(),
+        };
+        s.set_panel(q).unwrap();
+        lw.enabled = false;
+        s.set_lw_settings(lw).unwrap();
+        assert_eq!(s.settings.get().panel.content, p.content);
     }
 
     #[test]
