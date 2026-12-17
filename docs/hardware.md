@@ -37,14 +37,14 @@ Hardware: Raspberry Pi 4, RGB Matrix Adapter V3.8 (HUB75), two 64x64 HUB75 panel
 
 ## Panels
 
-Flags: gpio mapping `regular`, rows 64, cols 64, chain 2, slowdown 5 (4 or 3 shows moving blocks and lines on the bench), panel type `FM6126A`, brightness 100 with linear output (CIE curve off: it crushes colour mixes). At 100 the panels are fully lit (130 ns LSB, about 120 Hz); longer LSB only lowers refresh. Full white at 100 may exceed the J1 8 A rating: the app needs a current limit before release.
+Flags: gpio mapping `regular`, rows 64, cols 64, chain 2, slowdown 5 (4 or 3 shows moving blocks and lines on the bench), panel type `FM6126A`, library brightness fixed at 100; the app applies its own output curve (setting `output_curve`: `cie1931` default, `gamma` with `gamma` 1.0-3.0, or `linear`) through an 11-bit lookup table (`app/patches/lut.patch`), with white balance and brightness folded in. Brightness scales the input before the curve, so low settings stay usable. At 100 the panels are fully lit (130 ns LSB, about 120 Hz); longer LSB only lowers refresh. Full white at 100 may exceed the J1 8 A rating: the app needs a current limit before release.
 
 ## Brightness tuning
 
-Defaults: slowdown-gpio 5, `--led-pwm-bits=8` (linear 8-bit input fills only the top 8 planes), LSB 130 ns, FM6126A REG12 `0xFFFE`, REG13 `0x0200` (Waveshare uses REG13 `0x0400`). Override on the device without rebuilding in `$PI_MATRIX_DATA/panel-tuning.json` (absent or invalid: defaults, with a log warning), all keys optional:
+Defaults: slowdown-gpio 5, `--led-pwm-bits=11` (all planes carry the curve output; optional `pwm_dither_bits` sets `--led-pwm-dither-bits`), LSB 130 ns, FM6126A REG12 `0xFFFE`, REG13 `0x0200` (Waveshare uses REG13 `0x0400`). Override on the device without rebuilding in `$PI_MATRIX_DATA/panel-tuning.json` (absent or invalid: defaults, with a log warning), all keys optional:
 
 ```json
-{"pwm_bits": 8, "lsb_ns": 130, "slowdown": 5, "slowdown_data": 2, "slowdown_clock": 3, "reg12": "0xFFFE", "reg13": "0x0400"}
+{"pwm_bits": 11, "pwm_dither_bits": 1, "lsb_ns": 130, "slowdown": 5, "slowdown_data": 2, "slowdown_clock": 3, "reg12": "0xFFFE", "reg13": "0x0400"}
 ```
 
 Sweep with `pi-matrix-panel-test` (stop the app first: `systemctl stop pi-matrix.service`, restart it afterwards). It shows a pattern for `--seconds` (default 30), starting from the defaults plus the JSON file:
@@ -89,7 +89,7 @@ Per panel is about (total - 0.7 A Pi) / 2, so 25 % is 0.4 A, 50 % 0.8 A, 68 % 1.
 
 Adapter board (Seengreat RGB Matrix Adapter Board V3.8) schematic: each panel output P3/P4 is fused by F2/F3 (F-SMD1812-4A) from VM-IN. The Pi 5 V comes from VM-IN through 0R links R8/R9, unfused, so it shares the rail. Inputs are the DC-044 barrel jack and USB-C, ORed through an AO4407.
 
-These are the default `panel_curve` points (settings `power`, editable on the web Health page). For content with mean pixel level m (0..1) at brightness b a panel draws `curve(0) + (curve(b) - curve(0)) * m` (piecewise-linear, clamped at the ends); a panel at brightness 0 is off. The limiter picks the largest brightness b' <= b for which every budget holds: J1 total (both panels + strip - Pi reserve) and each lead (panel A alone; panel B + strip). The brightness scale is b'/b; if even brightness 0 does not fit, the minimum is used. The curve needs 2-16 points with rising brightness (0-100) and non-decreasing amps. Example: with the default curve, two panels full white at 100 with no strip draw about 3.4 A, inside the 5.5 A J1 allowance, so nothing is limited.
+These are the default `panel_curve` points (settings `power`, editable on the web Health page). For content with mean pixel level m (0..1) at brightness b a panel draws `curve(0) + (curve(b) - curve(0)) * m` for the linear output curve (other curves use the mean light output of the lookup table, relative to the curve's full-white output, and the current at the equivalent linear brightness, so they never estimate higher) (piecewise-linear, clamped at the ends); a panel at brightness 0 is off. The limiter picks the largest brightness b' <= b for which every budget holds: J1 total (both panels + strip - Pi reserve) and each lead (panel A alone; panel B + strip). The brightness scale is b'/b; if even brightness 0 does not fit, the minimum is used. The curve needs 2-16 points with rising brightness (0-100) and non-decreasing amps. Example: with the default curve, two panels full white at 100 with no strip draw about 3.4 A, inside the 5.5 A J1 allowance, so nothing is limited.
 
 `limiter_enabled` (default true; HA switch "Power limiter", web Health page) turns dimming off: the scale is then 1.0, the estimate is still shown, and the engine logs a warning. J1 is rated 8 A and full-bright content can exceed it.
 
