@@ -4,7 +4,14 @@ use super::gfx::canvas::Canvas;
 use super::gfx::color::{to_lab, FloorMemo};
 use super::gfx::font::ClockCfg;
 use super::rng::{Rand, Seq};
+use super::scenes::air::AirView;
+use super::scenes::alert::AlertView;
 use super::scenes::almanac::AlmanacView;
+use super::scenes::banner::BannerView;
+use super::scenes::calendar::CalendarView;
+use super::scenes::digest::DigestView;
+use super::scenes::dryer::DryerView;
+use super::scenes::energy::EnergyView;
 use super::scenes::night::NightClock;
 use super::scenes::washer::WasherView;
 use super::scenes::weather::{Overlay, WeatherCtx};
@@ -13,8 +20,9 @@ use super::world::{make_world, Tod, WorldIn, Wx, WORLD_IDS};
 use serde_json::Value;
 use std::path::PathBuf;
 
-/// Scenarios not covered yet. Remove entries as scenes arrive.
-const SKIP_SCENES: &[&str] = &[];
+/// Scenarios not covered yet. Remove entries as scenes arrive: A removes dryer, calendar, air;
+/// B removes energy, sentinel.
+const SKIP_SCENES: &[&str] = &["dryer", "calendar", "air", "energy", "sentinel"];
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lw-ref")
@@ -118,11 +126,33 @@ fn render(sc: &Value) -> Out {
             tod: tod(st["tod"].as_str().unwrap()),
             ..AlmanacView::reference()
         }),
+        "dryer" => SceneInput::Dryer(DryerView::from_ref(st["view"].as_str())),
+        "calendar" => {
+            SceneInput::Calendar(CalendarView::from_ref(st["min"].as_i64().unwrap() as i32))
+        }
+        "air" => SceneInput::Air(AirView::from_ref(
+            st["indoor"].as_f64().unwrap_or(48.0),
+            st["outdoor"].as_f64().unwrap_or(6.0),
+            st["fan"].as_u64().unwrap_or(3) as u8,
+            st["preset"].as_str().unwrap_or("Manual"),
+            st["filter"].as_f64().unwrap_or(23.0),
+        )),
+        "energy" => SceneInput::Energy(EnergyView::from_ref(
+            st["mode"].as_str().unwrap_or("normal"),
+        )),
+        // REF sentinel cycles 18 s: banner 0-6, alert 6-12 (kind n % 3), digest 12-18.
+        "sentinel" => match sentinel_part(t) {
+            "banner" => SceneInput::Banner(BannerView::from_ref()),
+            "alert" => SceneInput::Alert(AlertView::from_ref((t / 18.0) as usize)),
+            _ => SceneInput::Digest(DigestView::from_ref()),
+        },
         _ => panic!("scene {id}"),
     };
     let mut scene = make(
         if id.starts_with("world:") {
             "world"
+        } else if id == "sentinel" {
+            sentinel_part(t)
         } else {
             id
         },
@@ -152,6 +182,15 @@ fn render(sc: &Value) -> Out {
         strip,
         ev: ev.draws(),
         amb: amb.draws(),
+    }
+}
+
+/// Registry id of the REF sentinel phase at `t`.
+fn sentinel_part(t: f64) -> &'static str {
+    match t % 18.0 {
+        ph if ph < 6.0 => "banner",
+        ph if ph < 12.0 => "alert",
+        _ => "digest",
     }
 }
 
@@ -391,6 +430,46 @@ fn seam_guard() {
             Box::new(move |_| SceneInput::Washer(WasherView::from_ref(prog, el, known, done, 0.0))),
         ));
     }
+    // M4 scenes. TODO(A, B): add worst-case labels (64-character titles, 5-character circuits,
+    // 3-digit PM2.5, 600-minute elapsed) next to the REF defaults.
+    for v in [None, Some("single"), Some("split")] {
+        cases.push((
+            "dryer",
+            Box::new(move |_| SceneInput::Dryer(DryerView::from_ref(v))),
+        ));
+    }
+    for mins in [42, 12, 0] {
+        cases.push((
+            "calendar",
+            Box::new(move |_| SceneInput::Calendar(CalendarView::from_ref(mins))),
+        ));
+    }
+    for (i, o, f) in [(48.0, 6.0, 3), (7.0, 50.0, 1), (150.0, 120.0, 2)] {
+        cases.push((
+            "air",
+            Box::new(move |_| SceneInput::Air(AirView::from_ref(i, o, f, "Manual", 23.0))),
+        ));
+    }
+    for mode in ["normal", "peak", "outage"] {
+        cases.push((
+            "energy",
+            Box::new(move |_| SceneInput::Energy(EnergyView::from_ref(mode))),
+        ));
+    }
+    cases.push((
+        "banner",
+        Box::new(|_| SceneInput::Banner(BannerView::from_ref())),
+    ));
+    for n in 0..3 {
+        cases.push((
+            "alert",
+            Box::new(move |_| SceneInput::Alert(AlertView::from_ref(n))),
+        ));
+    }
+    cases.push((
+        "digest",
+        Box::new(|_| SceneInput::Digest(DigestView::from_ref())),
+    ));
     for (id, mk) in &cases {
         for t in [0.0, 2.5, 7.0] {
             let mut sc = make(id, mk(t)).unwrap();

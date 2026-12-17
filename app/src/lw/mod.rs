@@ -3,6 +3,7 @@
 pub mod chrony;
 pub mod data;
 pub mod director;
+pub mod energy_hist;
 pub mod ephem;
 pub mod events;
 pub mod gfx;
@@ -12,6 +13,7 @@ mod parity;
 pub mod rng;
 pub mod rotation;
 pub mod scenes;
+pub mod sched;
 #[cfg(feature = "sim")]
 pub mod sim_look;
 pub mod testcards;
