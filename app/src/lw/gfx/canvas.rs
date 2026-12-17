@@ -75,9 +75,9 @@ impl Canvas {
         if a >= 1.0 {
             self.fb[i..i + 3].copy_from_slice(&c);
         } else if a > 0.0 {
-            for j in 0..3 {
-                let v = self.fb[i + j] as f64;
-                self.fb[i + j] = (v + (c[j] as f64 - v) * a + 0.5) as i32 as u8;
+            for (d, &cj) in self.fb[i..i + 3].iter_mut().zip(c.iter()) {
+                let v = *d as f64;
+                *d = (v + (cj as f64 - v) * a + 0.5) as i32 as u8;
             }
         }
     }
@@ -95,8 +95,8 @@ impl Canvas {
             return;
         }
         let i = (y as usize * W + x as usize) * 3;
-        for j in 0..3 {
-            self.fb[i + j] = (255.0f64).min(self.fb[i + j] as f64 + c[j] as f64 * a) as u8;
+        for (d, &cj) in self.fb[i..i + 3].iter_mut().zip(c.iter()) {
+            *d = (255.0f64).min(*d as f64 + cj as f64 * a) as u8;
         }
     }
     pub fn rect(&mut self, x: f64, y: f64, w: i32, h: i32, c: Rgb, a: f64) {
