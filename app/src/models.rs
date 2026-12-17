@@ -925,8 +925,9 @@ mod tests {
         s.floor.day = 0.8;
         s.floor.spread = 0.2;
         assert_eq!(s.validate().unwrap_err().field, "floor.day");
-        s.floor.spread = 0.15;
+        s.floor.spread = 0.1;
         assert!(s.validate().is_ok());
+        s.floor = LwFloor::default();
         s.floor.chroma_boost = 1.6;
         assert!(!serde_json::to_string(&s).unwrap().contains("floor"));
         s.floor.spread = 0.1;
