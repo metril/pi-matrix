@@ -193,7 +193,9 @@ impl Modify for Security {
         media::list_media, media::upload_media, media::get_media, media::delete_media,
         notify::list, notify::post, notify::dismiss, notify::clear,
         preview::get_preview, preview::post_preview,
-        backup::get_backup, backup::restore
+        backup::get_backup, backup::restore,
+        lw::get_state, lw::put_state, lw::patch_state, lw::get_settings, lw::put_settings,
+        lw::get_catalog, lw::get_time, lw::post_control
     ),
     components(schemas(
         crate::state::Event, crate::state::FullState, FieldError, ErrorBody,
@@ -208,7 +210,15 @@ impl Modify for Security {
         crate::update::ChannelStatus, crate::update::UpdateTarget, crate::update::InstallRequest,
         crate::system::SetupRequest, crate::system::WifiCreds, setup::SshKeys,
         crate::system::SshStatus, crate::system::SshKeyInfo, crate::system::NetworkStatus,
-        crate::system::NetInterface
+        crate::system::NetInterface,
+        crate::models::LwSettings, crate::models::LwSite, crate::models::LwClock,
+        crate::models::LwColon, crate::models::LwNight, crate::models::LwTempUnit,
+        crate::lw::data::LwSnapshot, crate::lw::data::LwWeather, crate::lw::data::LwToday,
+        crate::lw::data::LwTomorrow, crate::lw::data::LwHourly, crate::lw::data::LwAges,
+        crate::lw::data::WxDerived, crate::lw::LwStatus, crate::lw::TimeStatus,
+        crate::lw::time::TimeSource, crate::lw::time::TimeState,
+        crate::state::LwControlReq, crate::state::LwControlAck,
+        lw::LwRev, lw::LwStateView, lw::LwCatalog, lw::LwCardInfo, lw::LwPlaylistInfo
     )),
     modifiers(&Security),
     servers((url = "/api/v1"))
@@ -298,6 +308,14 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
                 .delete(setup::delete_ssh_key),
         )
         .route("/system/network", get(setup::get_network))
+        .route(
+            "/lw/state",
+            get(lw::get_state).put(lw::put_state).patch(lw::patch_state),
+        )
+        .route("/lw/settings", get(lw::get_settings).put(lw::put_settings))
+        .route("/lw/catalog", get(lw::get_catalog))
+        .route("/lw/time", get(lw::get_time))
+        .route("/lw/control", post(lw::post_control))
         .route_layer(middleware::from_fn_with_state(ctx.clone(), auth::require));
     let open = Router::new()
         .route("/health", get(routes::health))

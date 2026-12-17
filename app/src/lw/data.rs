@@ -1,5 +1,916 @@
 //! Pushed data blocks (site, lights, night force, weather). RAM only.
 
-/// Snapshot of the data pushed by the integration.
+use super::scenes::weather::Overlay;
+use super::world::{Tod, WorldIn, Wx};
+use crate::models::{FieldError, LwSite, LwTempUnit};
+use crate::pages::LocalTime;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use std::time::{Duration, Instant};
+use utoipa::ToSchema;
+
+/// Longest accepted string (characters).
+pub const MAX_STR: usize = 64;
+/// Longest accepted hourly forecast list.
+pub const MAX_HOURLY: usize = 24;
+const TTL_WEATHER: Duration = Duration::from_secs(3 * 3600);
+const TTL_OTHER: Duration = Duration::from_secs(24 * 3600);
+/// Forecast hour must be this close to now+3 h to count as the "future".
+const FUTURE_TOL_S: i64 = 90 * 60;
+const CAPTION_WINDOW_S: i64 = 12 * 3600;
+
+fn is_null_str(s: &str) -> bool {
+    matches!(s, "unknown" | "unavailable")
+}
+
+fn lenient_f64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    match Value::deserialize(d)? {
+        Value::Null => Ok(None),
+        Value::Number(n) => Ok(n.as_f64()),
+        Value::String(s) if is_null_str(&s) => Ok(None),
+        Value::String(s) => s.trim().parse().map(Some).map_err(serde::de::Error::custom),
+        _ => Err(serde::de::Error::custom("expected a number")),
+    }
+}
+
+fn lenient_str<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.filter(|s| !is_null_str(s)))
+}
+
+fn lenient_bool_value(v: Value) -> Result<Option<bool>, String> {
+    match v {
+        Value::Null => Ok(None),
+        Value::Bool(b) => Ok(Some(b)),
+        Value::String(s) => match s.as_str() {
+            "unknown" | "unavailable" => Ok(None),
+            "on" | "true" => Ok(Some(true)),
+            "off" | "false" => Ok(Some(false)),
+            _ => Err("expected a boolean".into()),
+        },
+        _ => Err("expected a boolean".into()),
+    }
+}
+
+/// Absent = `None`, `null` = `Some(None)`.
+fn double_option<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
+fn double_bool<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<bool>>, D::Error> {
+    lenient_bool_value(Value::deserialize(d)?)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwToday {
+    #[serde(deserialize_with = "lenient_f64")]
+    pub hi_c: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub lo_c: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwTomorrow {
+    #[serde(deserialize_with = "lenient_str")]
+    pub condition: Option<String>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub hi_c: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwHourly {
+    /// RFC 3339 start of the hour.
+    pub t: String,
+    #[serde(deserialize_with = "lenient_str")]
+    pub condition: Option<String>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub temp_c: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub wind_mph: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub precip_prob: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwWeather {
+    /// Home Assistant condition (`sunny`, `rainy`, ...).
+    #[serde(deserialize_with = "lenient_str")]
+    pub condition: Option<String>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub temp_c: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub wind_mph: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub wind_bearing: Option<f64>,
+    pub today: Option<LwToday>,
+    pub tomorrow: Option<LwTomorrow>,
+    pub hourly: Vec<LwHourly>,
+}
+
+/// Wire snapshot. Other blocks are accepted and ignored.
+/// PUT: absent blocks are cleared. PATCH: absent blocks are kept, `null` clears.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwSnapshot {
+    #[serde(
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<LwSite>)]
+    pub site: Option<Option<LwSite>>,
+    #[serde(
+        deserialize_with = "double_bool",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<bool>)]
+    pub lights_on: Option<Option<bool>>,
+    #[serde(
+        deserialize_with = "double_bool",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<bool>)]
+    pub night_force: Option<Option<bool>>,
+    #[serde(
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<LwWeather>)]
+    pub weather: Option<Option<LwWeather>>,
+}
+
+type Stamped<T> = Option<(T, Instant)>;
+
+/// Snapshot of the data pushed by the integration, each block stamped on receipt.
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct LwData {}
+pub struct LwData {
+    site: Stamped<LwSite>,
+    lights_on: Stamped<bool>,
+    night_force: Stamped<bool>,
+    weather: Stamped<LwWeather>,
+}
+
+/// Seconds since each block was received; `None` when absent.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Debug, Default)]
+pub struct LwAges {
+    pub site: Option<u64>,
+    pub lights_on: Option<u64>,
+    pub night_force: Option<u64>,
+    pub weather: Option<u64>,
+}
+
+/// Weather reduced to what the scenes draw (all temperatures in Celsius).
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+pub struct WxDerived {
+    /// `clear|cloudy|rain|snow|storm`; null when the condition is missing or unknown.
+    pub wx: Option<String>,
+    /// 0..1 from fog (PM2.5 is not pushed yet).
+    pub haze: f64,
+    pub wind_mph: Option<f64>,
+    /// Forecast hour nearest now+3 h; null when none is within 90 minutes.
+    pub future: Option<String>,
+    pub future_wind_mph: Option<f64>,
+    pub temp_c: Option<f64>,
+    pub hi_lo_c: Option<[f64; 2]>,
+    /// `RAIN 3PM` or the condition word.
+    pub caption: Option<String>,
+}
+
+fn wx_name(w: Wx) -> &'static str {
+    match w {
+        Wx::Clear => "clear",
+        Wx::Cloudy => "cloudy",
+        Wx::Rain => "rain",
+        Wx::Snow => "snow",
+        Wx::Storm => "storm",
+    }
+}
+
+/// HA condition -> (wx, fog).
+pub fn map_condition(c: &str) -> Option<(Wx, bool)> {
+    Some(match c {
+        "sunny" | "clear-night" | "windy" | "windy-variant" => (Wx::Clear, false),
+        "partlycloudy" | "cloudy" => (Wx::Cloudy, false),
+        "fog" => (Wx::Cloudy, true),
+        "rainy" | "pouring" | "hail" => (Wx::Rain, false),
+        "snowy" | "snowy-rainy" => (Wx::Snow, false),
+        "lightning" | "lightning-rainy" | "exceptional" => (Wx::Storm, false),
+        _ => return None,
+    })
+}
+
+/// Haze from outdoor PM2.5 (ug/m3): 0 below 12, 0.5 at 35, 1.0 at 75.
+pub fn haze_from_pm25(pm: f64) -> f64 {
+    if pm < 12.0 {
+        0.0
+    } else if pm < 35.0 {
+        (pm - 12.0) / 23.0 * 0.5
+    } else if pm < 75.0 {
+        0.5 + (pm - 35.0) / 40.0 * 0.5
+    } else {
+        1.0
+    }
+}
+
+fn word(w: Wx) -> &'static str {
+    match w {
+        Wx::Clear => "CLEAR",
+        Wx::Cloudy => "CLOUDY",
+        Wx::Rain => "RAIN",
+        Wx::Snow => "SNOW",
+        Wx::Storm => "STORM",
+    }
+}
+
+fn now_word(w: Wx) -> &'static str {
+    match w {
+        Wx::Clear => "CLEAR",
+        Wx::Cloudy => "CLOUDY",
+        Wx::Rain => "RAIN NOW",
+        Wx::Snow => "SNOW NOW",
+        Wx::Storm => "STORM NOW",
+    }
+}
+
+fn hour_label(h: u8) -> String {
+    let h12 = if h.is_multiple_of(12) { 12 } else { h % 12 };
+    format!("{h12}{}", if h < 12 { "AM" } else { "PM" })
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// RFC 3339 -> Unix seconds (fractions dropped).
+pub fn parse_rfc3339(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 20 || !s.is_ascii() {
+        return None;
+    }
+    let num = |a: usize, z: usize| -> Option<i64> {
+        let t = s.get(a..z)?;
+        t.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| t.parse().ok())?
+    };
+    if b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') {
+        return None;
+    }
+    if b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let (y, mo, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    let (h, mi, sec) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 60 {
+        return None;
+    }
+    let mut i = 19;
+    if b[i] == b'.' {
+        i += 1;
+        let st = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == st {
+            return None;
+        }
+    }
+    let off = match b.get(i)? {
+        b'Z' | b'z' if i + 1 == b.len() => 0,
+        sign @ (b'+' | b'-') if i + 6 == b.len() && b[i + 3] == b':' => {
+            let (oh, om) = (num(i + 1, i + 3)?, num(i + 4, i + 6)?);
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            let v = oh * 3600 + om * 60;
+            if *sign == b'+' {
+                v
+            } else {
+                -v
+            }
+        }
+        _ => return None,
+    };
+    Some(days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + sec - off)
+}
+
+/// Local hour of day for a Unix time (system timezone).
+pub fn local_hour(epoch: i64) -> u8 {
+    // SAFETY: localtime_r writes only into our tm.
+    unsafe {
+        let t = epoch as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return ((epoch.rem_euclid(86_400)) / 3600) as u8;
+        }
+        tm.tm_hour.clamp(0, 23) as u8
+    }
+}
+
+/// Reduce a weather block at Unix time `utc_s`. `hour_of` maps a Unix time to its local hour.
+pub fn derive_weather(
+    w: &LwWeather,
+    utc_s: f64,
+    pm25: Option<f64>,
+    hour_of: impl Fn(i64) -> u8,
+) -> WxDerived {
+    let now = utc_s.floor() as i64;
+    let cur = w.condition.as_deref().and_then(map_condition);
+    let fog = cur.is_some_and(|c| c.1);
+    let haze = (pm25.map_or(0.0, haze_from_pm25) + if fog { 0.3 } else { 0.0 }).clamp(0.0, 1.0);
+    let hours: Vec<(i64, Wx, Option<f64>)> = w
+        .hourly
+        .iter()
+        .filter_map(|h| {
+            let t = parse_rfc3339(&h.t)?;
+            let (wx, _) = map_condition(h.condition.as_deref()?)?;
+            Some((t, wx, h.wind_mph))
+        })
+        .collect();
+    let want = now + 3 * 3600;
+    let fut = hours
+        .iter()
+        .min_by_key(|h| (h.0 - want).abs())
+        .filter(|h| (h.0 - want).abs() <= FUTURE_TOL_S);
+    let caption = cur.map(|(c, _)| {
+        let mut ahead: Vec<_> = hours
+            .iter()
+            .filter(|h| h.0 > now && h.0 <= now + CAPTION_WINDOW_S)
+            .collect();
+        ahead.sort_by_key(|h| h.0);
+        ahead.into_iter().find(|h| h.1 != c).map_or_else(
+            || now_word(c).to_string(),
+            |h| format!("{} {}", word(h.1), hour_label(hour_of(h.0))),
+        )
+    });
+    WxDerived {
+        wx: cur.map(|c| wx_name(c.0).into()),
+        haze,
+        wind_mph: w.wind_mph,
+        future: fut.map(|f| wx_name(f.1).into()),
+        future_wind_mph: fut.and_then(|f| f.2),
+        temp_c: w.temp_c,
+        hi_lo_c: w.today.and_then(|t| Some([t.hi_c?, t.lo_c?])),
+        caption,
+    }
+}
+
+fn to_wx(s: &str) -> Option<Wx> {
+    Some(match s {
+        "clear" => Wx::Clear,
+        "cloudy" => Wx::Cloudy,
+        "rain" => Wx::Rain,
+        "snow" => Wx::Snow,
+        "storm" => Wx::Storm,
+        _ => return None,
+    })
+}
+
+fn unit_temp(c: f64, u: LwTempUnit) -> i32 {
+    match u {
+        LwTempUnit::C => c.round() as i32,
+        LwTempUnit::F => (c * 9.0 / 5.0 + 32.0).round() as i32,
+    }
+}
+
+fn check_str(field: &str, s: &str) -> Result<(), FieldError> {
+    if s.chars().count() > MAX_STR {
+        return Err(FieldError::new(field, "at most 64 characters"));
+    }
+    Ok(())
+}
+
+fn check_num(field: &str, v: Option<f64>) -> Result<(), FieldError> {
+    match v {
+        Some(x) if !x.is_finite() => Err(FieldError::new(field, "must be finite")),
+        _ => Ok(()),
+    }
+}
+
+impl LwSnapshot {
+    pub fn validate(&self) -> Result<(), FieldError> {
+        if let Some(Some(s)) = &self.site {
+            if !(-90.0..=90.0).contains(&s.lat) {
+                return Err(FieldError::new("site.lat", "must be -90 to 90"));
+            }
+            if !(-180.0..=180.0).contains(&s.lon) {
+                return Err(FieldError::new("site.lon", "must be -180 to 180"));
+            }
+        }
+        if let Some(Some(w)) = &self.weather {
+            check_str("weather.condition", w.condition.as_deref().unwrap_or(""))?;
+            for (f, v) in [
+                ("weather.temp_c", w.temp_c),
+                ("weather.wind_mph", w.wind_mph),
+                ("weather.wind_bearing", w.wind_bearing),
+            ] {
+                check_num(f, v)?;
+            }
+            if let Some(t) = &w.today {
+                check_num("weather.today.hi_c", t.hi_c)?;
+                check_num("weather.today.lo_c", t.lo_c)?;
+            }
+            if let Some(t) = &w.tomorrow {
+                check_str(
+                    "weather.tomorrow.condition",
+                    t.condition.as_deref().unwrap_or(""),
+                )?;
+                check_num("weather.tomorrow.hi_c", t.hi_c)?;
+            }
+            if w.hourly.len() > MAX_HOURLY {
+                return Err(FieldError::new("weather.hourly", "at most 24 entries"));
+            }
+            for (i, h) in w.hourly.iter().enumerate() {
+                let f = |k: &str| format!("weather.hourly[{i}].{k}");
+                check_str(&f("t"), &h.t)?;
+                if parse_rfc3339(&h.t).is_none() {
+                    return Err(FieldError::new(&f("t"), "must be RFC 3339"));
+                }
+                check_str(&f("condition"), h.condition.as_deref().unwrap_or(""))?;
+                for (k, v) in [
+                    ("temp_c", h.temp_c),
+                    ("wind_mph", h.wind_mph),
+                    ("precip_prob", h.precip_prob),
+                ] {
+                    check_num(&f(k), v)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn fresh<T>(b: &Stamped<T>, ttl: Duration, now: Instant) -> Option<&T> {
+    b.as_ref()
+        .filter(|(_, at)| now.saturating_duration_since(*at) < ttl)
+        .map(|(v, _)| v)
+}
+
+fn age<T>(b: &Stamped<T>, now: Instant) -> Option<u64> {
+    b.as_ref()
+        .map(|(_, at)| now.saturating_duration_since(*at).as_secs())
+}
+
+impl LwData {
+    /// Apply a validated snapshot at `now`. `replace` (PUT) clears absent blocks; otherwise
+    /// (PATCH) a present block replaces the stored one and `null` clears it.
+    pub fn apply(&mut self, s: &LwSnapshot, now: Instant, replace: bool) {
+        fn put<T: Clone>(
+            slot: &mut Stamped<T>,
+            v: &Option<Option<T>>,
+            now: Instant,
+            replace: bool,
+        ) {
+            match v {
+                Some(Some(x)) => *slot = Some((x.clone(), now)),
+                Some(None) => *slot = None,
+                None if replace => *slot = None,
+                None => {}
+            }
+        }
+        put(&mut self.site, &s.site, now, replace);
+        put(&mut self.lights_on, &s.lights_on, now, replace);
+        put(&mut self.night_force, &s.night_force, now, replace);
+        put(&mut self.weather, &s.weather, now, replace);
+    }
+
+    pub fn site(&self, now: Instant) -> Option<LwSite> {
+        fresh(&self.site, TTL_OTHER, now).copied()
+    }
+
+    pub fn lights_on(&self, now: Instant) -> Option<bool> {
+        fresh(&self.lights_on, TTL_OTHER, now).copied()
+    }
+
+    /// False when absent or expired.
+    pub fn night_force(&self, now: Instant) -> bool {
+        fresh(&self.night_force, TTL_OTHER, now)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Unexpired weather block.
+    pub fn weather(&self, now: Instant) -> Option<&LwWeather> {
+        fresh(&self.weather, TTL_WEATHER, now)
+    }
+
+    pub fn ages(&self, now: Instant) -> LwAges {
+        LwAges {
+            site: age(&self.site, now),
+            lights_on: age(&self.lights_on, now),
+            night_force: age(&self.night_force, now),
+            weather: age(&self.weather, now),
+        }
+    }
+
+    /// Raw stored blocks (including expired ones) as a snapshot, for `GET /lw/state`.
+    pub fn raw(&self) -> LwSnapshot {
+        LwSnapshot {
+            site: self.site.map(|(v, _)| Some(v)),
+            lights_on: self.lights_on.map(|(v, _)| Some(v)),
+            night_force: self.night_force.map(|(v, _)| Some(v)),
+            weather: self.weather.clone().map(|(v, _)| Some(v)),
+        }
+    }
+
+    /// Derived weather at `utc_s` (None when the weather block is absent or expired).
+    pub fn derived(&self, now: Instant, utc_s: f64) -> Option<WxDerived> {
+        let w = self.weather(now)?;
+        Some(derive_weather(w, utc_s, None, local_hour))
+    }
+
+    /// World inputs for the skyline scenes. `tod` comes from the ephemeris.
+    pub fn world_in(&self, now: Instant, utc_s: f64, tod: Tod) -> WorldIn {
+        let d = self.derived(now, utc_s);
+        WorldIn {
+            tod: Some(tod),
+            wx: d.as_ref().and_then(|d| d.wx.as_deref()).and_then(to_wx),
+            wind: d.as_ref().and_then(|d| d.wind_mph),
+            haze: d.as_ref().map(|d| d.haze),
+            lights: self.lights_on(now),
+            future: d.as_ref().and_then(|d| d.future.as_deref()).and_then(to_wx),
+            future_wind: d.as_ref().and_then(|d| d.future_wind_mph),
+        }
+    }
+
+    /// Clock/temperature overlay. No weather: `temp` and `hi_lo` are `None`, caption empty.
+    pub fn overlay(&self, now: Instant, utc_s: f64, unit: LwTempUnit, local: LocalTime) -> Overlay {
+        let d = self.derived(now, utc_s);
+        let wx = d.as_ref().and_then(|d| d.wx.as_deref()).and_then(to_wx);
+        let fut = d.as_ref().and_then(|d| d.future.as_deref()).and_then(to_wx);
+        Overlay {
+            hh: i32::from(local.hour),
+            mm: i32::from(local.minute),
+            ss: i32::from(local.second),
+            temp: d
+                .as_ref()
+                .and_then(|d| d.temp_c)
+                .map(|c| unit_temp(c, unit)),
+            hi_lo: d
+                .as_ref()
+                .and_then(|d| d.hi_lo_c)
+                .map(|[h, l]| (unit_temp(h, unit), unit_temp(l, unit))),
+            caption: d.and_then(|d| d.caption).unwrap_or_default(),
+            future: fut.is_some() && fut != wx,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T0: i64 = 1_767_268_800; // 2026-01-01T12:00:00Z
+    fn utc_hour(e: i64) -> u8 {
+        (e.rem_euclid(86_400) / 3600) as u8
+    }
+    fn hr(off_h: i64, c: &str) -> LwHourly {
+        LwHourly {
+            t: rfc(T0 + off_h * 3600),
+            condition: Some(c.into()),
+            wind_mph: Some(5.0 + off_h as f64),
+            ..Default::default()
+        }
+    }
+    fn rfc(e: i64) -> String {
+        let d = e.div_euclid(86_400);
+        let s = e.rem_euclid(86_400);
+        // Only valid inside January 2026 for these tests.
+        let day = d - days_from_civil(2026, 1, 1) + 1;
+        format!(
+            "2026-01-{day:02}T{:02}:{:02}:{:02}Z",
+            s / 3600,
+            s % 3600 / 60,
+            s % 60
+        )
+    }
+    fn wx(c: &str, hourly: Vec<LwHourly>) -> LwWeather {
+        LwWeather {
+            condition: Some(c.into()),
+            hourly,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn rfc3339_parse() {
+        assert_eq!(parse_rfc3339("2026-01-01T12:00:00Z"), Some(T0));
+        assert_eq!(parse_rfc3339("2026-01-01T12:00:00+00:00"), Some(T0));
+        assert_eq!(parse_rfc3339("2026-01-01T07:00:00-05:00"), Some(T0));
+        assert_eq!(parse_rfc3339("2026-01-01T12:00:00.250Z"), Some(T0));
+        assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
+        for bad in [
+            "",
+            "2026-01-01",
+            "2026-13-01T00:00:00Z",
+            "2026-01-01T12:00:00",
+            "x",
+        ] {
+            assert_eq!(parse_rfc3339(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn wx_map_table() {
+        use Wx::*;
+        for (c, w, fog) in [
+            ("sunny", Clear, false),
+            ("clear-night", Clear, false),
+            ("windy", Clear, false),
+            ("windy-variant", Clear, false),
+            ("partlycloudy", Cloudy, false),
+            ("cloudy", Cloudy, false),
+            ("fog", Cloudy, true),
+            ("rainy", Rain, false),
+            ("pouring", Rain, false),
+            ("hail", Rain, false),
+            ("snowy", Snow, false),
+            ("snowy-rainy", Snow, false),
+            ("lightning", Storm, false),
+            ("lightning-rainy", Storm, false),
+            ("exceptional", Storm, false),
+        ] {
+            assert_eq!(map_condition(c), Some((w, fog)), "{c}");
+        }
+        assert_eq!(map_condition("bogus"), None);
+    }
+
+    #[test]
+    fn haze_table() {
+        for (pm, h) in [
+            (0.0, 0.0),
+            (11.9, 0.0),
+            (12.0, 0.0),
+            (35.0, 0.5),
+            (55.0, 0.75),
+            (75.0, 1.0),
+            (300.0, 1.0),
+        ] {
+            assert!((haze_from_pm25(pm) - h).abs() < 1e-9, "{pm}");
+        }
+        let fog = derive_weather(&wx("fog", vec![]), T0 as f64, None, utc_hour);
+        assert!((fog.haze - 0.3).abs() < 1e-9);
+        let both = derive_weather(&wx("fog", vec![]), T0 as f64, Some(75.0), utc_hour);
+        assert_eq!(both.haze, 1.0);
+        let clear = derive_weather(&wx("sunny", vec![]), T0 as f64, None, utc_hour);
+        assert_eq!(clear.haze, 0.0);
+    }
+
+    #[test]
+    fn future_nearest_three_hours() {
+        let w = wx(
+            "sunny",
+            vec![
+                hr(1, "sunny"),
+                hr(2, "cloudy"),
+                hr(4, "rainy"),
+                hr(8, "snowy"),
+            ],
+        );
+        let d = derive_weather(&w, T0 as f64, None, utc_hour);
+        // +2h and +4h are equally near +3h; min_by_key keeps the first.
+        assert_eq!(d.future.as_deref(), Some("cloudy"));
+        let w = wx(
+            "sunny",
+            vec![hr(1, "sunny"), hr(3, "rainy"), hr(8, "snowy")],
+        );
+        let d = derive_weather(&w, T0 as f64 + 600.0, None, utc_hour);
+        assert_eq!(d.future.as_deref(), Some("rain"));
+        assert_eq!(d.future_wind_mph, Some(8.0));
+        let far = wx("sunny", vec![hr(8, "snowy")]);
+        assert_eq!(derive_weather(&far, T0 as f64, None, utc_hour).future, None);
+        assert_eq!(
+            derive_weather(&wx("sunny", vec![]), T0 as f64, None, utc_hour).future,
+            None
+        );
+    }
+
+    #[test]
+    fn caption_rules() {
+        let w = wx(
+            "sunny",
+            vec![hr(1, "sunny"), hr(3, "rainy"), hr(5, "snowy")],
+        );
+        let d = derive_weather(&w, T0 as f64, None, utc_hour);
+        assert_eq!(d.caption.as_deref(), Some("RAIN 3PM"));
+        // Change beyond 12 h is ignored.
+        let w = wx("rainy", vec![hr(2, "rainy"), hr(13, "sunny")]);
+        let d = derive_weather(&w, T0 as f64, None, utc_hour);
+        assert_eq!(d.caption.as_deref(), Some("RAIN NOW"));
+        // Past hours do not count; midnight and noon labels.
+        let w = wx("cloudy", vec![hr(-2, "sunny"), hr(13, "sunny")]);
+        assert_eq!(
+            derive_weather(&w, T0 as f64, None, utc_hour)
+                .caption
+                .as_deref(),
+            Some("CLOUDY")
+        );
+        let w = wx("cloudy", vec![hr(11, "snowy")]);
+        assert_eq!(
+            derive_weather(&w, T0 as f64, None, utc_hour)
+                .caption
+                .as_deref(),
+            Some("SNOW 11PM")
+        );
+        assert_eq!(hour_label(0), "12AM");
+        assert_eq!(hour_label(12), "12PM");
+        assert_eq!(hour_label(9), "9AM");
+        // First change wins even if a later hour changes again.
+        let w = wx("sunny", vec![hr(4, "pouring"), hr(2, "partlycloudy")]);
+        assert_eq!(
+            derive_weather(&w, T0 as f64, None, utc_hour)
+                .caption
+                .as_deref(),
+            Some("CLOUDY 2PM")
+        );
+        // Unknown current condition: no caption, no wx.
+        let d = derive_weather(&wx("bogus", vec![]), T0 as f64, None, utc_hour);
+        assert_eq!((d.wx, d.caption), (None, None));
+    }
+
+    #[test]
+    fn hi_lo_and_units() {
+        let mut w = wx("sunny", vec![]);
+        w.temp_c = Some(12.4);
+        w.today = Some(LwToday {
+            hi_c: Some(17.0),
+            lo_c: Some(9.0),
+        });
+        let t0 = Instant::now();
+        let mut data = LwData::default();
+        data.apply(
+            &LwSnapshot {
+                weather: Some(Some(w.clone())),
+                ..Default::default()
+            },
+            t0,
+            true,
+        );
+        let local = LocalTime {
+            year: 2026,
+            month: 1,
+            day: 1,
+            weekday: 4,
+            hour: 7,
+            minute: 5,
+            second: 9,
+        };
+        let o = data.overlay(t0, T0 as f64, LwTempUnit::C, local);
+        assert_eq!(
+            (o.temp, o.hi_lo, o.hh, o.mm, o.ss),
+            (Some(12), Some((17, 9)), 7, 5, 9)
+        );
+        let o = data.overlay(t0, T0 as f64, LwTempUnit::F, local);
+        assert_eq!((o.temp, o.hi_lo), (Some(54), Some((63, 48))));
+        // Missing hi or lo: no H/L.
+        w.today = Some(LwToday {
+            hi_c: Some(17.0),
+            lo_c: None,
+        });
+        assert_eq!(derive_weather(&w, T0 as f64, None, utc_hour).hi_lo_c, None);
+        // No weather: placeholders.
+        let o = LwData::default().overlay(t0, T0 as f64, LwTempUnit::C, local);
+        assert_eq!(
+            (o.temp, o.hi_lo, o.caption.as_str(), o.future),
+            (None, None, "", false)
+        );
+    }
+
+    #[test]
+    fn world_in_maps_blocks() {
+        let t0 = Instant::now();
+        let mut d = LwData::default();
+        d.apply(
+            &LwSnapshot {
+                lights_on: Some(Some(true)),
+                weather: Some(Some(wx("fog", vec![hr(3, "rainy")]))),
+                ..Default::default()
+            },
+            t0,
+            true,
+        );
+        let w = d.world_in(t0, T0 as f64, Tod::Dusk);
+        assert_eq!(
+            (w.wx, w.future, w.lights, w.tod),
+            (
+                Some(Wx::Cloudy),
+                Some(Wx::Rain),
+                Some(true),
+                Some(Tod::Dusk)
+            )
+        );
+        assert!((w.haze.unwrap() - 0.3).abs() < 1e-9);
+        let e = LwData::default().world_in(t0, T0 as f64, Tod::Day);
+        assert_eq!((e.wx, e.haze, e.lights, e.future), (None, None, None, None));
+    }
+
+    #[test]
+    fn ttl_expiry() {
+        let t0 = Instant::now();
+        let mut d = LwData::default();
+        d.apply(
+            &LwSnapshot {
+                site: Some(Some(LwSite { lat: 1.0, lon: 2.0 })),
+                night_force: Some(Some(true)),
+                weather: Some(Some(wx("sunny", vec![]))),
+                ..Default::default()
+            },
+            t0,
+            true,
+        );
+        let h = |n: u64| t0 + Duration::from_secs(n * 3600);
+        assert!(d.weather(h(2)).is_some() && d.weather(h(3)).is_none());
+        assert!(d.site(h(23)).is_some() && d.site(h(24)).is_none());
+        assert!(d.night_force(h(23)) && !d.night_force(h(24)));
+        assert_eq!(d.ages(h(2)).weather, Some(7200));
+        assert_eq!(d.derived(h(3), T0 as f64), None);
+    }
+
+    #[test]
+    fn patch_put_semantics() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(5);
+        let full = LwSnapshot {
+            site: Some(Some(LwSite { lat: 1.0, lon: 2.0 })),
+            lights_on: Some(Some(true)),
+            weather: Some(Some(wx("sunny", vec![]))),
+            ..Default::default()
+        };
+        let mut d = LwData::default();
+        d.apply(&full, t0, true);
+        // PATCH: absent kept, present replaced (new stamp), null cleared.
+        let p: LwSnapshot =
+            serde_json::from_str(r#"{"lights_on": false, "weather": null, "extra": {"x":1}}"#)
+                .unwrap();
+        d.apply(&p, t1, false);
+        assert_eq!(d.lights_on(t1), Some(false));
+        assert_eq!(d.ages(t1).lights_on, Some(0));
+        assert!(d.site(t1).is_some());
+        assert!(d.weather(t1).is_none());
+        // PUT: absent cleared.
+        let put: LwSnapshot = serde_json::from_str(r#"{"night_force": true}"#).unwrap();
+        d.apply(&put, t1, true);
+        assert!(d.site(t1).is_none() && d.lights_on(t1).is_none() && d.night_force(t1));
+    }
+
+    #[test]
+    fn unknown_unavailable_are_null() {
+        let s: LwSnapshot = serde_json::from_str(
+            r#"{"lights_on":"unavailable","night_force":"unknown",
+                "weather":{"condition":"unknown","temp_c":"unavailable","wind_mph":"7.5",
+                "today":{"hi_c":"unknown","lo_c":3},
+                "hourly":[{"t":"2026-01-01T12:00:00Z","condition":"unavailable","temp_c":"unknown"}]}}"#,
+        )
+        .unwrap();
+        assert_eq!((s.lights_on, s.night_force), (Some(None), Some(None)));
+        let w = s.weather.unwrap().unwrap();
+        assert_eq!((w.condition, w.temp_c, w.wind_mph), (None, None, Some(7.5)));
+        assert_eq!(w.today.unwrap().hi_c, None);
+        assert_eq!(w.hourly[0].condition, None);
+        assert!(serde_json::from_str::<LwSnapshot>(r#"{"weather":{"temp_c":"hot"}}"#).is_err());
+    }
+
+    #[test]
+    fn validation_limits() {
+        let ok = |w: LwWeather| LwSnapshot {
+            weather: Some(Some(w)),
+            ..Default::default()
+        };
+        assert!(ok(wx("sunny", vec![hr(1, "sunny")])).validate().is_ok());
+        let long = "x".repeat(65);
+        assert_eq!(
+            ok(wx(&long, vec![])).validate().unwrap_err().field,
+            "weather.condition"
+        );
+        let many: Vec<_> = (0..25).map(|_| hr(1, "sunny")).collect();
+        assert_eq!(
+            ok(wx("sunny", many)).validate().unwrap_err().field,
+            "weather.hourly"
+        );
+        let mut bad = hr(1, "sunny");
+        bad.t = "nope".into();
+        assert_eq!(
+            ok(wx("sunny", vec![bad])).validate().unwrap_err().field,
+            "weather.hourly[0].t"
+        );
+        let s = LwSnapshot {
+            site: Some(Some(LwSite {
+                lat: 91.0,
+                lon: 0.0,
+            })),
+            ..Default::default()
+        };
+        assert_eq!(s.validate().unwrap_err().field, "site.lat");
+    }
+}
