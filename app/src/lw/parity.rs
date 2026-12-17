@@ -21,8 +21,8 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 /// Scenarios not covered yet. Remove entries as scenes arrive: A removes dryer, calendar, air;
-/// B removes energy, sentinel.
-const SKIP_SCENES: &[&str] = &["energy", "sentinel"];
+/// All scenes covered.
+const SKIP_SCENES: &[&str] = &[];
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lw-ref")
@@ -515,6 +515,91 @@ fn seam_guard() {
         "digest",
         Box::new(|_| SceneInput::Digest(DigestView::from_ref())),
     ));
+    // Worst-case labels: 5-character circuits with big watts, 64-character titles, many digits.
+    {
+        use super::scenes::banner::BannerKind;
+        use super::scenes::digest::{DigestCard, DigestIcon};
+        use super::scenes::energy::{EnergyCircuit, EnergyUps};
+        let long = "W".repeat(64);
+        let long2 = long.clone();
+        cases.push((
+            "energy",
+            Box::new(move |_| {
+                let mut v = EnergyView::from_ref("normal");
+                v.circuits = [(1, 12345.0), (5, 7.0), (5, 3210.0), (2, 1.0), (5, 99999.0)]
+                    .iter()
+                    .map(|&(n, w): &(usize, f64)| EnergyCircuit {
+                        labels: vec!["WWWWW"[..n].to_string(), "W".into()],
+                        w,
+                    })
+                    .collect();
+                v.total_w = 99999.0;
+                v.ups = (0..5)
+                    .map(|_| EnergyUps {
+                        name: "WWWWW".into(),
+                        load_pct: 100.0,
+                        charge: 0.5,
+                        on_battery: true,
+                        demo_drain: false,
+                    })
+                    .collect();
+                v.outage = true;
+                v.outage_line = long2.clone();
+                SceneInput::Energy(v)
+            }),
+        ));
+        for kind in [
+            BannerKind::Garage,
+            BannerKind::Window,
+            BannerKind::Event,
+            BannerKind::Laundry,
+        ] {
+            let l = long.clone();
+            cases.push((
+                "banner",
+                Box::new(move |_| {
+                    let mut v = BannerView::from_ref();
+                    v.kind = kind;
+                    v.label = l.clone();
+                    v.detail = l.clone();
+                    SceneInput::Banner(v)
+                }),
+            ));
+        }
+        let l = long.clone();
+        cases.push((
+            "alert",
+            Box::new(move |_| {
+                let mut v = AlertView::from_ref(0);
+                v.line_a = l.clone();
+                v.line_b = l.clone();
+                v.since_s = 1e9;
+                SceneInput::Alert(v)
+            }),
+        ));
+        for n in 1..=3 {
+            for garage in [true, false] {
+                let l = long.clone();
+                cases.push((
+                    "digest",
+                    Box::new(move |_| {
+                        let cards = (0..n)
+                            .map(|i| DigestCard {
+                                icon: if garage && i == 0 {
+                                    DigestIcon::Garage
+                                } else {
+                                    DigestIcon::Window
+                                },
+                                a: l.clone(),
+                                b: l.clone(),
+                            })
+                            .collect();
+                        SceneInput::Digest(DigestView { cards, t0: 0.0 })
+                    }),
+                ));
+            }
+        }
+    }
     for (id, mk) in &cases {
         for t in [0.0, 2.5, 7.0] {
             let mut sc = make(id, mk(t)).unwrap();

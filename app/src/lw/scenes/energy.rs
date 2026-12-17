@@ -1,14 +1,45 @@
 //! S8 energy scene (REF L2805-2895): stacked circuit bar, bus animation, sparkline, UPS row,
-//! outage mode. TODO(B): port `ESEG`, `CHART` (mulberry32 `rng(3)` = `world::common::Mb`), `EUPS`,
-//! `eState`, `scenes.energy` and the strip. Parity: `sc-energy-*`.
+//! outage mode. Parity: `sc-energy-*`.
 //! Runtime: up to 5 circuits in snapshot order, labels with a seam-safe fallback; up to 5 UPS.
 
 use super::{FrameCtx, Scene, SceneFlags};
 use crate::lw::data::LwData;
 use crate::lw::energy_hist::EnergyHist;
-use crate::lw::gfx::canvas::{strip_color, Canvas};
-use crate::lw::gfx::color::{p, Rgb};
+use crate::lw::gfx::canvas::{strip_fill, Canvas, STRIPN};
+use crate::lw::gfx::color::{clamp, hex, lerp, p, scl, Rgb};
+use crate::lw::gfx::font::{measure, text, Align, FontId, TextOpts};
+use crate::lw::m;
+use crate::lw::world::common::Mb;
+use std::f64::consts::{LN_10, TAU};
 use std::time::Instant;
+
+const BLACK: Rgb = hex("#000000");
+const BUS: Rgb = hex("#3a4a70");
+const BUS_OUT: Rgb = hex("#1a2238");
+/// REF `ESEG` colours by circuit index.
+const ESEG_COL: [Rgb; 5] = [
+    hex("#3b82f6"),
+    hex("#7a6cf0"),
+    hex("#ff7a3d"),
+    hex("#2fb8c0"),
+    hex("#ffd23f"),
+];
+const ESEG_LAB: [&[&str]; 5] = [
+    &["S1", "S"],
+    &["S2", "S"],
+    &["DSK", "D"],
+    &["LAB", "L"],
+    &["APP", "AP", "A"],
+];
+/// REF `EUPS`: name, load.
+const EUPS: [(&str, f64); 5] = [
+    ("SH", 0.0),
+    ("S1", 33.0),
+    ("S2", 30.0),
+    ("W1", 12.0),
+    ("W2", 9.0),
+];
+const UPS_X: [f64; 5] = [4.0, 24.0, 44.0, 74.0, 94.0];
 
 pub const LINT: u32 = 0x30;
 pub const NICE: u32 = 5;
@@ -29,6 +60,8 @@ pub struct EnergyUps {
     /// Charge 0..1 (REF 1.0 unless on battery).
     pub charge: f64,
     pub on_battery: bool,
+    /// REF demo: on-battery charge drains 0.3 per 30 s from `charge` (runtime shows `charge` as is).
+    pub demo_drain: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,34 +77,124 @@ pub struct EnergyView {
     pub outage_line: String,
 }
 
+/// REF `CHART`: `rng(3)` demo day curve.
+fn ref_chart() -> Vec<f64> {
+    let mut r = Mb(3);
+    let mut out: Vec<f64> = (0..48)
+        .map(|h| {
+            let hr = h as f64 / 2.0;
+            let g = |c: f64, w: f64| m::exp(-m::pow((hr - c) / w, 2.0));
+            260.0
+                + 380.0 * g(7.5, 1.3)
+                + 820.0 * g(19.0, 2.0)
+                + 150.0 * g(13.0, 2.0)
+                + r.frac() * 90.0
+        })
+        .collect();
+    out[47] = 640.0;
+    out
+}
+
 impl EnergyView {
     /// REF demo: `mode` is `normal`, `peak` or `outage`.
     pub fn from_ref(mode: &str) -> Self {
-        // TODO(B): REF eState/ESEG/EUPS/CHART.
-        let _ = mode;
+        let dk = if mode == "peak" { 900.0 } else { 220.0 };
+        let ws = [542.0, 303.0, dk, 273.0, 109.0];
+        let circuits: Vec<EnergyCircuit> = ws
+            .iter()
+            .zip(ESEG_LAB)
+            .map(|(&w, l)| EnergyCircuit {
+                labels: l.iter().map(|s| s.to_string()).collect(),
+                w,
+            })
+            .collect();
+        let total_w: f64 = ws.iter().sum();
+        let outage = mode == "outage";
+        let mut chart: Vec<f64> = ref_chart().iter().map(|v| v + 750.0).collect();
+        chart[47] = total_w;
         EnergyView {
-            total_w: 0.0,
-            circuits: Vec::new(),
-            ups: Vec::new(),
-            chart: vec![0.0; 48],
-            outage: mode == "outage",
-            outage_line: String::new(),
+            total_w,
+            circuits,
+            ups: EUPS
+                .iter()
+                .enumerate()
+                .map(|(i, &(n, l))| {
+                    let onb = outage && i < 3;
+                    EnergyUps {
+                        name: n.into(),
+                        load_pct: l,
+                        charge: if onb { 0.7 } else { 1.0 },
+                        on_battery: onb,
+                        demo_drain: onb,
+                    }
+                })
+                .collect(),
+            chart,
+            outage,
+            outage_line: "SH 24M  SRV 9M".into(),
         }
     }
 
     /// Runtime view; `hist.series(house_w)` feeds the sparkline. `None` without a fresh energy block.
     pub fn from_data(d: &LwData, now: Instant, hist: &EnergyHist) -> Option<Self> {
-        // TODO(B): circuits[..5] in snapshot order, colours from ESEG by index, ups[..5],
-        // outage = on_battery_any or any ups.on_battery.
         let e = d.energy(now)?;
-        let w = e.house_w.unwrap_or(0.0);
-        let mut v = Self::from_ref("normal");
-        v.total_w = w;
-        v.chart = hist.series(w);
-        v.outage =
-            e.on_battery_any == Some(true) || e.ups.iter().any(|u| u.on_battery == Some(true));
-        Some(v)
+        let circuits: Vec<EnergyCircuit> = e
+            .circuits
+            .iter()
+            .take(5)
+            .map(|c| EnergyCircuit {
+                labels: label_options(&c.label),
+                w: c.w.unwrap_or(0.0).max(0.0),
+            })
+            .collect();
+        let sum: f64 = circuits.iter().map(|c| c.w).sum();
+        let total_w = e.house_w.unwrap_or(sum).max(0.0);
+        let ups: Vec<EnergyUps> = e
+            .ups
+            .iter()
+            .take(5)
+            .map(|u| EnergyUps {
+                name: u.name.chars().take(5).collect::<String>().to_uppercase(),
+                load_pct: u.load_pct.unwrap_or(0.0),
+                charge: clamp(u.charge_pct.unwrap_or(100.0) / 100.0, 0.0, 1.0),
+                on_battery: u.on_battery == Some(true),
+                demo_drain: false,
+            })
+            .collect();
+        let outage = e.on_battery_any == Some(true) || ups.iter().any(|u| u.on_battery);
+        let mut outage_line = String::new();
+        for u in e.ups.iter().filter(|u| u.on_battery == Some(true)) {
+            if let Some(r) = u.runtime_min {
+                if !outage_line.is_empty() {
+                    outage_line.push_str("  ");
+                }
+                let n: String = u.name.chars().take(3).collect();
+                outage_line.push_str(&format!("{} {}M", n.to_uppercase(), r.round() as i64));
+            }
+        }
+        Some(EnergyView {
+            total_w,
+            circuits,
+            ups,
+            chart: hist.series(total_w),
+            outage,
+            outage_line,
+        })
     }
+}
+
+/// Label candidates, longest first: 5 characters down to 1.
+fn label_options(label: &str) -> Vec<String> {
+    let up: Vec<char> = label.to_uppercase().chars().take(5).collect();
+    let mut out: Vec<String> = Vec::new();
+    for n in [up.len(), 3, 2, 1] {
+        let n = n.min(up.len());
+        let s: String = up[..n].iter().collect();
+        if !s.is_empty() && !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
 }
 
 pub struct EnergyScene {
@@ -85,15 +208,281 @@ impl EnergyScene {
     }
 }
 
-/// TODO(B): REF `scenes.energy.draw`.
-pub fn render(cv: &mut Canvas, t: f64, v: &EnergyView) {
-    let _ = (cv, t, v);
+fn big_text(tot: f64) -> (String, bool) {
+    if tot >= 10000.0 {
+        // 10+ kW: one decimal, capped, so the unit stays clear of the seam.
+        (format!("{:.1}", (tot / 1000.0).min(99.9)), true)
+    } else if tot >= 1000.0 {
+        (format!("{:.2}", tot / 1000.0), true)
+    } else {
+        (format!("{}", m::round(tot) as i64), false)
+    }
 }
 
-/// TODO(B): REF `scenes.energy.strip` (comets; outage: blink).
+fn mote(cv: &mut Canvas, s: &str, x: f64, y: f64, c: Rgb, align: Align) {
+    text(
+        cv,
+        FontId::Mote,
+        s,
+        x,
+        y,
+        c,
+        &TextOpts {
+            align,
+            ..TextOpts::default()
+        },
+    );
+}
+
+/// REF `scenes.energy.draw`.
+pub fn render(cv: &mut Canvas, t: f64, v: &EnergyView) {
+    let (tot, out) = (v.total_w, v.outage);
+    let col = if tot < 1600.0 {
+        p::OK
+    } else if tot < 2500.0 {
+        p::WARN
+    } else {
+        p::DANGER
+    };
+    let dim = if out { 0.4 } else { 1.0 };
+    let (big, kw) = big_text(tot);
+    let tw = text(
+        cv,
+        FontId::Slab,
+        &big,
+        2.0,
+        2.0,
+        col,
+        &TextOpts {
+            outline: Some(BLACK),
+            ..TextOpts::default()
+        },
+    );
+    text(
+        cv,
+        FontId::Glyph,
+        if kw { "KW" } else { "W" },
+        (2 + tw + 3) as f64,
+        9.0,
+        p::TEXT2,
+        &TextOpts::default(),
+    );
+    // Pole icon and bus.
+    let pc = if out { hex("#3a4660") } else { p::TEXT2 };
+    cv.vl(69.0, 4.0, 11, pc, 1.0);
+    cv.hl(66.0, 5.0, 7, pc, 1.0);
+    cv.hl(67.0, 8.0, 5, pc, 1.0);
+    cv.px(66.0, 6.0, pc, 1.0);
+    cv.px(72.0, 6.0, pc, 1.0);
+    let (bx0, bx1, by) = (74.0, 125.0, 15.0);
+    let busc = if out { BUS_OUT } else { BUS };
+    cv.hl(bx0, by, (bx1 - bx0 + 1.0) as i32, busc, 1.0);
+    cv.hl(70.0, by, 4, busc, 1.0);
+    // Stacked bar: segments are normalised to the circuit sum.
+    let (bxa, bw, bya, bh) = (2.0, 124.0, 24.0, 11);
+    let n = v.circuits.len().min(5);
+    let nrg: f64 = v.circuits.iter().take(n).map(|c| c.w).sum();
+    let mut edges: Vec<(f64, f64)> = Vec::with_capacity(n);
+    if nrg > 0.0 {
+        let mut acc = 0.0;
+        for c in v.circuits.iter().take(n) {
+            let w0 = m::round(bw * acc / nrg);
+            acc += c.w;
+            edges.push((bxa + w0, bxa + m::round(bw * acc / nrg)));
+        }
+    }
+    for (i, &(e0, e1)) in edges.iter().enumerate() {
+        let x0 = e0;
+        let x1 = e1 - if i < n - 1 { 1.0 } else { 0.0 };
+        let cc = ESEG_COL[i];
+        cv.rect(x0, bya, (x1 - x0) as i32, bh, scl(cc, 0.9 * dim), 1.0);
+        cv.hl(x0, bya, (x1 - x0) as i32, scl(cc, dim), 1.0);
+        cv.hl(
+            x0,
+            bya + (bh - 1) as f64,
+            (x1 - x0) as i32,
+            scl(cc, 0.55 * dim),
+            1.0,
+        );
+        // Label under the segment, never straddling the panel seam.
+        let sw = x1 - x0;
+        let mut opts: Vec<String> = Vec::new();
+        if let Some(f) = v.circuits[i].labels.first() {
+            opts.push(format!("{} {}", f, m::round(v.circuits[i].w) as i64));
+        }
+        opts.extend(v.circuits[i].labels.iter().cloned());
+        'lab: for o in &opts {
+            let lw = measure(FontId::Mote, o, 1) as f64;
+            for cx0 in [x0 + ((sw - lw) as i64 >> 1) as f64, 63.0 - lw, 65.0] {
+                if cx0 >= x0 && cx0 + lw <= x1 && !(cx0 <= 63.0 && cx0 + lw >= 65.0) {
+                    mote(
+                        cv,
+                        o,
+                        cx0,
+                        bya + bh as f64 + 2.0,
+                        scl(cc, 0.95),
+                        Align::Left,
+                    );
+                    break 'lab;
+                }
+            }
+        }
+        if i < n - 1 {
+            cv.vl(x1, bya, bh, BLACK, 1.0);
+        }
+        let dx = drop_x(x0, x1);
+        if !out && dx >= bx0 {
+            cv.vl(dx, by + 1.0, (bya - by - 1.0) as i32, BUS, 1.0);
+        }
+    }
+    let lg = m::ln(tot.max(50.0) / 50.0) / LN_10;
+    if !out {
+        let cn = m::round(3.0 + 4.0 * lg) as i32;
+        let sp = 14.0 + 14.0 * lg;
+        let l = bx1 - bx0;
+        for i in 0..cn {
+            let ps = (t * sp + i as f64 * l / cn as f64) % l;
+            cv.px(bx0 + ps, by, col, 1.0);
+            cv.px(bx0 + ps - 1.0, by, col, 0.45);
+        }
+        for (i, &(e0, e1)) in edges.iter().enumerate() {
+            let dxx = drop_x(e0, e1);
+            if dxx < bx0 {
+                continue;
+            }
+            let q = (t * (8.0 + 8.0 * lg) + i as f64 * 3.3) % 8.0;
+            cv.px(dxx, by + 1.0 + q, col, 1.0);
+            cv.px(dxx, by + q, col, 0.45);
+        }
+    } else {
+        mote(cv, "ON BATTERY", 84.0, 3.0, p::WARN, Align::Left);
+        let mut line = v.outage_line.clone();
+        while !line.is_empty() && measure(FontId::Mote, &line, 1) > 52 {
+            line.pop();
+        }
+        mote(cv, &line, 74.0, 9.0, p::WARN, Align::Left);
+    }
+    // 24 h sparkline.
+    let ch = |i: usize| v.chart.get(i).copied().unwrap_or(0.0);
+    for x in 0..128 {
+        let f = x as f64 / 127.0 * 46.0;
+        let i0 = m::floor(f) as usize;
+        let val = lerp(ch(i0), ch((i0 + 1).min(47)), f - i0 as f64);
+        let hh = m::round(clamp(val / 2600.0, 0.0, 1.0) * 7.0) as i32 + 1;
+        for j in 0..hh {
+            let c = if j == hh - 1 {
+                hex("#6a8ad0")
+            } else {
+                hex("#1c2a78")
+            };
+            cv.px(x as f64, (50 - j) as f64, c, 1.0);
+        }
+    }
+    cv.vl(
+        127.0,
+        43.0,
+        8,
+        p::TEXT,
+        0.45 + 0.4 * (0.5 + 0.5 * m::sin(t * TAU / 3.0)),
+    );
+    // UPS row.
+    let blink = t % 1.0 < 0.5;
+    for (i, u) in v.ups.iter().take(5).enumerate() {
+        let bx = UPS_X[i];
+        let onb = u.on_battery;
+        let lvl = if onb && u.demo_drain {
+            u.charge - ((t % 30.0) / 30.0) * 0.3
+        } else {
+            u.charge
+        };
+        let bc = if onb {
+            if blink {
+                p::WARN
+            } else {
+                hex("#6a4a10")
+            }
+        } else {
+            p::OK
+        };
+        let shell = if onb { bc } else { p::TEXT2 };
+        mote(
+            cv,
+            &u.name,
+            bx + 5.0,
+            52.0,
+            if onb { p::WARN } else { p::TEXT2 },
+            Align::Center,
+        );
+        cv.rect(bx, 57.0, 10, 6, shell, 1.0);
+        cv.rect(bx + 1.0, 58.0, 8, 4, hex("#14203a"), 1.0);
+        cv.rect(bx + 10.0, 59.0, 1, 2, shell, 1.0);
+        cv.rect(
+            bx + 1.0,
+            58.0,
+            (m::round(8.0 * lvl) as i32).max(1),
+            4,
+            bc,
+            1.0,
+        );
+        let r = (m::round(5.0 * u.load_pct / 50.0) as i32).clamp(0, 5);
+        cv.vl(
+            bx + 12.0,
+            (62 - r) as f64,
+            r.max(1),
+            if onb { p::WARN } else { p::TEXT2 },
+            1.0,
+        );
+    }
+    mote(
+        cv,
+        if out { "BAT" } else { "OK" },
+        113.0,
+        57.0,
+        if out { p::WARN } else { p::OK },
+        Align::Left,
+    );
+}
+
+/// Conduit column of a segment: never on the seam (63..64).
+fn drop_x(e0: f64, e1: f64) -> f64 {
+    let dx = m::round((e0 + e1) / 2.0);
+    if (63.0..=64.0).contains(&dx) {
+        65.0
+    } else {
+        dx
+    }
+}
+
+/// REF `scenes.energy.strip` (comets; outage: blink).
 pub fn strip(t: f64, v: &EnergyView) -> Vec<Rgb> {
-    let _ = (t, v);
-    strip_color(p::OK, 0.3)
+    let tot = v.total_w;
+    let col = if v.outage {
+        p::WARN
+    } else if tot < 1600.0 {
+        p::OK
+    } else if tot < 2500.0 {
+        p::WARN
+    } else {
+        p::DANGER
+    };
+    let sp = (14.0 + tot / 100.0) * 0.9;
+    let mut o = strip_fill(|_, _| [0, 0, 0]);
+    if v.outage {
+        let b = 0.3 + 0.5 * if t % 1.0 < 0.5 { 1.0 } else { 0.0 };
+        for c in o.iter_mut() {
+            *c = scl(col, b * 0.4);
+        }
+        return o;
+    }
+    let sn = STRIPN as f64;
+    for k in 0..3 {
+        let head = ((t * sp / 2.0 + k as f64 * sn / 3.0) % sn + sn) % sn;
+        for d in 0..7 {
+            let idx = (m::round(head - d as f64) as i64).rem_euclid(STRIPN as i64) as usize;
+            o[idx] = scl(col, 1.0 - d as f64 / 7.0);
+        }
+    }
+    o
 }
 
 impl Scene for EnergyScene {
