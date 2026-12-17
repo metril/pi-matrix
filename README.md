@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/metril/pi-matrix/main/custom_components/pi_matrix/brand/logo.png" alt="pi-matrix" width="380">
+</p>
+
 # pi-matrix
 
 Raspberry Pi 4 controller for a HUB75 LED matrix case: two chained 64x64 panels (one 128x64 picture), a WS2812B strip and two 5 V PWM fans, controlled from Home Assistant.
