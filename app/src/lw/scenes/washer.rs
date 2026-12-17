@@ -858,7 +858,7 @@ mod tests {
             let mut cv = Canvas::new();
             render(&mut cv, t, &v);
             finish_frame(&mut cv.fb, LINT);
-            floor_pass(&mut cv.fb, 0.22, 1.0, false, &mut FloorMemo::new());
+            floor_pass(&mut cv.fb, 0.22, 1.0, 0.0, false, &mut FloorMemo::new());
             let img = image::load_from_memory(
                 &std::fs::read(dir.join(format!("fixtures/{id}.png"))).unwrap(),
             )

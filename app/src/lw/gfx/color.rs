@@ -221,16 +221,19 @@ fn pack(r: u8, g: u8, b: u8) -> u32 {
     ((r as u32) << 16) | ((g as u32) << 8) | b as u32
 }
 
-/// Lift a colour to OKLab lightness `lm` keeping hue, scaling chroma by `min(lm/ll, boost)`; packed 0xRRGGBB.
-pub fn floor_color(r: u8, g: u8, b: u8, lm: f64, boost: f64) -> u32 {
+/// Lift a colour to OKLab lightness `lm` (or spread into `lm..lm+spread`) keeping hue, scaling chroma by `min(lm/ll, boost)`; packed 0xRRGGBB.
+pub fn floor_color(r: u8, g: u8, b: u8, lm: f64, boost: f64, spread: f64) -> u32 {
     let (rl, gl, bl) = (srgb_lin(r), srgb_lin(g), srgb_lin(b));
     let l = m::cbrt(0.4122214708 * rl + 0.5363325363 * gl + 0.0514459929 * bl);
     let mm = m::cbrt(0.2119034982 * rl + 0.6806995451 * gl + 0.1073969566 * bl);
     let s = m::cbrt(0.0883024619 * rl + 0.2817188376 * gl + 0.6299787005 * bl);
     let ll = 0.2104542553 * l + 0.793617785 * mm - 0.0040720468 * s;
-    if ll >= lm {
+    // With `spread` > 0, L < lm+spread is remapped to lm + spread*L/(lm+spread) (monotonic, keeps layer order).
+    let top = lm + spread;
+    if ll >= top {
         return pack(r, g, b);
     }
+    let lm = lm + spread * (ll / top);
     let mut a = 1.9779984951 * l - 2.428592205 * mm + 0.4505937099 * s;
     let mut bb = 0.0259040371 * l + 0.7827717662 * mm - 0.808675766 * s;
     if ll > 0.0 {
@@ -259,12 +262,13 @@ pub fn floor_color(r: u8, g: u8, b: u8, lm: f64, boost: f64) -> u32 {
     pack(r, g, b)
 }
 
-/// Memo for `floor_pass` (REF `FLOORMAP`/`FLOORV`), reset when `lm` or `boost` changes.
+/// Memo for `floor_pass` (REF `FLOORMAP`/`FLOORV`), reset when `lm`, `boost` or `spread` changes.
 pub struct FloorMemo {
     /// Direct-mapped (key, value); key `u32::MAX` marks an empty slot (real keys are 24-bit).
     tab: Box<[(u32, u32)]>,
     v: f64,
     boost: f64,
+    spread: f64,
 }
 
 const MEMO_BITS: u32 = 13;
@@ -276,6 +280,7 @@ impl FloorMemo {
             tab: vec![(EMPTY, 0); 1 << MEMO_BITS].into_boxed_slice(),
             v: -1.0,
             boost: 1.0,
+            spread: 0.0,
         }
     }
 }
@@ -286,14 +291,22 @@ impl Default for FloorMemo {
     }
 }
 
-pub fn floor_pass(fb: &mut [u8], lm: f64, boost: f64, nofloor: bool, memo: &mut FloorMemo) {
+pub fn floor_pass(
+    fb: &mut [u8],
+    lm: f64,
+    boost: f64,
+    spread: f64,
+    nofloor: bool,
+    memo: &mut FloorMemo,
+) {
     if lm.is_nan() || lm <= 0.0 || nofloor {
         return;
     }
-    if memo.v != lm || memo.boost != boost {
+    if memo.v != lm || memo.boost != boost || memo.spread != spread {
         memo.tab.fill((EMPTY, 0));
         memo.v = lm;
         memo.boost = boost;
+        memo.spread = spread;
     }
     for px in fb.as_chunks_mut::<3>().0.iter_mut() {
         let (r, g, b) = (px[0], px[1], px[2]);
@@ -303,7 +316,7 @@ pub fn floor_pass(fb: &mut [u8], lm: f64, boost: f64, nofloor: bool, memo: &mut 
         let key = pack(r, g, b);
         let slot = &mut memo.tab[(key.wrapping_mul(0x9E37_79B1) >> (32 - MEMO_BITS)) as usize];
         if slot.0 != key {
-            *slot = (key, floor_color(r, g, b, lm, boost));
+            *slot = (key, floor_color(r, g, b, lm, boost, spread));
         }
         let o = slot.1;
         if o != key {
@@ -317,6 +330,29 @@ pub fn floor_pass(fb: &mut [u8], lm: f64, boost: f64, nofloor: bool, memo: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floor_spread_orders_dark_layers() {
+        // spread 0 is the legacy clamp
+        assert_eq!(floor_color(10, 20, 40, 0.22, 1.0, 0.0), 0x101a2f);
+        let (lm, sp) = (0.5, 0.1);
+        let lum = |c: u32| to_lab([(c >> 16) as u8, (c >> 8) as u8, c as u8])[0];
+        let (a, b) = ((20u8, 20u8, 20u8), (60u8, 60u8, 60u8));
+        let ca = floor_color(a.0, a.1, a.2, lm, 1.0, sp);
+        let cb = floor_color(b.0, b.1, b.2, lm, 1.0, sp);
+        let (la, lb) = (lum(ca), lum(cb));
+        assert!(la >= lm - 0.01 && lb > la, "{la} {lb}");
+        let (l0, l1) = (to_lab([20, 20, 20])[0], to_lab([60, 60, 60])[0]);
+        assert!(
+            lb - la >= 0.5 * (l1 - l0) * sp / (lm + sp) * 0.9,
+            "{}",
+            lb - la
+        );
+        // without spread both collapse to the floor
+        let da = floor_color(a.0, a.1, a.2, lm, 1.0, 0.0);
+        let db = floor_color(b.0, b.1, b.2, lm, 1.0, 0.0);
+        assert!((lum(da) - lum(db)).abs() < 0.01);
+    }
 
     #[test]
     fn lab_round_trip() {
@@ -340,13 +376,13 @@ mod tests {
 
     #[test]
     fn floor_goldens_from_ref() {
-        assert_eq!(floor_color(10, 20, 40, 0.22, 1.0), 0x101a2f);
-        assert_eq!(floor_color(30, 0, 0, 0.22, 1.0), 0x310d09);
-        assert_eq!(floor_color(5, 5, 5, 0.22, 1.0), 0x1b1b1b);
-        assert_eq!(floor_color(0, 40, 0, 0.3, 1.0), 0x10380e);
-        assert_eq!(floor_color(60, 20, 90, 0.22, 1.0), 0x3c145a);
-        assert_eq!(floor_color(149, 149, 149, 0.22, 1.0), 0x959595);
-        assert_eq!(floor_color(1, 0, 0, 0.22, 1.0), 0x221816);
+        assert_eq!(floor_color(10, 20, 40, 0.22, 1.0, 0.0), 0x101a2f);
+        assert_eq!(floor_color(30, 0, 0, 0.22, 1.0, 0.0), 0x310d09);
+        assert_eq!(floor_color(5, 5, 5, 0.22, 1.0, 0.0), 0x1b1b1b);
+        assert_eq!(floor_color(0, 40, 0, 0.3, 1.0, 0.0), 0x10380e);
+        assert_eq!(floor_color(60, 20, 90, 0.22, 1.0, 0.0), 0x3c145a);
+        assert_eq!(floor_color(149, 149, 149, 0.22, 1.0, 0.0), 0x959595);
+        assert_eq!(floor_color(1, 0, 0, 0.22, 1.0, 0.0), 0x221816);
     }
 
     #[test]
@@ -356,8 +392,8 @@ mod tests {
             (lab[1] * lab[1] + lab[2] * lab[2]).sqrt()
         };
         let (a, b) = (
-            floor_color(0x1f, 0x55, 0x66, 0.6, 1.0),
-            floor_color(0x1f, 0x55, 0x66, 0.6, 1.5),
+            floor_color(0x1f, 0x55, 0x66, 0.6, 1.0, 0.0),
+            floor_color(0x1f, 0x55, 0x66, 0.6, 1.5, 0.0),
         );
         assert!(ch(b) > ch(a), "{} vs {}", ch(b), ch(a));
         let lab = to_lab([(b >> 16) as u8, (b >> 8) as u8, b as u8]);
