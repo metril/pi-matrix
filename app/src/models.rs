@@ -595,6 +595,16 @@ pub struct LwSettings {
     /// Which world the weather scene shows. Omitted from settings.json while default.
     #[serde(skip_serializing_if = "LwRotation::is_default")]
     pub rotation: LwRotation,
+    /// Typical dryer run in minutes (1-600, default 60). Omitted from settings.json while default.
+    #[serde(skip_serializing_if = "is_default_dryer_min")]
+    pub dryer_typical_min: u32,
+}
+
+/// Default typical dryer run, minutes.
+pub const DRYER_TYPICAL_MIN: u32 = 60;
+
+fn is_default_dryer_min(v: &u32) -> bool {
+    *v == DRYER_TYPICAL_MIN
 }
 
 /// How the world changes (always at a Home loop boundary).
@@ -769,6 +779,7 @@ impl Default for LwSettings {
             temp_unit: LwTempUnit::Auto,
             time: LwTime::default(),
             rotation: LwRotation::default(),
+            dryer_typical_min: DRYER_TYPICAL_MIN,
         }
     }
 }
@@ -781,6 +792,9 @@ impl LwSettings {
 
 impl Validate for LwSettings {
     fn validate(&self) -> Result<(), FieldError> {
+        if !(1..=600).contains(&self.dryer_typical_min) {
+            return Err(FieldError::new("dryer_typical_min", "must be 1 to 600"));
+        }
         if let Some(s) = &self.site {
             if !(-90.0..=90.0).contains(&s.lat) {
                 return Err(FieldError::new("site.lat", "must be -90 to 90"));
@@ -858,6 +872,24 @@ mod tests {
         assert!(s.validate().is_err());
         s.rotation.pool = vec!["tide".into()];
         assert!(s.validate().is_ok());
+    }
+
+    #[test]
+    fn lw_dryer_typical_min_default_omitted() {
+        let mut s = LwSettings::default();
+        assert_eq!(s.dryer_typical_min, 60);
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("dryer_typical_min"));
+        assert_eq!(serde_json::from_str::<LwSettings>("{}").unwrap(), s);
+        s.dryer_typical_min = 45;
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"dryer_typical_min\":45"));
+        assert_eq!(serde_json::from_str::<LwSettings>(&json).unwrap(), s);
+        assert!(s.validate().is_ok());
+        for bad in [0, 601] {
+            s.dryer_typical_min = bad;
+            assert!(s.validate().is_err());
+        }
     }
 
     #[test]
