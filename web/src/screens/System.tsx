@@ -18,6 +18,7 @@ import type { components } from '../schema.d.ts';
 type Net = components['schemas']['NetworkStatus'];
 type Ssh = components['schemas']['SshStatus'];
 type Backup = components['schemas']['Backup'];
+type LwSettings = components['schemas']['LwSettings'];
 
 export const connText = (n: Net) => (n.interface === 'wifi' ? `Wi-Fi ${n.ssid ?? ''}${n.signal_pct != null ? `, ${n.signal_pct}${TS}%` : ''}`.trim() : n.interface === 'ethernet' ? 'Ethernet' : 'Not connected');
 export const sshText = (s: Ssh) => (s.enabled ? `On, ${s.keys.length} ${s.keys.length === 1 ? 'key' : 'keys'}` : 'Off');
@@ -196,6 +197,49 @@ function Remote({ unit }: { unit: string }) {
   );
 }
 
+const lines = (t: string) => t.split('\n').map((x) => x.trim()).filter(Boolean);
+
+function TimeServers({ unit }: { unit: string }) {
+  const st = useContext(AppCtx);
+  const [lw, setLw] = useState<LwSettings | null>(null);
+  const [pri, setPri] = useState('');
+  const [bak, setBak] = useState('');
+  const [dhcp, setDhcp] = useState(true);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void client.GET('/lw/settings').then((r) => {
+      if (!r.data) return;
+      setLw(r.data);
+      setPri(r.data.time.primary.join('\n'));
+      setBak(r.data.time.backup.join('\n'));
+      setDhcp(r.data.time.dhcp_backups);
+    }).catch(() => {});
+  }, []);
+  if (!lw) return null;
+  const save = async () => {
+    setBusy(true);
+    setErr('');
+    try {
+      const r = await client.PUT('/lw/settings', { body: { ...lw, time: { primary: lines(pri), backup: lines(bak), dhcp_backups: dhcp } } });
+      if (r.data) { setLw(r.data); st.set({ toast: 'Time servers saved' }); }
+      else if (r.response.status === 422) setErr('Use up to 4 main and 8 backup host names or IP addresses.');
+      else setErr(errorText('generic', r.response.status, unit));
+    } catch { setErr(errorText('generic', 'network', unit)); }
+    setBusy(false);
+  };
+  return (
+    <Group title="Time servers">
+      <div class="pad">
+        <Textarea class="mono" label="Main servers" rows={2} value={pri} spellcheck={false} autocapitalize="none" onInput={(e) => setPri(e.currentTarget.value)} helper="One per line, up to 4." />
+        <Textarea class="mono" label="Backup servers" rows={3} value={bak} error={err} spellcheck={false} autocapitalize="none" onInput={(e) => setBak(e.currentTarget.value)} helper="One per line, up to 8. Empty lists use Google time." />
+      </div>
+      <Row label="Use servers from the network as backups"><Toggle label="Use servers from the network as backups" checked={dhcp} onChange={setDhcp} /></Row>
+      <div class="pad"><Button kind="primary" busy={busy} onClick={() => void save()}>Save time servers</Button></div>
+    </Group>
+  );
+}
+
 function BackupGroup({ unit, name }: { unit: string; name: string }) {
   const st = useContext(AppCtx);
   const [pending, setPending] = useState<Backup | null>(null);
@@ -328,6 +372,7 @@ export function System() {
       <Updates unit={unit} installed={health?.version ?? ''} />
       <Network unit={unit} />
       {full ? <Display /> : <Group title="Display"><div class="pad"><Skeleton rows={3} /></div></Group>}
+      {(caps?.api_version ?? 0) >= 2 && <TimeServers unit={unit} />}
       <Remote unit={unit} />
       <BackupGroup unit={unit} name={name} />
       <Group title="This browser">

@@ -7,10 +7,13 @@ use crate::display::{
 use crate::engine::{EngineInputs, FrameInputs};
 use crate::fanlink::{FanClient, FanStatus};
 use crate::library::{LibError, Library, LibraryStore, Page, Playlist, Ref};
+use crate::lw::data::{LwData, LwSnapshot};
+use crate::lw::time::TimePoller;
+use crate::lw::{LwControl, LwInputs, LwMode, LwPlaylist, LwStatus, TimeStatus};
 use crate::media::{MediaError, MediaInfo, MediaStore, Prepared};
 use crate::models::{
-    Content, FanSettings, FieldError, PanelSettings, PanelUpdate, PowerSettings, StripSettings,
-    UpdateSettings,
+    Content, FanSettings, FieldError, LwSettings, PanelSettings, PanelUpdate, PowerSettings,
+    StripEffect, StripSettings, UpdateSettings,
 };
 use crate::pages::MediaSource;
 use crate::power::{PowerEstimate, PowerStatus};
@@ -41,6 +44,87 @@ pub struct FullState {
     pub display: DisplayStatus,
     pub library_revision: u64,
     pub update: UpdateStatus,
+    /// Changes on every boot; lets clients notice a restart.
+    pub boot_id: String,
+    pub time: TimeStatus,
+    /// Director status; null unless Living Window (or a test card) is running.
+    pub lw: Option<LwStatus>,
+}
+
+/// Built-in Living Window playlists (valid panel content only while enabled).
+pub const LW_PLAYLISTS: [&str; 3] = ["lw-auto", "lw-home", "lw-night"];
+/// Scenes the Director can show (`POST /lw/control show`).
+pub const LW_SCENES: [&str; 3] = ["weather", "almanac", "night"];
+/// Test cards (`POST /lw/control test_card`).
+pub const LW_CARDS: [&str; 8] = [
+    "seam",
+    "floor",
+    "palette",
+    "sky",
+    "fonts",
+    "clock",
+    "night",
+    "strip-map",
+];
+
+pub fn is_lw_playlist(id: &str) -> bool {
+    LW_PLAYLISTS.contains(&id)
+}
+
+fn is_lw_content(c: &Content) -> bool {
+    matches!(c, Content::Playlist { id } if is_lw_playlist(id))
+}
+
+/// Why `AppState::lw_control` refused.
+#[derive(Debug, PartialEq)]
+pub enum LwCtlError {
+    Disabled,
+    Invalid(FieldError),
+}
+
+/// One-shot Living Window control.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum LwControlReq {
+    NextScene,
+    Show {
+        scene: String,
+        /// 1-3600, default 20
+        #[serde(default)]
+        hold_s: Option<u32>,
+    },
+    TestCard {
+        id: String,
+        /// 1-3600, default 60
+        #[serde(default)]
+        hold_s: Option<u32>,
+    },
+    Release,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+pub struct LwControlAck {
+    pub seq: u64,
+}
+
+/// A test card or `show` holding the panel.
+struct LwOvr {
+    until: Instant,
+    since: Instant,
+    /// None = `show` (the Director plays the Auto playlist).
+    card: Option<String>,
+}
+
+#[derive(Default)]
+struct LwRt {
+    data: Arc<LwData>,
+    rev: u64,
+    ovr: Option<LwOvr>,
+    seq: u64,
+    control: Option<(u64, LwControl)>,
+    /// Panel content to restore when Living Window is disabled.
+    saved: Option<Content>,
+    cached: Option<Arc<LwInputs>>,
 }
 
 /// Adjacently tagged (`{"type": ..., "data": ...}`) because `Fans` carries an Option.
@@ -101,6 +185,8 @@ struct Live {
     display: DisplayStatus,
     lib_rev: u64,
     update: UpdateStatus,
+    time: TimeStatus,
+    lw: Option<LwStatus>,
 }
 
 pub struct AppState {
@@ -118,6 +204,28 @@ pub struct AppState {
     order: Mutex<()>,
     stop: AtomicBool,
     reinit_s: std::sync::atomic::AtomicU32,
+    /// RAM only; nothing here is ever written to disk.
+    lw: Mutex<LwRt>,
+    time: Mutex<TimePoller>,
+    boot_id: String,
+}
+
+fn read_boot_id() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .map(|s| s.trim().to_string())
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let mut b = [0u8; 16];
+            let _ = getrandom::fill(&mut b);
+            hex::encode(b)
+        })
+}
+
+pub fn utc_now_s() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 fn zero_power() -> PowerStatus {
@@ -178,6 +286,8 @@ impl AppState {
             display: DisplayStatus::idle(),
             lib_rev: library.revision(),
             update: UpdateStatus::default(),
+            time: TimeStatus::default(),
+            lw: None,
         };
         Arc::new(AppState {
             settings,
@@ -193,6 +303,9 @@ impl AppState {
             order: Mutex::new(()),
             stop: AtomicBool::new(false),
             reinit_s: 0.into(),
+            lw: Mutex::new(LwRt::default()),
+            time: Mutex::new(TimePoller::new()),
+            boot_id: read_boot_id(),
         })
     }
 
@@ -215,6 +328,9 @@ impl AppState {
                 auto: s.update.auto,
                 ..l.update.clone()
             },
+            boot_id: self.boot_id.clone(),
+            time: l.time.clone(),
+            lw: l.lw.clone(),
         }
     }
 
@@ -276,8 +392,11 @@ impl AppState {
     }
 
     fn set_panel_locked(&self, p: PanelSettings) -> Result<PanelSettings, SettingsError> {
+        let cur = self.settings.get();
+        // The built-in lw-* playlists exist only while Living Window is enabled.
+        let lw_pick = cur.living_window.enabled && is_lw_content(&p.content);
         // `order` also guards the library deletes, so a checked id cannot vanish before it is stored.
-        if let Content::Page { id } | Content::Playlist { id } = &p.content {
+        if let (false, Content::Page { id } | Content::Playlist { id }) = (lw_pick, &p.content) {
             let lib: Arc<Library> = self.library.get();
             let found = match &p.content {
                 Content::Page { .. } => lib.pages.iter().any(|x| x.id == *id),
@@ -290,7 +409,16 @@ impl AppState {
                 )));
             }
         }
+        let was_lw = is_lw_content(&cur.panel.content);
         let s = self.settings.update(|s| s.panel = p)?;
+        {
+            let mut rt = lock(&self.lw);
+            if !lw_pick {
+                rt.saved = None;
+            } else if !was_lw {
+                rt.saved = Some(cur.panel.content);
+            }
+        }
         self.publish(Event::Panel(s.panel.clone()));
         Ok(s.panel)
     }
@@ -385,6 +513,12 @@ impl AppState {
 
     pub fn set_strip(&self, p: StripSettings) -> Result<StripSettings, SettingsError> {
         let _o = lock(&self.order);
+        if p.effect == StripEffect::Scene && !self.settings.get().living_window.enabled {
+            return Err(SettingsError::Invalid(FieldError::new(
+                "effect",
+                "scene needs Living Window enabled",
+            )));
+        }
         let s = self.settings.update(|s| s.strip = p)?;
         self.publish(Event::Strip(s.strip.clone()));
         Ok(s.strip)
@@ -536,6 +670,150 @@ impl AppState {
         }
     }
 
+    /// Raw LW data and its revision.
+    pub fn lw_data(&self) -> (Arc<LwData>, u64) {
+        let rt = lock(&self.lw);
+        (rt.data.clone(), rt.rev)
+    }
+
+    /// Apply a snapshot (`replace` = PUT: absent blocks are cleared; else PATCH). Returns the revision.
+    pub fn lw_push(&self, snap: &LwSnapshot, replace: bool) -> Result<u64, FieldError> {
+        snap.validate()?;
+        let mut rt = lock(&self.lw);
+        Arc::make_mut(&mut rt.data).apply(snap, Instant::now(), replace);
+        rt.rev += 1;
+        Ok(rt.rev)
+    }
+
+    /// `PUT /lw/settings`. Disabling restores the content saved before an `lw-*` playlist was
+    /// picked (else Blank) and turns a `scene` strip effect into `solid`.
+    pub fn set_lw_settings(&self, new: LwSettings) -> Result<LwSettings, SettingsError> {
+        let _o = lock(&self.order);
+        let before = self.settings.get();
+        let mut saved = lock(&self.lw).saved.clone();
+        let falling = before.living_window.enabled && !new.enabled;
+        let s = self.settings.update(|s| {
+            s.living_window = new;
+            if falling {
+                if is_lw_content(&s.panel.content) {
+                    s.panel.content = saved.take().unwrap_or(Content::Blank);
+                }
+                if s.strip.effect == StripEffect::Scene {
+                    s.strip.effect = StripEffect::Solid;
+                }
+            }
+        })?;
+        {
+            let mut rt = lock(&self.lw);
+            rt.rev += 1;
+            if falling {
+                rt.saved = None;
+                rt.control = None;
+                if rt.ovr.as_ref().is_some_and(|o| o.card.is_none()) {
+                    rt.ovr = None;
+                }
+            }
+        }
+        if s.living_window.time != before.living_window.time {
+            crate::lw::chrony::apply(&s.living_window.time);
+        }
+        if before.living_window.time.dhcp_backups && !s.living_window.time.dhcp_backups {
+            crate::lw::chrony::dhcp_backups_off();
+        }
+        if s.panel != before.panel {
+            self.publish(Event::Panel(s.panel.clone()));
+        }
+        if s.strip != before.strip {
+            self.publish(Event::Strip(s.strip.clone()));
+        }
+        Ok(s.living_window)
+    }
+
+    /// `POST /lw/control`.
+    pub fn lw_control(&self, req: LwControlReq) -> Result<LwControlAck, LwCtlError> {
+        let enabled = self.settings.get().living_window.enabled;
+        let hold = |h: Option<u32>, d: u32| -> Result<u32, LwCtlError> {
+            let h = h.unwrap_or(d);
+            if (1..=3600).contains(&h) {
+                Ok(h)
+            } else {
+                Err(LwCtlError::Invalid(FieldError::new(
+                    "hold_s",
+                    "must be 1-3600",
+                )))
+            }
+        };
+        let unknown = |f: &str, m: &str| LwCtlError::Invalid(FieldError::new(f, m));
+        let now = Instant::now();
+        let mut rt = lock(&self.lw);
+        let (ctl, ovr) = match req {
+            LwControlReq::TestCard { id, hold_s } => {
+                if !LW_CARDS.contains(&id.as_str()) {
+                    return Err(unknown("id", "unknown test card"));
+                }
+                let h = hold(hold_s, 60)?;
+                (
+                    None,
+                    Some(Some(LwOvr {
+                        since: now,
+                        until: now + Duration::from_secs(h.into()),
+                        card: Some(id),
+                    })),
+                )
+            }
+            _ if !enabled && req != LwControlReq::Release => return Err(LwCtlError::Disabled),
+            LwControlReq::NextScene => (Some(LwControl::NextScene), None),
+            LwControlReq::Show { scene, hold_s } => {
+                if !LW_SCENES.contains(&scene.as_str()) {
+                    return Err(unknown("scene", "unknown scene"));
+                }
+                let h = hold(hold_s, 20)?;
+                (
+                    Some(LwControl::Show { scene, hold_s: h }),
+                    Some(Some(LwOvr {
+                        since: now,
+                        until: now + Duration::from_secs(h.into()),
+                        card: None,
+                    })),
+                )
+            }
+            LwControlReq::Release => (Some(LwControl::Release), Some(None)),
+        };
+        if let Some(o) = ovr {
+            rt.ovr = o;
+        }
+        rt.seq += 1;
+        rt.rev += 1;
+        let seq = rt.seq;
+        if let Some(c) = ctl {
+            rt.control = Some((seq, c));
+        }
+        Ok(LwControlAck { seq })
+    }
+
+    /// The Director inputs for this frame; cached until something changes.
+    fn lw_inputs(&self, rt: &mut LwRt, settings: &LwSettings) -> Arc<LwInputs> {
+        let time = lock(&self.live).time.clone();
+        if let Some(c) = &rt.cached {
+            if c.rev == rt.rev
+                && c.settings == *settings
+                && c.time == time
+                && c.control == rt.control
+            {
+                return c.clone();
+            }
+        }
+        let i = Arc::new(LwInputs {
+            settings: settings.clone(),
+            data: rt.data.clone(),
+            rev: rt.rev,
+            time,
+            control: rt.control.clone(),
+        });
+        rt.cached = Some(i.clone());
+        i
+    }
+
     fn poll(&self, last_epoch: &mut u64) {
         let epoch = self.fans.connected_epoch();
         if epoch != *last_epoch {
@@ -545,7 +823,10 @@ impl AppState {
         }
         self.refresh_fans();
         let now = self.stats.read();
+        let tcfg = self.settings.get().living_window.time;
+        let time = lock(&self.time).poll(Instant::now(), &tcfg).clone();
         let mut l = lock(&self.live);
+        l.time = time;
         let rev = self.library.revision();
         if rev != l.lib_rev {
             l.lib_rev = rev;
@@ -567,6 +848,7 @@ impl AppState {
     pub fn start_pollers(self: &Arc<Self>, period: Duration) {
         let weak: Weak<AppState> = Arc::downgrade(self);
         crate::pages::refresh_timezone();
+        crate::lw::chrony::apply(&self.settings.get().living_window.time);
         spawn(move || {
             let mut epoch = 0;
             let mut flushed = Instant::now();
@@ -624,6 +906,24 @@ impl EngineInputs for AppState {
                 None => None,
             }
         };
+        // A test card or `show` held by the LW slot (expired ones are dropped here).
+        let lw_ovr = {
+            let mut rt = lock(&self.lw);
+            if rt.ovr.as_ref().is_some_and(|o| Instant::now() >= o.until) {
+                rt.ovr = None;
+            }
+            rt.ovr.as_ref().map(|o| {
+                let mode = match &o.card {
+                    Some(id) => LwMode::TestCard {
+                        id: id.clone(),
+                        until: o.until,
+                    },
+                    None => LwMode::Playlist(LwPlaylist::Auto),
+                };
+                (mode, o.since, o.card.is_some())
+            })
+        };
+        let card = lw_ovr.as_ref().is_some_and(|o| o.2);
         // While an override is up, notifications are not resolved: a showing one keeps its wall-clock timer.
         let (shown, t0, status) = if let Some((c, since)) = over {
             panel.on = true;
@@ -633,18 +933,40 @@ impl EngineInputs for AppState {
                 ..DisplayStatus::idle()
             };
             (Drawable::Content(c), since, st)
+        } else if let Some((mode, since, _)) = lw_ovr {
+            panel.on = true;
+            let st = DisplayStatus {
+                source: Source::Override,
+                queued: lock(&self.display).pending(),
+                ..DisplayStatus::idle()
+            };
+            (Drawable::Lw(mode), since, st)
         } else {
             let lib = self.library.get();
-            let (d, t0, st) = lock(&self.display).resolve(Instant::now(), &panel.content, &lib);
+            let (d, t0, st) = lock(&self.display).resolve(
+                Instant::now(),
+                &panel.content,
+                &lib,
+                s.living_window.enabled,
+            );
             (d, t0, st)
         };
         self.set_display_status(status);
+        let lw = (s.living_window.enabled || card)
+            .then(|| self.lw_inputs(&mut lock(&self.lw), &s.living_window));
+        if lw.is_none() {
+            let mut l = lock(&self.live);
+            if l.lw.is_some() {
+                l.lw = None;
+            }
+        }
         FrameInputs {
             panel,
             shown,
             t0,
             strip: s.strip,
             power: s.power,
+            lw,
         }
     }
 
@@ -664,6 +986,10 @@ impl EngineInputs for AppState {
 
     fn publish_frame(&self, f: &Frame) {
         lock(&self.preview).px.clone_from(&f.px);
+    }
+
+    fn publish_lw(&self, st: &LwStatus) {
+        lock(&self.live).lw = Some(st.clone());
     }
 
     fn media(&self) -> &dyn MediaSource {
@@ -951,6 +1277,31 @@ mod tests {
         assert_eq!(s.snapshot().display.source, Source::Override);
         s.clear_panel_override();
         assert!(matches!(s.frame_inputs().shown, Drawable::Notification(_)));
+    }
+
+    #[test]
+    fn redundant_disable_changes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let mut p = s.settings.get().panel;
+        p.content = Content::Page { id: "keep".into() };
+        s.settings.update(|x| x.panel = p.clone()).unwrap();
+        let mut lw = s.settings.get().living_window;
+        lw.enabled = false;
+        s.set_lw_settings(lw).unwrap();
+        assert_eq!(s.settings.get().panel.content, p.content);
+        // true -> false restores saved content.
+        let mut lw = s.settings.get().living_window;
+        lw.enabled = true;
+        s.set_lw_settings(lw.clone()).unwrap();
+        let mut q = p.clone();
+        q.content = Content::Playlist {
+            id: "lw-home".into(),
+        };
+        s.set_panel(q).unwrap();
+        lw.enabled = false;
+        s.set_lw_settings(lw).unwrap();
+        assert_eq!(s.settings.get().panel.content, p.content);
     }
 
     #[test]

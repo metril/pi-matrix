@@ -53,7 +53,7 @@ pub const MAX_TEXT_CHARS: usize = 200;
 /// Serialized `type` tags of `Content`, in declaration order (checked by a unit test).
 pub const CONTENT_TYPES: [&str; 6] = ["blank", "solid", "text", "test_pattern", "page", "playlist"];
 /// Serialized names of `StripEffect`, in declaration order (checked by a unit test).
-pub const STRIP_EFFECTS: [&str; 3] = ["solid", "rainbow", "breathe"];
+pub const STRIP_EFFECTS: [&str; 4] = ["solid", "rainbow", "breathe", "scene"];
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -221,6 +221,8 @@ pub enum StripEffect {
     Solid,
     Rainbow,
     Breathe,
+    /// Driven by the Living Window scene; falls back to `Solid` otherwise.
+    Scene,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
@@ -490,6 +492,192 @@ pub struct Settings {
     pub fans: [FanSettings; 2],
     pub power: PowerSettings,
     pub update: UpdateSettings,
+    #[serde(skip_serializing_if = "LwSettings::is_default")]
+    pub living_window: LwSettings,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Debug)]
+pub struct LwSite {
+    /// -90..90
+    pub lat: f64,
+    /// -180..180
+    pub lon: f64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum LwColon {
+    Steady,
+    Blink,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case", default)]
+pub struct LwClock {
+    pub h12: bool,
+    pub seconds: bool,
+    pub lead0: bool,
+    pub colon: LwColon,
+}
+
+impl Default for LwClock {
+    fn default() -> Self {
+        Self {
+            h12: true,
+            seconds: false,
+            lead0: false,
+            colon: LwColon::Steady,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case", default)]
+pub struct LwNight {
+    /// "HH:MM", local time.
+    pub start: String,
+    /// "HH:MM", local time.
+    pub end: String,
+    /// 1-100
+    pub brightness_pct: u8,
+}
+
+impl Default for LwNight {
+    fn default() -> Self {
+        Self {
+            start: "21:30".into(),
+            end: "07:00".into(),
+            brightness_pct: 15,
+        }
+    }
+}
+
+fn valid_hhmm(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 5
+        && b[2] == b':'
+        && b[..2].iter().chain(&b[3..]).all(u8::is_ascii_digit)
+        && s[..2].parse::<u8>().is_ok_and(|h| h < 24)
+        && s[3..].parse::<u8>().is_ok_and(|m| m < 60)
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LwTempUnit {
+    #[default]
+    C,
+    F,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+#[serde(rename_all = "snake_case", default)]
+pub struct LwSettings {
+    pub enabled: bool,
+    pub site: Option<LwSite>,
+    pub clock: LwClock,
+    pub night: LwNight,
+    pub temp_unit: LwTempUnit,
+    pub time: LwTime,
+}
+
+/// NTP servers handed to chrony. The default equals the OS boot-script seed, so an
+/// untouched settings file behaves the same as one with these values stored.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case", default)]
+pub struct LwTime {
+    /// At most 4 hostnames or IPs; chrony prefers these.
+    pub primary: Vec<String>,
+    /// At most 8 hostnames or IPs.
+    pub backup: Vec<String>,
+    /// Also use DHCP-supplied servers, as backups.
+    pub dhcp_backups: bool,
+}
+
+impl Default for LwTime {
+    fn default() -> Self {
+        Self {
+            primary: vec!["time1.google.com".into()],
+            backup: ["time2", "time3", "time4"]
+                .map(|h| format!("{h}.google.com"))
+                .into(),
+            dhcp_backups: true,
+        }
+    }
+}
+
+/// Hostname (labels of letters, digits, `-`, separated by `.`) or an IP literal.
+pub(crate) fn valid_host(h: &str) -> bool {
+    if h.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    !h.is_empty()
+        && h.len() <= 253
+        && h.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+impl Validate for LwTime {
+    fn validate(&self) -> Result<(), FieldError> {
+        for (f, v, max) in [("primary", &self.primary, 4), ("backup", &self.backup, 8)] {
+            if v.len() > max {
+                return Err(FieldError::new(f, &format!("at most {max} servers")));
+            }
+            if v.iter().any(|h| !valid_host(h)) {
+                return Err(FieldError::new(f, "must be hostnames or IP addresses"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Default for LwSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            site: None,
+            clock: LwClock::default(),
+            night: LwNight::default(),
+            temp_unit: LwTempUnit::C,
+            time: LwTime::default(),
+        }
+    }
+}
+
+impl LwSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Validate for LwSettings {
+    fn validate(&self) -> Result<(), FieldError> {
+        if let Some(s) = &self.site {
+            if !(-90.0..=90.0).contains(&s.lat) {
+                return Err(FieldError::new("site.lat", "must be -90 to 90"));
+            }
+            if !(-180.0..=180.0).contains(&s.lon) {
+                return Err(FieldError::new("site.lon", "must be -180 to 180"));
+            }
+        }
+        for (f, v) in [
+            ("night.start", &self.night.start),
+            ("night.end", &self.night.end),
+        ] {
+            if !valid_hhmm(v) {
+                return Err(FieldError::new(f, "must be HH:MM"));
+            }
+        }
+        if !(1..=100).contains(&self.night.brightness_pct) {
+            return Err(FieldError::new("night.brightness_pct", "must be 1-100"));
+        }
+        self.time.validate().map_err(|e| e.under("time"))?;
+        Ok(())
+    }
 }
 
 impl Settings {
@@ -505,13 +693,31 @@ impl Validate for Settings {
         for (i, f) in self.fans.iter().enumerate() {
             f.validate().map_err(|e| e.under(&format!("fans[{i}]")))?;
         }
-        self.power.validate().map_err(|e| e.under("power"))
+        self.power.validate().map_err(|e| e.under("power"))?;
+        self.living_window
+            .validate()
+            .map_err(|e| e.under("living_window"))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lw_time_validation() {
+        let mut s = LwSettings::default();
+        assert!(s.is_default() && s.validate().is_ok());
+        s.time.primary = vec!["10.0.0.1".into(), "fe80::1".into(), "a-b.example".into()];
+        assert!(s.validate().is_ok());
+        for bad in ["", "-a.com", "a b", "a..b", "x;rm"] {
+            s.time.backup = vec![bad.into()];
+            assert!(s.validate().is_err(), "{bad}");
+        }
+        s.time.backup = vec![];
+        s.time.primary = vec!["a.b".into(); 5];
+        assert!(s.validate().is_err());
+    }
 
     #[test]
     fn hw_brightness_scales_by_cap() {
@@ -723,6 +929,7 @@ mod name_tests {
                 StripEffect::Solid => 0,
                 StripEffect::Rainbow => 1,
                 StripEffect::Breathe => 2,
+                StripEffect::Scene => 3,
             }
         }
         let rgb = Rgb { r: 0, g: 0, b: 0 };
@@ -805,10 +1012,27 @@ mod name_tests {
             StripEffect::Solid,
             StripEffect::Rainbow,
             StripEffect::Breathe,
+            StripEffect::Scene,
         ];
         assert_eq!(es.len(), STRIP_EFFECTS.len());
         for e in es {
             assert_eq!(serde_json::to_value(e).unwrap(), STRIP_EFFECTS[e_idx(e)]);
         }
+    }
+
+    #[test]
+    fn settings_without_living_window_round_trip_identically() {
+        let json = serde_json::to_vec_pretty(&Settings::default()).unwrap();
+        assert!(!String::from_utf8_lossy(&json).contains("living_window"));
+        let back: Settings = serde_json::from_slice(&json).unwrap();
+        assert_eq!(serde_json::to_vec_pretty(&back).unwrap(), json);
+        let mut lw = back;
+        lw.living_window.enabled = true;
+        assert!(serde_json::to_string(&lw)
+            .unwrap()
+            .contains("living_window"));
+        assert!(lw.validate().is_ok());
+        lw.living_window.night.start = "25:00".into();
+        assert!(lw.validate().is_err());
     }
 }
