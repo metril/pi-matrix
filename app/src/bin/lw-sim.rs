@@ -2,7 +2,9 @@
 
 use image::codecs::gif::{GifEncoder, Repeat};
 use image::{Delay, Frame};
-use pi_matrix::lw::sim_look::{input_from_state, led_look, raw_look, sheet, still_from_start, Run};
+use pi_matrix::lw::sim_look::{
+    input_from_state, led_look, raw_look, registry_id, sheet, still_from_start, Run,
+};
 use std::path::PathBuf;
 
 const USAGE: &str = "usage:\n  lw-sim render --scene <id> [--world skyline] [--state s.json] [--t 5] [--zoom 8] [--look raw|led] [--gif --frames N] [--seed N] --out x.png\n  lw-sim sheet [--diff] [--zoom 3] --out sheet.png\n  lw-sim bench [--scene <label>] [--frames 3000]\n  lw-sim bench --world <id|all> [--tod day|dusk|night] [--wx clear|cloudy|rain|snow|storm] [--future] [--frames 3000]";
@@ -103,7 +105,7 @@ fn run() -> Result<(), String> {
             }
             let seed: u32 = a.num("--seed", 1)?;
             let mut run = Run::new(
-                scene,
+                registry_id(scene, t),
                 input_from_state(scene, &st, t)?,
                 st["synced"].as_bool().unwrap_or(true),
                 (seed, seed.wrapping_add(4000)),

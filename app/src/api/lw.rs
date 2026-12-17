@@ -116,6 +116,7 @@ pub(crate) fn catalog() -> LwCatalog {
                 name: match *id {
                     "lw-auto" => "Living Window: auto",
                     "lw-home" => "Living Window: home",
+                    "lw-laundry" => "Living Window: laundry",
                     _ => "Living Window: night",
                 }
                 .into(),
