@@ -30,10 +30,10 @@ const TAIL = "})(typeof window !== 'undefined' ? window : this);";
 const at = SRC.lastIndexOf(TAIL);
 if (at < 0) throw new Error('REF tail not found');
 const INJECT =
-  'root.__LW={MOTE_SRC:MOTE_SRC,GLYPH_SRC:GLYPH_SRC,SLAB_G:SLAB_G,FONTS:FONTS,P:P,MASTER:MASTER,PROG:PROG,floorColor:floorColor,toLab:toLab,measure:measure,cri:function(){return CRI;}};\n';
+  'root.__LW={MOTE_SRC:MOTE_SRC,GLYPH_SRC:GLYPH_SRC,SLAB_G:SLAB_G,FONTS:FONTS,P:P,MASTER:MASTER,PROG:PROG,floorColor:floorColor,toLab:toLab,measure:measure,cri:function(){return CRI;},EVD:EVD,WORLD_IDS:WORLD_IDS,wnorm:wnorm,evCtx:evCtx};\n';
 const CODE = SRC.slice(0, at) + INJECT + SRC.slice(at);
 
-function load(seeds) {
+export function load(seeds) {
   const ev = new Seq(seeds.ev), amb = new Seq(seeds.amb);
   let fills = 0;
   const sandbox = {
@@ -100,4 +100,4 @@ function main() {
   fs.writeFileSync(path.join(dir, 'goldens.json'), JSON.stringify(goldens(), null, 1) + '\n');
   console.log(scenarios.length + ' scenarios');
 }
-main();
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main();

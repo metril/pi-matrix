@@ -9,10 +9,20 @@ use crate::lw::gfx::font::{
 use crate::lw::m;
 use crate::lw::world::{wnorm, world_frame, Tod, WorldCtx, WorldIn, WorldOpts, WorldState, Wx};
 
-/// Inputs of the weather scene (REF `c.s`, world id fixed to skyline for now).
+/// Inputs of the weather scene (REF `c.s`).
 #[derive(Clone, Default)]
 pub struct WeatherCtx {
+    /// World to mount (`""` or unknown = skyline); fixed for the life of the scene.
+    pub world_id: &'static str,
     pub world: WorldIn,
+    /// REF `nightPlaylist`.
+    pub night_playlist: bool,
+    /// REF `pauseEvents`.
+    pub paused: bool,
+    /// REF `forceEvent` (an event id of the mounted world).
+    pub force: Option<&'static str>,
+    /// REF `triggerEvent`: a change fires a random event.
+    pub trigger: Option<u64>,
     pub clock: ClockCfg,
     /// Real clock/temperature overlay; `None` draws the REF mock.
     pub ov: Option<Overlay>,
@@ -145,6 +155,16 @@ pub fn draw_overlay(cv: &mut Canvas, o: &WorldOpts, k: &ClockCfg, t: f64, ov: Op
     text(cv, FontId::Mote, cap, 4.0, 57.0, p::TEXT, &left);
 }
 
+fn world_ctx(c: &WeatherCtx) -> WorldCtx<'_> {
+    WorldCtx {
+        night_playlist: c.night_playlist,
+        paused: c.paused,
+        demo: false,
+        force: c.force,
+        trigger: c.trigger,
+    }
+}
+
 pub struct Weather {
     pub ctx: WeatherCtx,
     st: WorldState,
@@ -152,10 +172,59 @@ pub struct Weather {
 
 impl Weather {
     pub fn new(ctx: WeatherCtx) -> Self {
-        Weather {
-            ctx,
-            st: WorldState::default(),
+        let st = WorldState::new(ctx.world_id);
+        Weather { ctx, st }
+    }
+    /// The running event of the mounted world.
+    pub fn event(&self) -> Option<&'static str> {
+        self.st.ev.as_ref().and_then(|e| e.active_id())
+    }
+    /// Mounts a fresh world (new scheduler and state).
+    pub fn set_world(&mut self, id: &'static str) {
+        self.ctx.world_id = id;
+        self.st = WorldState::new(id);
+    }
+    /// Lets the same forced event fire again.
+    pub fn rearm_force(&mut self) {
+        if let Some(e) = self.st.ev.as_mut() {
+            e.rearm_force();
         }
+    }
+    /// Pushes the scheduler and the running event back by `secs` (time spent off screen).
+    pub fn shift(&mut self, secs: f64) {
+        if let Some(e) = self.st.ev.as_mut() {
+            e.shift(secs);
+        }
+    }
+}
+
+/// REF `scenes['world:<id>']`: a bare world (no overlay, no REF input defaults). Used by parity and the bench.
+pub struct WorldScene {
+    pub ctx: WeatherCtx,
+    st: WorldState,
+}
+
+impl WorldScene {
+    pub fn new(ctx: WeatherCtx) -> Self {
+        let st = WorldState::new(ctx.world_id);
+        WorldScene { ctx, st }
+    }
+}
+
+impl Scene for WorldScene {
+    fn id(&self) -> &'static str {
+        "world"
+    }
+    fn flags(&self) -> SceneFlags {
+        SceneFlags::default()
+    }
+    fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
+        let o = wnorm(&self.ctx.world);
+        let wc = world_ctx(&self.ctx);
+        world_frame(cv, c.t, c.dt, &mut self.st, &wc, &o, c.ev, c.amb);
+    }
+    fn strip(&self, cv: &Canvas) -> Vec<Rgb> {
+        cv.sample_rows(38, 44)
     }
 }
 
@@ -172,9 +241,7 @@ impl Scene for Weather {
         s.tod = Some(s.tod.unwrap_or(Tod::Day));
         s.wx = Some(s.wx.unwrap_or(Wx::Rain));
         let o = wnorm(&s);
-        let wc = WorldCtx {
-            night_playlist: false,
-        };
+        let wc = world_ctx(&self.ctx);
         world_frame(cv, c.t, c.dt, &mut self.st, &wc, &o, c.ev, c.amb);
         draw_overlay(cv, &o, &self.ctx.clock, c.t, self.ctx.ov.as_ref());
     }

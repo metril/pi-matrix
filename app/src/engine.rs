@@ -141,8 +141,14 @@ fn tick(
                     local: ctx.now,
                 };
                 lw_out = Some(
-                    lw.get_or_insert_with(Director::new)
-                        .render(now, wall, inp, mode, frame),
+                    lw.get_or_insert_with(|| {
+                        // not under test: the flag is process-global and parity needs sync init
+                        #[cfg(not(test))]
+                        crate::lw::world::ASYNC_INIT
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        Director::new()
+                    })
+                    .render(now, wall, inp, mode, frame),
                 );
             }
             _ => render_drawable(&fi.shown, t_ms, &ctx, frame),

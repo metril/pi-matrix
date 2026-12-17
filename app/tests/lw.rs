@@ -229,6 +229,54 @@ async fn enable_disable_restores_content_and_strip() {
     let (_, cat) = call(&s, &t, Method::GET, "/lw/catalog", None).await;
     assert_eq!(cat["test_cards"].as_array().unwrap().len(), 8);
     assert_eq!(cat["playlists"][0]["id"], "lw-auto");
+    let worlds = cat["worlds"].as_array().unwrap();
+    assert_eq!(worlds.len(), 20);
+    assert_eq!(worlds[0]["id"], "skyline");
+    assert!(worlds[1]["events"].as_array().unwrap().len() == 4);
+
+    // M3 controls and rotation settings.
+    for (b, want) in [
+        (json!({"action": "trigger_event"}), 200),
+        (json!({"action": "trigger_event", "id": "fish"}), 200),
+        (json!({"action": "trigger_event", "id": "nope"}), 422),
+        (json!({"action": "pause_events", "on": true}), 200),
+        (
+            json!({"action": "show", "scene": "weather", "world": "lakeside"}),
+            200,
+        ),
+        (
+            json!({"action": "show", "scene": "weather", "world": "nope"}),
+            422,
+        ),
+    ] {
+        let (c, _) = call(&s, &t, Method::POST, "/lw/control", Some(b.clone())).await;
+        assert_eq!(c, want, "{b}");
+    }
+    for (rot, want) in [
+        (json!({"mode": "season"}), 200),
+        (json!({"mode": "daily_shuffle", "pool": []}), 422),
+        (json!({"mode": "fixed", "fixed_world": "nope"}), 422),
+        (json!({"pool": ["tide", "tide2"]}), 422),
+    ] {
+        let (c, _) = call(
+            &s,
+            &t,
+            Method::PUT,
+            "/lw/settings",
+            Some(json!({"enabled": true, "rotation": rot})),
+        )
+        .await;
+        assert_eq!(c, want, "{rot}");
+    }
+    let (c, _) = call(
+        &s,
+        &t,
+        Method::PUT,
+        "/lw/settings",
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(c, 200);
 
     // Disable: the panel returns to the saved content and the strip to solid.
     let (c, _) = call(
@@ -293,4 +341,23 @@ async fn time_endpoint_matches_state() {
     let (c, tm) = call(&s, &t, Method::GET, "/lw/time", None).await;
     assert_eq!(c, 200);
     assert!(tm["synced"].is_boolean() && tm["state"].is_string());
+}
+
+#[tokio::test]
+async fn get_settings_always_includes_rotation() {
+    let s = start().await;
+    let t = s.token().await;
+    let (c, v) = call(&s, &t, Method::GET, "/lw/settings", None).await;
+    assert_eq!(c, 200);
+    assert_eq!(v["rotation"]["mode"], "fixed");
+    assert_eq!(v["rotation"]["fixed_world"], "skyline");
+    let (_, v) = call(
+        &s,
+        &t,
+        Method::PUT,
+        "/lw/settings",
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(v["rotation"]["mode"], "fixed");
 }

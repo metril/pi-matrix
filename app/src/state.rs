@@ -92,6 +92,18 @@ pub enum LwControlReq {
         /// 1-3600, default 20
         #[serde(default)]
         hold_s: Option<u32>,
+        /// Also switch to this world (weather and almanac scenes).
+        #[serde(default)]
+        world: Option<String>,
+    },
+    /// Fire an event now: a random one, or `id` (an event id of any world).
+    TriggerEvent {
+        #[serde(default)]
+        id: Option<String>,
+    },
+    /// Freeze or resume the event scheduler and the running event.
+    PauseEvents {
+        on: bool,
     },
     TestCard {
         id: String,
@@ -763,13 +775,41 @@ impl AppState {
             }
             _ if !enabled && req != LwControlReq::Release => return Err(LwCtlError::Disabled),
             LwControlReq::NextScene => (Some(LwControl::NextScene), None),
-            LwControlReq::Show { scene, hold_s } => {
+            LwControlReq::TriggerEvent { id } => {
+                if let Some(id) = &id {
+                    if !crate::lw::world::event_ids().contains(&id.as_str()) {
+                        return Err(unknown("id", "unknown event"));
+                    }
+                }
+                (
+                    Some(LwControl::TriggerEvent {
+                        id: id.unwrap_or_default(),
+                    }),
+                    None,
+                )
+            }
+            LwControlReq::PauseEvents { on } => (Some(LwControl::PauseEvents { on }), None),
+            LwControlReq::Show {
+                scene,
+                hold_s,
+                world,
+            } => {
                 if !LW_SCENES.contains(&scene.as_str()) {
                     return Err(unknown("scene", "unknown scene"));
                 }
+                if world
+                    .as_deref()
+                    .is_some_and(|w| !crate::lw::world::WORLD_IDS.contains(&w))
+                {
+                    return Err(unknown("world", "unknown world"));
+                }
                 let h = hold(hold_s, 20)?;
                 (
-                    Some(LwControl::Show { scene, hold_s: h }),
+                    Some(LwControl::Show {
+                        scene,
+                        hold_s: h,
+                        world,
+                    }),
                     Some(Some(LwOvr {
                         since: now,
                         until: now + Duration::from_secs(h.into()),
