@@ -863,6 +863,19 @@ export interface components {
             /** @enum {string} */
             action: "release";
         };
+        /** @description Perceptual floor per mode (0.0-0.8). */
+        LwFloor: {
+            /**
+             * Format: double
+             * @default 0.22
+             */
+            day: number;
+            /**
+             * Format: double
+             * @default 0.22
+             */
+            night: number;
+        };
         LwHourly: {
             /** @default null */
             condition: string | null;
@@ -1040,6 +1053,14 @@ export interface components {
             clock: components["schemas"]["LwClock"];
             /** @default false */
             enabled: boolean;
+            /**
+             * @description Perceptual floor (OKLab L) for dark pixels. Omitted from settings.json while default.
+             * @default {
+             *       "day": 0.22,
+             *       "night": 0.22
+             *     }
+             */
+            floor: components["schemas"]["LwFloor"];
             /**
              * @default {
              *       "brightness_pct": 15,

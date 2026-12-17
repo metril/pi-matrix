@@ -18,8 +18,6 @@ use crate::models::{LwClock, LwColon, LwRotation};
 use crate::render::{Frame, STRIP_LEDS};
 use std::time::{Duration, Instant};
 
-/// REF `PM.floor`.
-const FLOOR: f64 = 0.22;
 /// Minimum time between real renders (about 30 fps); frames in between reuse the last one.
 const MIN_FRAME: Duration = Duration::from_millis(33);
 const MAX_DT: f64 = 0.1;
@@ -644,7 +642,12 @@ impl Director {
             _ => &mut self.weather,
         };
         let bright = sc.flags().bright;
-        let mut strip = render_frame(sc, &mut self.cv, &mut fc, FLOOR, &mut self.memo);
+        let floor = if *sel == Sel::Night {
+            inp.settings.floor.night
+        } else {
+            inp.settings.floor.day
+        };
+        let mut strip = render_frame(sc, &mut self.cv, &mut fc, floor, &mut self.memo);
         if *sel == Sel::Night {
             strip = zero();
         }
