@@ -74,12 +74,18 @@ pub fn temp_color(tc: f64) -> Rgb {
     }
 }
 
-/// REF `drawOverlay`. TODO(M2): the section 4 caption rule.
-pub fn draw_overlay(cv: &mut Canvas, o: &WorldOpts, k: &ClockCfg, t: f64) {
+/// REF `drawOverlay`. With `ov` the real clock, temperature and caption replace the REF mock.
+pub fn draw_overlay(cv: &mut Canvas, o: &WorldOpts, k: &ClockCfg, t: f64, ov: Option<&Overlay>) {
     let (hh, mm, dt) = tod_clock(o.tod);
     let (wt, (h, l)) = wx_table(o.wx);
-    let tmp = wt + dt;
-    let cap = caption(o);
+    let (hh, mm, ss) = match ov {
+        Some(v) => (v.hh, v.mm, v.ss),
+        None => (hh, mm, ((36 + m::floor(t) as i64) % 60) as i32),
+    };
+    let cap = match ov {
+        Some(v) => v.caption.as_str(),
+        None => caption(o),
+    };
     let black = p::VOID;
     cv.rect(
         2.0,
@@ -89,7 +95,6 @@ pub fn draw_overlay(cv: &mut Canvas, o: &WorldOpts, k: &ClockCfg, t: f64) {
         black,
         0.38,
     );
-    let ss = ((36 + m::floor(t) as i64) % 60) as i32;
     let co = ClockOpts {
         fx: TextOpts {
             outline: Some(black),
@@ -103,25 +108,34 @@ pub fn draw_overlay(cv: &mut Canvas, o: &WorldOpts, k: &ClockCfg, t: f64) {
         outline: Some(black),
         ..TextOpts::default()
     };
-    text(
-        cv,
-        FontId::Slab,
-        &format!("{tmp}°"),
-        124.0,
-        4.0,
-        temp_color(tmp as f64),
-        &right,
-    );
-    text(
-        cv,
-        FontId::Mote,
-        &format!("H{} L{}", h + dt, l + dt),
-        124.0,
-        22.0,
-        p::TEXT,
-        &right,
-    );
-    if o.fx.is_some() {
+    let (temp_s, temp_c, hl, future) = match ov {
+        None => {
+            let tmp = wt + dt;
+            (
+                format!("{tmp}°"),
+                temp_color(tmp as f64),
+                Some((h + dt, l + dt)),
+                o.fx.is_some(),
+            )
+        }
+        Some(v) => match v.temp {
+            Some(tmp) => (format!("{tmp}°"), temp_color(tmp as f64), v.hi_lo, v.future),
+            None => ("--°".to_string(), p::TEXT2, None, v.future),
+        },
+    };
+    text(cv, FontId::Slab, &temp_s, 124.0, 4.0, temp_c, &right);
+    if let Some((hi, lo)) = hl {
+        text(
+            cv,
+            FontId::Mote,
+            &format!("H{hi} L{lo}"),
+            124.0,
+            22.0,
+            p::TEXT,
+            &right,
+        );
+    }
+    if future {
         text(cv, FontId::Mote, "+3H", 124.0, 38.0, p::TEXT2, &right);
     }
     let left = TextOpts {
@@ -162,7 +176,7 @@ impl Scene for Weather {
             night_playlist: false,
         };
         world_frame(cv, c.t, c.dt, &mut self.st, &wc, &o, c.ev, c.amb);
-        draw_overlay(cv, &o, &self.ctx.clock, c.t);
+        draw_overlay(cv, &o, &self.ctx.clock, c.t, self.ctx.ov.as_ref());
     }
     fn strip(&self, cv: &Canvas) -> Vec<Rgb> {
         cv.sample_rows(38, 44)

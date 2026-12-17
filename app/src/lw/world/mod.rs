@@ -146,7 +146,7 @@ pub fn world_frame(
         };
         st.ev = Some(EvState::new(t, &q, ctx.night_playlist, ev));
     }
-    skyline::draw_world(cv, &mut st.w, o, t, dt, amb);
+    skyline::draw_world(cv, &mut st.w, o, t, dt, amb, None);
     if ctx.night_playlist {
         amber_lut(cv);
     }
