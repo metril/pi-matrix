@@ -167,16 +167,20 @@ pub async fn patch_state(
 #[utoipa::path(get, path = "/lw/settings", tag = "living-window", security(("bearer" = [])),
     responses((status = 200, body = LwSettings), (status = 401, body = ErrorBody)))]
 pub async fn get_settings(State(c): State<Shared>) -> Json<serde_json::Value> {
-    Json(with_rotation(&c.state.settings.get().living_window))
+    Json(with_defaults(&c.state.settings.get().living_window))
 }
 
-/// API view of the settings: `rotation` is always present (persistence omits it while default).
-fn with_rotation(s: &LwSettings) -> serde_json::Value {
+/// API view of the settings: `rotation` and `floor` are always present (persistence omits them while default).
+fn with_defaults(s: &LwSettings) -> serde_json::Value {
     let mut v = serde_json::to_value(s).unwrap_or_default();
     if let Some(o) = v.as_object_mut() {
         o.insert(
             "rotation".into(),
             serde_json::to_value(&s.rotation).unwrap_or_default(),
+        );
+        o.insert(
+            "floor".into(),
+            serde_json::to_value(s.floor).unwrap_or_default(),
         );
     }
     v
@@ -193,7 +197,7 @@ pub async fn put_settings(
     tokio::task::spawn_blocking(move || c.state.set_lw_settings(s))
         .await
         .map_err(|e| ApiError::Server(e.to_string()))?
-        .map(|s| Json(with_rotation(&s)))
+        .map(|s| Json(with_defaults(&s)))
         .map_err(Into::into)
 }
 

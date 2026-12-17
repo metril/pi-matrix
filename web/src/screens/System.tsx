@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'preact/hooks';
 import { IconCopy, IconDownload, IconPower, IconReboot, IconUpload, IconWarning } from '../icons';
-import { Button, Group, Row, Select, Slider, Textarea, Toggle } from '../components/controls';
+import { Button, Group, Row, Select, Slider, Textarea, TextField, Toggle } from '../components/controls';
 import { ConfirmInline } from '../components/ConfirmInline';
 import { Sheet } from '../components/Sheet';
 import { Skeleton } from '../components/misc';
@@ -305,6 +305,11 @@ function LivingWindow({ unit }: { unit: string }) {
   };
   const rot = lw.rotation ?? { mode: 'fixed' as const, fixed_world: 'skyline', pool: [], seasons: { winter: [], spring: [], summer: [], autumn: [] } };
   const setRot = (p: Partial<typeof rot>) => void put({ rotation: { ...rot, ...p } });
+  const fl = lw.floor ?? { day: 0.22, night: 0.22 };
+  const setFloor = (k: 'day' | 'night', v: string) => {
+    const n = parseFloat(v);
+    if (Number.isFinite(n) && n !== fl[k]) void put({ floor: { ...fl, [k]: n } });
+  };
   return (
     <Group title="Living Window">
       <div class="pad">
@@ -325,6 +330,8 @@ function LivingWindow({ unit }: { unit: string }) {
         {rot.mode === 'season' && (['winter', 'spring', 'summer', 'autumn'] as const).map((n) => (
           <WorldList title={n[0]!.toUpperCase() + n.slice(1)} error={rotErr?.field === `rotation.seasons.${n}` ? rotErr.message : undefined} value={rot.seasons[n] ?? []} defaults={SEASON_DEFAULTS[n]} worlds={worlds} onSave={(v) => setRot({ seasons: { ...rot.seasons, [n]: v } })} />
         ))}
+        <TextField label="Floor, day" type="number" inputMode="decimal" step={0.01} min={0} max={0.8} value={fl.day} onChange={(e) => setFloor('day', e.currentTarget.value)} helper="Brightness lift for dark pixels (0 to 0.8)." />
+        <TextField label="Floor, night" type="number" inputMode="decimal" step={0.01} min={0} max={0.8} value={fl.night} onChange={(e) => setFloor('night', e.currentTarget.value)} />
         <Select label="Temperature unit" value={lw.temp_unit} error={err} onChange={(e) => void put({ temp_unit: e.currentTarget.value as typeof lw.temp_unit })} helper="Automatic follows Home Assistant.">
           <option value="auto">Automatic</option>
           <option value="c">Celsius</option>
