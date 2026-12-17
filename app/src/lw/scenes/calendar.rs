@@ -1,13 +1,14 @@
 //! S3 calendar scene (REF L2321-2347). Countdown and urgency are computed on the device.
-//! TODO(A): port `scenes.calendar` (page, marquee x 66..125, urgency colours) and the strip.
 //! Parity: `sc-calendar-*`.
 
 use super::{FrameCtx, Scene, SceneFlags};
-use crate::lw::data::{parse_event_time, LwData};
+use crate::lw::data::{days_from_civil, parse_event_time, LwData};
 use crate::lw::gfx::canvas::{strip_color, Canvas};
-use crate::lw::gfx::color::{p, Rgb};
-use crate::lw::gfx::font::ClockCfg;
+use crate::lw::gfx::color::{clamp, hex, p, scl, Rgb};
+use crate::lw::gfx::font::{clock_small, marquee, text, Align, ClockCfg, FontId, TextOpts};
+use crate::lw::m;
 use crate::lw::Wall;
+use std::f64::consts::TAU;
 use std::time::Instant;
 
 pub const LINT: u32 = 0x30;
@@ -30,13 +31,14 @@ pub struct CalendarView {
     pub month: u8,
     /// Footer line (REF `ROOM 2 · NEXT`); runtime `NEXT` or `ALL DAY`.
     pub tail: String,
+    /// All-day event: the start-time line reads `TODAY` and the countdown is 0.
+    pub all_day: bool,
     pub clk: ClockCfg,
 }
 
 impl CalendarView {
     /// REF demo (Thu 17 Dec, "Design review", 14:30) with `mins` minutes to go.
     pub fn from_ref(mins: i32) -> Self {
-        // TODO(A): confirm against REF literals.
         CalendarView {
             mins,
             title: "Design review".into(),
@@ -46,26 +48,71 @@ impl CalendarView {
             day: 17,
             month: 12,
             tail: "ROOM 2 \u{b7} NEXT".into(),
+            all_day: false,
             clk: ClockCfg::default(),
         }
     }
 
-    /// Runtime view from `calendar.events[..3]`: the first event not yet ended (all-day events show
-    /// `ALL DAY`, countdown 0 style per REF). `None` when the block is missing or has no event.
+    /// Runtime view from `calendar.events[..3]`: the first event not yet ended. Timed events count
+    /// down in whole minutes (rounded up); all-day events read `ALL DAY` with countdown 0 and today's
+    /// date. `None` when the block is missing or has no such event.
     pub fn from_data(d: &LwData, now: Instant, wall: &Wall) -> Option<Self> {
-        // TODO(A): mins = ceil((start - wall.utc_s) / 60); local start via wall.local offset; urgency
-        // thresholds live in `render`. Keep titles as given (the marquee handles length).
         let c = d.calendar(now)?;
-        let e = c
-            .events
-            .iter()
-            .find(|e| parse_event_time(&e.end).is_none_or(|t| t as f64 > wall.utc_s))?;
-        let start = parse_event_time(&e.start).unwrap_or(0) as f64;
-        let mut v = Self::from_ref(((start - wall.utc_s) / 60.0).ceil() as i32);
+        let l = &wall.local;
+        let today = days_from_civil(i64::from(l.year), i64::from(l.month), i64::from(l.day));
+        let now_sod = i64::from(l.hour) * 3600 + i64::from(l.minute) * 60 + i64::from(l.second);
+        // All-day events are dates: compare them with the local wall clock as a naive timestamp.
+        let naive_now = today * 86_400 + now_sod;
+        let evs = &c.events[..c.events.len().min(3)];
+        let (i, e) = evs.iter().enumerate().find(|(_, e)| {
+            let end = parse_event_time(&e.end);
+            let now = if e.all_day {
+                naive_now as f64
+            } else {
+                wall.utc_s
+            };
+            end.is_none_or(|t| t as f64 > now)
+        })?;
+        let mut v = Self::from_ref(0);
         v.title = e.title.clone();
-        v.title2 = String::new();
+        v.title2 = evs.get(i + 1).map(|n| n.title.clone()).unwrap_or_default();
+        v.clk = ClockCfg::default();
+        if e.all_day {
+            v.all_day = true;
+            v.tail = "ALL DAY".into();
+            v.weekday = l.weekday;
+            v.day = l.day;
+            v.month = l.month;
+            v.start_min = 0;
+            return Some(v);
+        }
+        let start = parse_event_time(&e.start).unwrap_or(0) as f64;
+        let diff = start - wall.utc_s;
+        v.mins = i32::max(0, m::ceil(diff / 60.0) as i32);
+        // Local start = local now + diff (the offset is whatever the wall clock says).
+        let st = now_sod + diff as i64;
+        let off = st.div_euclid(86_400);
+        v.start_min = (st.rem_euclid(86_400) / 60) as i32;
+        let (_, mo, dy) = civil_from_days(today + off);
+        v.weekday = (i64::from(l.weekday) + off).rem_euclid(7) as u8;
+        v.month = mo as u8;
+        v.day = dy as u8;
+        v.tail = "NEXT".into();
         Some(v)
     }
+}
+
+/// Inverse of `days_from_civil` (proleptic Gregorian).
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(mo <= 2), mo, d)
 }
 
 pub struct CalendarScene {
@@ -79,14 +126,109 @@ impl CalendarScene {
     }
 }
 
-/// TODO(A): REF `scenes.calendar.draw`.
+const WD: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+const MO: [&str; 12] = [
+    "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+];
+
+/// REF `scenes.calendar.draw`.
 pub fn render(cv: &mut Canvas, t: f64, v: &CalendarView) {
-    let _ = (cv, t, v);
+    let mins = v.mins;
+    let urg = if mins <= 0 {
+        p::OK
+    } else if mins <= 15 {
+        p::WARN
+    } else {
+        p::ACCENT
+    };
+    let br = if mins <= 15 && mins > 0 {
+        1.0 + 0.08 * m::sin(t * TAU / 6.0)
+    } else {
+        1.0
+    };
+    let uc = scl(urg, br);
+    let dx = 10.0;
+    let d = TextOpts::default();
+    let ctr = TextOpts {
+        align: Align::Center,
+        ..d
+    };
+    cv.rect(5.0 + dx, 9.0, 36, 52, hex("#8fa0c0"), 1.0);
+    cv.rect(4.0 + dx, 8.0, 36, 52, p::TEXT, 1.0);
+    cv.rect(4.0 + dx, 8.0, 36, 12, uc, 1.0);
+    cv.hl(4.0 + dx, 59.0, 36, hex("#bfc7d8"), 1.0);
+    for i in 0..3 {
+        let rx = 10.0 + dx + i as f64 * 11.0;
+        cv.rect(rx, 3.0, 3, 8, p::STRUCTURE, 1.0);
+        cv.vl(rx, 3.0, 8, p::TEXT2, 1.0);
+        cv.px(rx + 1.0, 3.0, p::TEXT, 1.0);
+    }
+    text(
+        cv,
+        FontId::Mote,
+        WD[usize::from(v.weekday) % 7],
+        22.0 + dx,
+        12.0,
+        p::TEXT,
+        &ctr,
+    );
+    let day = TextOpts {
+        bevel: false,
+        ..ctr
+    };
+    text(
+        cv,
+        FontId::Slab,
+        &v.day.to_string(),
+        22.0 + dx,
+        25.0,
+        hex("#1c2a78"),
+        &day,
+    );
+    let mo = MO[usize::from(v.month.clamp(1, 12)) - 1];
+    text(cv, FontId::Mote, mo, 22.0 + dx, 46.0, hex("#7484a8"), &ctr);
+    cv.rect(57.0, 4.0, 2, 56, uc, 1.0);
+    marquee(cv, FontId::Glyph, &v.title, 66.0, 3.0, 60.0, p::TEXT, t, &d);
+    marquee(
+        cv,
+        FontId::Glyph,
+        &v.title2,
+        66.0,
+        13.0,
+        60.0,
+        p::TEXT2,
+        t,
+        &d,
+    );
+    let starts = if v.all_day {
+        "TODAY".to_string()
+    } else {
+        format!("STARTS {}", clock_small(v.start_min, &v.clk))
+    };
+    text(cv, FontId::Mote, &starts, 66.0, 25.0, p::TEXT2, &d);
+    let big = if mins <= 0 {
+        "NOW".to_string()
+    } else if mins >= 100 {
+        format!("{}H", (mins + 59) / 60)
+    } else {
+        format!("{mins}M")
+    };
+    let o = TextOpts {
+        outline: Some(hex("#000000")),
+        ..d
+    };
+    text(cv, FontId::Slab, &big, 66.0, 32.0, uc, &o);
+    text(cv, FontId::Mote, &v.tail, 66.0, 50.0, p::TEXT2, &d);
+    cv.hl(66.0, 58.0, 60, p::STRUCTURE, 1.0);
+    let bw = m::round(60.0 * clamp(mins as f64 / 60.0, 0.0, 1.0)) as i32;
+    cv.hl(66.0, 58.0, bw, uc, 1.0);
 }
 
-/// TODO(A): REF `scenes.calendar.strip`.
+/// REF `scenes.calendar.strip`.
 pub fn strip(t: f64, v: &CalendarView) -> Vec<Rgb> {
-    let _ = (t, v);
+    if v.mins <= 15 {
+        return strip_color(p::WARN, 0.45 + 0.4 * (0.5 + 0.5 * m::sin(t * TAU / 6.0)));
+    }
     strip_color(p::ACCENT, 0.5)
 }
 
@@ -106,5 +248,147 @@ impl Scene for CalendarScene {
     }
     fn strip(&self, _cv: &Canvas) -> Vec<Rgb> {
         strip(self.t, &self.view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lw::data::{LwCalEvent, LwCalendar, LwSnapshot};
+    use crate::pages::LocalTime;
+
+    // 2026-12-17 (Thu) 14:00:00 UTC; the local zone here is UTC.
+    const T0: f64 = 1_797_516_000.0;
+
+    fn wall() -> Wall {
+        Wall {
+            utc_s: T0,
+            local: LocalTime {
+                year: 2026,
+                month: 12,
+                day: 17,
+                weekday: 4,
+                hour: 14,
+                minute: 0,
+                second: 0,
+            },
+        }
+    }
+
+    fn data(events: Vec<LwCalEvent>, now: Instant) -> LwData {
+        let mut d = LwData::default();
+        d.apply(
+            &LwSnapshot {
+                calendar: Some(Some(LwCalendar { events })),
+                ..Default::default()
+            },
+            now,
+            true,
+        );
+        d
+    }
+
+    fn ev(title: &str, start: &str, end: &str, all_day: bool) -> LwCalEvent {
+        LwCalEvent {
+            title: title.into(),
+            start: start.into(),
+            end: end.into(),
+            all_day,
+        }
+    }
+
+    #[test]
+    fn timed_event_ten_minutes_out() {
+        let now = Instant::now();
+        let d = data(
+            vec![
+                ev(
+                    "Standup",
+                    "2026-12-17T14:10:00Z",
+                    "2026-12-17T14:30:00Z",
+                    false,
+                ),
+                ev(
+                    "Lunch",
+                    "2026-12-17T16:00:00Z",
+                    "2026-12-17T17:00:00Z",
+                    false,
+                ),
+            ],
+            now,
+        );
+        let v = CalendarView::from_data(&d, now, &wall()).unwrap();
+        assert_eq!(
+            (v.mins, v.title.as_str(), v.title2.as_str()),
+            (10, "Standup", "Lunch")
+        );
+        assert_eq!(
+            (v.start_min, v.weekday, v.day, v.month),
+            (14 * 60 + 10, 4, 17, 12)
+        );
+        assert_eq!(v.tail, "NEXT");
+        // 10 minutes is within the warn window: the strip pulses.
+        assert_ne!(strip(0.0, &v), strip_color(p::ACCENT, 0.5));
+    }
+
+    #[test]
+    fn minutes_round_up_and_next_day_rolls_date() {
+        let now = Instant::now();
+        let d = data(
+            vec![ev(
+                "Early",
+                "2026-12-18T09:00:30Z",
+                "2026-12-18T10:00:00Z",
+                false,
+            )],
+            now,
+        );
+        let v = CalendarView::from_data(&d, now, &wall()).unwrap();
+        assert_eq!(v.mins, 19 * 60 + 1);
+        assert_eq!(
+            (v.weekday, v.day, v.month, v.start_min),
+            (5, 18, 12, 9 * 60)
+        );
+        assert_eq!(
+            civil_from_days(days_from_civil(2027, 1, 1) - 1),
+            (2026, 12, 31)
+        );
+    }
+
+    #[test]
+    fn started_event_is_now_and_ended_is_skipped() {
+        let now = Instant::now();
+        let d = data(
+            vec![
+                ev(
+                    "Done",
+                    "2026-12-17T12:00:00Z",
+                    "2026-12-17T13:00:00Z",
+                    false,
+                ),
+                ev(
+                    "Running",
+                    "2026-12-17T13:30:00Z",
+                    "2026-12-17T15:00:00Z",
+                    false,
+                ),
+            ],
+            now,
+        );
+        let v = CalendarView::from_data(&d, now, &wall()).unwrap();
+        assert_eq!((v.title.as_str(), v.mins), ("Running", 0));
+        assert!(CalendarView::from_data(&data(vec![], now), now, &wall()).is_none());
+    }
+
+    #[test]
+    fn all_day_event() {
+        let now = Instant::now();
+        let d = data(vec![ev("Holiday", "2026-12-17", "2026-12-18", true)], now);
+        let v = CalendarView::from_data(&d, now, &wall()).unwrap();
+        assert!(v.all_day && v.mins == 0);
+        assert_eq!((v.tail.as_str(), v.weekday, v.day), ("ALL DAY", 4, 17));
+        // An all-day event that ended yesterday is skipped.
+        let d = data(vec![ev("Old", "2026-12-15", "2026-12-17", true)], now);
+        assert!(CalendarView::from_data(&d, now, &wall()).is_none());
     }
 }
