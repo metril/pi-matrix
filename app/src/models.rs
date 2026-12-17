@@ -623,9 +623,9 @@ pub struct LwFloor {
 impl Default for LwFloor {
     fn default() -> Self {
         Self {
-            day: 0.22,
+            day: 0.50,
             night: 0.22,
-            chroma_boost: 1.0,
+            chroma_boost: 1.6,
         }
     }
 }
@@ -900,8 +900,7 @@ mod tests {
             s.floor.day = bad;
             assert_eq!(s.validate().unwrap_err().field, "floor.day");
         }
-        s.floor.day = 0.22;
-        s.floor.night = 0.22;
+        s.floor = LwFloor::default();
         assert!(!serde_json::to_string(&s).unwrap().contains("floor"));
         s.floor.chroma_boost = 1.5;
         assert!(serde_json::to_string(&s).unwrap().contains("chroma_boost"));
