@@ -1,0 +1,36 @@
+#!/bin/sh
+# Write chrony sources from living_window.time in settings.json (seeded with Google time when unset).
+# Always exits 0: a bad settings file must not keep chrony down.
+# shellcheck source=lib.sh source-path=SCRIPTDIR
+. "$(dirname "$0")/lib.sh"
+
+s=$PIM_ROOT/var/lib/pi-matrix/settings.json
+d=$PIM_ROOT/run/chrony.d
+out=$d/pi-matrix.sources
+mkdir -p "$d" || exit 0
+
+if [ -f "$s" ] && jq -e '.living_window.time | type == "object"' "$s" >/dev/null 2>&1; then
+  primary=$(jq -r '(.living_window.time.primary // [])[]? | strings' "$s" 2>/dev/null)
+  backup=$(jq -r '(.living_window.time.backup // [])[]? | strings' "$s" 2>/dev/null)
+else
+  primary=time1.google.com
+  backup="time2.google.com
+time3.google.com
+time4.google.com"
+fi
+
+emit() { # emit <max> <suffix>; hosts on stdin
+  n=0
+  while IFS= read -r h; do
+    [ "$n" -lt "$1" ] || break
+    printf '%s\n' "$h" | grep -Eq '^[A-Za-z0-9.:-]{1,253}$' || continue
+    echo "server $h iburst$2"
+    n=$((n + 1))
+  done
+}
+
+{
+  printf '%s\n' "$primary" | emit 4 ' prefer'
+  printf '%s\n' "$backup" | emit 8 ''
+} >"$out.tmp" && mv "$out.tmp" "$out"
+exit 0
