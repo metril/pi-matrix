@@ -1,3 +1,106 @@
-//! Living Window simulator CLI (stub).
+//! Living Window simulator: `lw-sim render ...` and `lw-sim sheet [--diff] --out sheet.png`.
 
-fn main() {}
+use image::codecs::gif::{GifEncoder, Repeat};
+use image::{Delay, Frame};
+use pi_matrix::lw::sim_look::{input_from_state, led_look, raw_look, sheet, still_from_start, Run};
+use std::path::PathBuf;
+
+const USAGE: &str = "usage:\n  lw-sim render --scene <id> [--world skyline] [--state s.json] [--t 5] [--zoom 8] [--look raw|led] [--gif --frames N] [--seed N] --out x.png\n  lw-sim sheet [--diff] [--zoom 3] --out sheet.png";
+
+struct Args(Vec<String>);
+
+impl Args {
+    fn val(&self, k: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .position(|a| a == k)
+            .and_then(|i| self.0.get(i + 1))
+            .map(String::as_str)
+    }
+    fn flag(&self, k: &str) -> bool {
+        self.0.iter().any(|a| a == k)
+    }
+    fn num<T: std::str::FromStr>(&self, k: &str, d: T) -> Result<T, String> {
+        self.val(k)
+            .map_or(Ok(d), |s| s.parse().map_err(|_| format!("bad {k}")))
+    }
+}
+
+fn run() -> Result<(), String> {
+    let mut it = std::env::args().skip(1);
+    let cmd = it.next().ok_or(USAGE)?;
+    let a = Args(it.collect());
+    let out = PathBuf::from(a.val("--out").ok_or("--out required")?);
+    match cmd.as_str() {
+        "sheet" => {
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lw-ref");
+            let (img, maxes) = sheet(&dir, a.flag("--diff"), a.num("--zoom", 3)?)?;
+            for (id, m) in maxes {
+                println!("{id}: max dE {m:.4}");
+            }
+            img.save(&out).map_err(|e| e.to_string())
+        }
+        "render" => {
+            let scene = a.val("--scene").ok_or("--scene required")?;
+            let t: f64 = a.num("--t", 5.0)?;
+            let zoom: usize = a.num("--zoom", 8)?;
+            let led = a.val("--look").unwrap_or("led") == "led";
+            let mut st = match a.val("--state") {
+                Some(p) => serde_json::from_slice(&std::fs::read(p).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?,
+                None => serde_json::json!({}),
+            };
+            if let (Some(w), Some(o)) = (a.val("--world"), st.as_object_mut()) {
+                if w != "skyline" {
+                    return Err(format!("unknown world {w}"));
+                }
+                o.entry("world").or_insert(w.into());
+            }
+            let seed: u32 = a.num("--seed", 1)?;
+            let mut run = Run::new(
+                scene,
+                input_from_state(scene, &st, t)?,
+                st["synced"].as_bool().unwrap_or(true),
+                (seed, seed.wrapping_add(4000)),
+            )?;
+            let look = |fb: &[u8], b: f64| {
+                if led {
+                    led_look(fb, b, zoom)
+                } else {
+                    raw_look(fb, b, zoom)
+                }
+            };
+            if a.flag("--gif") {
+                let n: usize = a.num("--frames", 40)?;
+                let f = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+                let mut enc = GifEncoder::new(f);
+                enc.set_repeat(Repeat::Infinite)
+                    .map_err(|e| e.to_string())?;
+                let _ = still_from_start(&mut run, t);
+                for i in 1..=n {
+                    let fb = run.step(t + i as f64 * 0.05).to_vec();
+                    let img = image::DynamicImage::ImageRgb8(look(&fb, run.bright)).to_rgba8();
+                    enc.encode_frame(Frame::from_parts(
+                        img,
+                        0,
+                        0,
+                        Delay::from_numer_denom_ms(50, 1),
+                    ))
+                    .map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            } else {
+                let fb = still_from_start(&mut run, t);
+                look(&fb, run.bright).save(&out).map_err(|e| e.to_string())
+            }
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("lw-sim: {e}");
+        std::process::exit(2);
+    }
+}
