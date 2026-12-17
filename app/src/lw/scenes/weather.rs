@@ -179,6 +179,23 @@ impl Weather {
     pub fn event(&self) -> Option<&'static str> {
         self.st.ev.as_ref().and_then(|e| e.active_id())
     }
+    /// Mounts a fresh world (new scheduler and state).
+    pub fn set_world(&mut self, id: &'static str) {
+        self.ctx.world_id = id;
+        self.st = WorldState::new(id);
+    }
+    /// Lets the same forced event fire again.
+    pub fn rearm_force(&mut self) {
+        if let Some(e) = self.st.ev.as_mut() {
+            e.rearm_force();
+        }
+    }
+    /// Pushes the scheduler and the running event back by `secs` (time spent off screen).
+    pub fn shift(&mut self, secs: f64) {
+        if let Some(e) = self.st.ev.as_mut() {
+            e.shift(secs);
+        }
+    }
 }
 
 /// REF `scenes['world:<id>']`: a bare world (no overlay, no REF input defaults). Used by parity and the bench.

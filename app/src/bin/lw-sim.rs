@@ -5,7 +5,7 @@ use image::{Delay, Frame};
 use pi_matrix::lw::sim_look::{input_from_state, led_look, raw_look, sheet, still_from_start, Run};
 use std::path::PathBuf;
 
-const USAGE: &str = "usage:\n  lw-sim render --scene <id> [--world skyline] [--state s.json] [--t 5] [--zoom 8] [--look raw|led] [--gif --frames N] [--seed N] --out x.png\n  lw-sim sheet [--diff] [--zoom 3] --out sheet.png\n  lw-sim bench [--scene <label>] [--frames 3000]";
+const USAGE: &str = "usage:\n  lw-sim render --scene <id> [--world skyline] [--state s.json] [--t 5] [--zoom 8] [--look raw|led] [--gif --frames N] [--seed N] --out x.png\n  lw-sim sheet [--diff] [--zoom 3] --out sheet.png\n  lw-sim bench [--scene <label>] [--frames 3000]\n  lw-sim bench --world <id|all> [--tod day|dusk|night] [--wx clear|cloudy|rain|snow|storm] [--future] [--frames 3000]";
 
 struct Args(Vec<String>);
 
@@ -33,6 +33,37 @@ fn run() -> Result<(), String> {
     if cmd == "bench" {
         let frames: usize = a.num("--frames", 3000)?;
         println!("{:<22} {:>9} {:>9}", "scene", "p50 us", "p99 us");
+        if let Some(w) = a.val("--world") {
+            let ids: Vec<&str> = if w == "all" {
+                pi_matrix::lw::world::WORLD_IDS.to_vec()
+            } else {
+                vec![w]
+            };
+            let (tod, wx) = (
+                a.val("--tod").unwrap_or("day"),
+                a.val("--wx").unwrap_or("clear"),
+            );
+            let fut = if a.flag("--future") {
+                format!(
+                    r#","future":"{}""#,
+                    if wx == "rain" { "clear" } else { "rain" }
+                )
+            } else {
+                String::new()
+            };
+            for id in ids {
+                let label = format!(
+                    "{id}:{tod}-{wx}{}",
+                    if fut.is_empty() { "" } else { "+fut" }
+                );
+                let state = format!(r#"{{"world":"{id}","tod":"{tod}","wx":"{wx}"{fut}}}"#);
+                match pi_matrix::lw::sim_look::bench_world(id, &state, frames) {
+                    Ok((p50, p99)) => println!("{label:<22} {p50:>9} {p99:>9}"),
+                    Err(e) => println!("{label:<22} skipped: {e}"),
+                }
+            }
+            return Ok(());
+        }
         for (label, scene, state) in pi_matrix::lw::sim_look::BENCH {
             if a.val("--scene").is_some_and(|s| s != *label) {
                 continue;
@@ -65,7 +96,7 @@ fn run() -> Result<(), String> {
                 None => serde_json::json!({}),
             };
             if let (Some(w), Some(o)) = (a.val("--world"), st.as_object_mut()) {
-                if w != "skyline" {
+                if !pi_matrix::lw::world::WORLD_IDS.contains(&w) {
                     return Err(format!("unknown world {w}"));
                 }
                 o.entry("world").or_insert(w.into());
