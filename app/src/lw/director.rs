@@ -128,6 +128,8 @@ pub struct Director {
     /// P1 banner: (banner number, start time).
     ban: Option<(u64, f64)>,
     seq_seen: Option<u64>,
+    /// Set on the first frame: the control pending then is the baseline and is not replayed.
+    primed: bool,
     over: Option<(Sel, Instant)>,
     trans: Option<Trans>,
     last_fb: Vec<u8>,
@@ -284,6 +286,7 @@ impl Director {
             tk_scene: None,
             ban: None,
             seq_seen: None,
+            primed: false,
             over: None,
             trans: None,
             last_fb: Vec::new(),
@@ -319,18 +322,20 @@ impl Director {
     }
 
     fn apply_control(&mut self, inp: &LwInputs, now: Instant, wall: &Wall, alm_ok: bool) -> bool {
+        if !self.primed {
+            // A request left over from before this Director existed is not replayed; one that
+            // arrives after the first frame is.
+            self.primed = true;
+            self.seq_seen = inp.control.as_ref().map(|c| c.0);
+            return false;
+        }
         let Some((seq, ctl)) = &inp.control else {
             return false;
         };
         if self.seq_seen == Some(*seq) {
             return false;
         }
-        let first = self.seq_seen.is_none();
         self.seq_seen = Some(*seq);
-        if first {
-            // A request left over from before this Director existed is not replayed.
-            return false;
-        }
         match ctl {
             LwControl::NextScene => self.sched.next(),
             LwControl::Show {
@@ -990,6 +995,29 @@ mod tests {
             f.px[128 + 1]
         };
         assert_ne!(px(false), px(true));
+    }
+
+    #[test]
+    fn first_control_after_start_applies() {
+        let mut d = Director::new();
+        let t0 = Instant::now();
+        run(&mut d, t0, wall(12, 0), &inputs(1, true, None), &AUTO);
+        let show = Some((
+            1,
+            LwControl::Show {
+                scene: "fonts".into(),
+                hold_s: 30,
+                world: None,
+            },
+        ));
+        run(
+            &mut d,
+            t0 + Duration::from_secs(1),
+            wall(12, 0),
+            &inputs(1, true, show),
+            &AUTO,
+        );
+        assert_eq!(d.status().scene, "fonts");
     }
 
     #[test]
