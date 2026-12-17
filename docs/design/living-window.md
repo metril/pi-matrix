@@ -529,3 +529,9 @@ Each milestone bumps `Cargo.toml` and `manifest.json` together and ships through
 
 ### Critical files
 `app/src/engine.rs`, `app/src/display.rs`, `app/src/state.rs`, `app/src/api/mod.rs`, `custom_components/pi_matrix/info_pages.py`.
+
+**A4. HA value normalization (checked against live HA).**
+- Treat `unknown` and `unavailable` as null everywhere. When the washer is off, its sensors read program `off`, elapsed `0`, and remaining/total `unknown`.
+- Outdoor PM2.5 may have no `unit_of_measurement`, so normalization must not require one.
+- Leak sensors are several `binary_sensor`s, one per location; the role map takes a list.
+- The media player is chosen in the options-flow picker; there is no default.
