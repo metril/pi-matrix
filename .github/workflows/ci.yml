@@ -26,6 +26,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: app }
       - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --all-targets --features sim -- -D warnings
 
   test:
     runs-on: ubuntu-latest
