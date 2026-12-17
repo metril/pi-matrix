@@ -324,9 +324,9 @@ Rules:
   - `sourcedir /run/chrony.d`
   - `makestep 1 3`
   - no `driftfile` and no `dumpdir`, so nothing is written to the SD card
-- At boot `chrony-sources` writes `/run/chrony.d/pi-matrix.sources` from `living_window.time`: `server <h> iburst prefer` per `primary` (max 4), `server <h> iburst` per `backup` (max 8). If the settings file or `time` is absent it seeds primary `time1.google.com` and backups `time2..4.google.com`; an explicit empty list stays empty.
+- At boot `chrony-sources` writes `/run/chrony.d/pi-matrix.sources` from `living_window.time`: `server <h> iburst prefer` per `primary` (max 4), `server <h> iburst` per `backup` (max 8). If the settings file or `time` is absent it seeds primary `time1.google.com` and backups `time2..4.google.com`. If no valid server remains (empty lists or only invalid hosts) it also uses the seed, because without an RTC the unit must never boot with no sources. The app writes the same file and follows the same rule.
 - The NM dispatcher `20-chrony-dhcp` adds DHCP NTP servers as backups in `/run/chrony.d/dhcp-<iface>.sources` unless `dhcp_backups` is false (default true). The app rewrites these files and runs `chronyc reload sources` on change.
-- **Defaults are seeded once, then user config wins.** With no servers configured, the state is `unconfigured` and the amber dot shows.
+- **Defaults are seeded once, then user config wins.** Clearing every server falls back to the seed. `unconfigured` means chrony reports no reachable sources; the amber dot shows.
 
 **Status.**
 - `synced` comes from `libc::adjtimex` (STA_UNSYNC clear and maxerror < 1 s), checked at 1 Hz.
