@@ -976,6 +976,12 @@ export interface components {
              * @default 0.22
              */
             night: number;
+            /**
+             * Format: double
+             * @description Spread dark pixels over `floor..floor+spread` instead of clamping (0-0.3, default 0).
+             * @default 0
+             */
+            spread: number;
         };
         LwGarage: {
             /** @default  */
@@ -1197,7 +1203,8 @@ export interface components {
              * @default {
              *       "chroma_boost": 1,
              *       "day": 0.22,
-             *       "night": 0.22
+             *       "night": 0.22,
+             *       "spread": 0
              *     }
              */
             floor: components["schemas"]["LwFloor"];
