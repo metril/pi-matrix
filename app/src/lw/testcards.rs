@@ -59,7 +59,13 @@ impl Scene for Card {
                 lint: night::LINT,
                 nofloor: night::NOFLOOR,
             },
-            // The floor card must show the floor pass; the rest keep REF defaults.
+            // Raw rows: the floor pass and lint would lift every row to the floor and hide
+            // which ones are visible.
+            "floor" => SceneFlags {
+                nofloor: true,
+                lint: 0,
+                ..SceneFlags::default()
+            },
             _ => SceneFlags::default(),
         }
     }
@@ -332,5 +338,12 @@ mod tests {
     fn night_card_scale_is_a_reduction() {
         let sc = make("night", ClockCfg::default(), NightClock::reference(0.0)).unwrap();
         assert!((sc.flags().bright - 0.15).abs() < 1e-9);
+    }
+
+    #[test]
+    fn floor_card_shows_raw_rows() {
+        let card = make("floor", ClockCfg::default(), NightClock::reference(0.0)).unwrap();
+        let f = card.flags();
+        assert!(f.nofloor && f.lint == 0);
     }
 }
