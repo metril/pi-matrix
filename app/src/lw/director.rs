@@ -2,16 +2,22 @@
 
 use super::data::days_from_civil;
 use super::ephem;
-use super::gfx::canvas::Canvas;
-use super::gfx::color::{FloorMemo, Rgb};
+use super::gfx::canvas::{Canvas, W};
+use super::gfx::color::{p, FloorMemo, Rgb};
 use super::gfx::font::{ClockCfg, Colon};
 use super::m;
 use super::rng::OsPool;
 use super::rotation::Rotation;
 use super::scenes::almanac::AlmanacView;
+use super::scenes::banner::{self, BannerView};
+use super::scenes::calendar::CalendarView;
+use super::scenes::digest::DigestView;
+use super::scenes::dryer::DryerView;
 use super::scenes::night::NightClock;
 use super::scenes::weather::{Weather, WeatherCtx};
 use super::scenes::{self, render_frame, FrameCtx, Scene, SceneInput};
+use super::scenes::{air::AirView, energy::EnergyView};
+use super::sched::{self, P1Kind, Plan, Sched};
 use super::world::{world_events, Tod, WORLD_IDS};
 use super::{testcards, LwControl, LwInputs, LwMode, LwOut, LwPlaylist, LwStatus, Wall};
 use crate::models::{LwClock, LwColon, LwRotation};
@@ -23,8 +29,6 @@ const FLOOR: f64 = 0.22;
 /// Minimum time between real renders (about 30 fps); frames in between reuse the last one.
 const MIN_FRAME: Duration = Duration::from_millis(33);
 const MAX_DT: f64 = 0.1;
-const WEATHER_S: u64 = 20;
-const ALMANAC_S: u64 = 10;
 const DISSOLVE_S: f64 = 0.5;
 const NIGHT_FADE_S: f64 = 3.0;
 const RING: usize = 600;
@@ -36,7 +40,14 @@ enum Sel {
     Night,
     Fonts,
     Card(String),
+    /// Washer, dryer, calendar, air, energy or digest, built from the pushed data.
+    Data(&'static str),
+    /// P0 takeover (the number counts takeovers).
+    Alert(u64),
 }
+
+/// Scenes built from pushed data (`show` and the loops).
+const DATA_SCENES: [&str; 6] = ["washer", "dryer", "calendar", "air", "energy", "digest"];
 
 impl Sel {
     fn id(&self) -> &str {
@@ -46,9 +57,14 @@ impl Sel {
             Sel::Night => "night",
             Sel::Fonts => "fonts",
             Sel::Card(c) => c,
+            Sel::Data(id) => id,
+            Sel::Alert(_) => "alert",
         }
     }
     fn from_id(id: &str) -> Option<Sel> {
+        if let Some(d) = DATA_SCENES.iter().find(|d| **d == id) {
+            return Some(Sel::Data(d));
+        }
         match id {
             "weather" => Some(Sel::Weather),
             "almanac" => Some(Sel::Almanac),
@@ -94,7 +110,13 @@ pub struct Director {
     last_now: Option<Instant>,
     sel: Option<Sel>,
     sel_t0: f64,
-    rot_start: Option<Instant>,
+    sched: Sched,
+    /// Data-built scene on screen: (id, rev, scene time at build, scene).
+    data_scene: Option<(&'static str, u64, f64, Box<dyn Scene>)>,
+    /// P0 takeover scene: (takeover number, start time, scene).
+    tk_scene: Option<(u64, f64, Box<dyn Scene>)>,
+    /// P1 banner: (banner number, start time).
+    ban: Option<(u64, f64)>,
     seq_seen: Option<u64>,
     over: Option<(Sel, Instant)>,
     trans: Option<Trans>,
@@ -112,7 +134,6 @@ pub struct Director {
     world: &'static str,
     /// `Show { world }` for the length of the hold.
     over_world: Option<&'static str>,
-    loop_idx: Option<u64>,
     /// A Home loop began (or the rotation settings changed) and no pick was made yet.
     new_loop: bool,
     seen_rev: Option<u64>,
@@ -123,7 +144,7 @@ pub struct Director {
     away: f64,
 }
 
-fn clock_cfg(c: &LwClock) -> ClockCfg {
+pub(super) fn clock_cfg(c: &LwClock) -> ClockCfg {
     ClockCfg {
         h12: c.h12,
         seconds: c.seconds,
@@ -202,7 +223,7 @@ fn hhmm(s: &str) -> Option<u32> {
     Some(h.parse::<u32>().ok()? * 60 + m.parse::<u32>().ok()?)
 }
 
-fn in_night_window(inp: &LwInputs, wall: &Wall) -> bool {
+pub(super) fn in_night_window(inp: &LwInputs, wall: &Wall) -> bool {
     let now = u32::from(wall.local.hour) * 60 + u32::from(wall.local.minute);
     let (Some(s), Some(e)) = (
         hhmm(&inp.settings.night.start),
@@ -222,6 +243,7 @@ fn playlist_name(p: LwPlaylist) -> &'static str {
         LwPlaylist::Auto => "lw-auto",
         LwPlaylist::Home => "lw-home",
         LwPlaylist::Night => "lw-night",
+        LwPlaylist::Laundry => "lw-laundry",
     }
 }
 
@@ -247,7 +269,10 @@ impl Director {
             last_now: None,
             sel: None,
             sel_t0: 0.0,
-            rot_start: None,
+            sched: Sched::new(),
+            data_scene: None,
+            tk_scene: None,
+            ban: None,
             seq_seen: None,
             over: None,
             trans: None,
@@ -262,7 +287,6 @@ impl Director {
             rot_world: "skyline",
             world: "skyline",
             over_world: None,
-            loop_idx: None,
             new_loop: false,
             seen_rev: None,
             force: None,
@@ -284,7 +308,7 @@ impl Director {
         s
     }
 
-    fn apply_control(&mut self, inp: &LwInputs, now: Instant, alm_ok: bool) -> bool {
+    fn apply_control(&mut self, inp: &LwInputs, now: Instant, wall: &Wall, alm_ok: bool) -> bool {
         let Some((seq, ctl)) = &inp.control else {
             return false;
         };
@@ -298,23 +322,18 @@ impl Director {
             return false;
         }
         match ctl {
-            LwControl::NextScene => {
-                if alm_ok {
-                    let cur = self.sel.clone();
-                    let rs = self.rot_start.unwrap_or(now);
-                    self.rot_start = Some(match cur {
-                        Some(Sel::Weather) => now - Duration::from_secs(WEATHER_S),
-                        Some(Sel::Almanac) => now,
-                        _ => rs,
-                    });
-                }
-            }
+            LwControl::NextScene => self.sched.next(),
             LwControl::Show {
                 scene,
                 hold_s,
                 world,
             } => {
-                if let Some(s) = Sel::from_id(scene).filter(|s| *s != Sel::Almanac || alm_ok) {
+                let avail = |s: &Sel| match s {
+                    Sel::Almanac => alm_ok,
+                    Sel::Data(id) => self.sched.available(id, now, wall, inp),
+                    _ => true,
+                };
+                if let Some(s) = Sel::from_id(scene).filter(avail) {
                     self.over_world = world
                         .as_deref()
                         .filter(|_| s == Sel::Weather)
@@ -342,65 +361,25 @@ impl Director {
         true
     }
 
-    fn rotation(&mut self, now: Instant, alm_ok: bool) -> Sel {
-        let rs = *self.rot_start.get_or_insert(now);
-        let cyc = WEATHER_S + ALMANAC_S;
-        let secs = now.saturating_duration_since(rs).as_secs();
-        if self.loop_idx != Some(secs / cyc) {
-            self.loop_idx = Some(secs / cyc);
-            self.new_loop = true;
-        }
-        if !alm_ok {
-            return Sel::Weather;
-        }
-        let pos = secs % cyc;
-        if pos < WEATHER_S {
-            Sel::Weather
-        } else {
-            Sel::Almanac
-        }
-    }
-
-    fn choose(
-        &mut self,
-        now: Instant,
-        inp: &LwInputs,
-        wall: &Wall,
-        mode: &LwMode,
-        alm_ok: bool,
-    ) -> Sel {
+    fn choose(&mut self, now: Instant, mode: &LwMode, plan: &Plan) -> Sel {
         if let LwMode::TestCard { id, until } = mode {
             if now < *until && testcards::is_card(id) {
-                self.rot_start = None;
-                self.loop_idx = None;
+                self.sched.reset_loop();
                 return Sel::Card(id.clone());
             }
         }
+        if plan.takeover.is_some() {
+            return Sel::Alert(plan.takeover_gen);
+        }
         if let Some((s, until)) = &self.over {
             if now < *until {
-                self.rot_start = None;
-                self.loop_idx = None;
+                self.sched.reset_loop();
                 return s.clone();
             }
             self.over = None;
             self.over_world = None;
         }
-        let pl = match mode {
-            LwMode::Playlist(p) => *p,
-            LwMode::TestCard { .. } => LwPlaylist::Auto,
-        };
-        let night = match pl {
-            LwPlaylist::Night => true,
-            LwPlaylist::Home => false,
-            LwPlaylist::Auto => inp.data.night_force(now) || in_night_window(inp, wall),
-        };
-        if night {
-            self.rot_start = None;
-            self.loop_idx = None;
-            Sel::Night
-        } else {
-            self.rotation(now, alm_ok)
-        }
+        Sel::from_id(plan.base.scene).unwrap_or(Sel::Weather)
     }
 
     pub fn render(
@@ -413,7 +392,7 @@ impl Director {
     ) -> LwOut {
         let (wctx, aview, nclock) = scene_inputs(inputs, &wall, now);
         let alm_ok = self.alm_supported && aview.is_some();
-        let ctl = self.apply_control(inputs, now, alm_ok);
+        let ctl = self.apply_control(inputs, now, &wall, alm_ok);
         if let Some(c) = &self.cache {
             let fresh = now.saturating_duration_since(c.at) < MIN_FRAME;
             if fresh && !ctl && c.rev == inputs.rev && c.mode == *mode {
@@ -437,12 +416,18 @@ impl Director {
                 self.new_loop = true;
             }
         }
-        let sel = self.choose(now, inputs, &wall, mode, alm_ok);
+        self.sched.alm_ok = alm_ok;
+        self.sched.t = self.t;
+        let plan = self.sched.tick(now, &wall, inputs, mode);
+        if plan.loop_start {
+            self.new_loop = true;
+        }
+        let sel = self.choose(now, mode, &plan);
         self.update_world(&sel, inputs, &wall, now);
         if self.sel.as_ref() != Some(&sel) {
             self.switch(&sel);
         }
-        let (strip, scale) = self.draw(&sel, dt, inputs, wctx, aview, nclock);
+        let (strip, scale) = self.draw(&sel, dt, inputs, (&wall, now), &plan, wctx, aview, nclock);
         let scale = self.blend(scale);
         self.last_fb.clone_from(&self.cv.fb);
         for (d, s) in out.px.iter_mut().zip(self.cv.fb.as_chunks::<3>().0) {
@@ -470,6 +455,10 @@ impl Director {
             LwMode::TestCard { id, .. } => format!("test-card:{id}"),
         };
         self.status.brightness_scale = lw.brightness_scale;
+        (self.status.washer, self.status.p0, self.status.p1) = {
+            let (w, p0, p1) = self.sched.status();
+            (Some(w.to_string()), p0, p1)
+        };
         self.sel = Some(sel);
         let us = t_real.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
         if self.ring.len() < RING {
@@ -536,7 +525,7 @@ impl Director {
     fn switch(&mut self, new: &Sel) {
         self.sel_t0 = self.t;
         self.trans = None;
-        if self.last_fb.is_empty() || matches!(new, Sel::Card(_)) {
+        if self.last_fb.is_empty() || matches!(new, Sel::Card(_) | Sel::Alert(_)) {
             return;
         }
         let from_scale = f64::from(self.status.brightness_scale).clamp(0.0, 1.0);
@@ -580,16 +569,70 @@ impl Director {
         tr.from_scale + (scale - tr.from_scale) * p
     }
 
+    /// Scene built from the pushed data; `None` when its block is missing or stale.
+    fn build_data(
+        &self,
+        id: &str,
+        inp: &LwInputs,
+        wall: &Wall,
+        now: Instant,
+    ) -> Option<Box<dyn Scene>> {
+        let d = &inp.data;
+        let clk = clock_cfg(&inp.settings.clock);
+        let input = match id {
+            "washer" => SceneInput::Washer(self.sched.washer_view()?.clone()),
+            "dryer" => {
+                let mut v = DryerView::from_data(
+                    d,
+                    now,
+                    wall,
+                    inp.settings.dryer_typical_min,
+                    self.sched.washer_view().cloned(),
+                )?;
+                v.clk = clk;
+                SceneInput::Dryer(v)
+            }
+            "calendar" => {
+                let mut v = CalendarView::from_data(d, now, wall)?;
+                v.clk = clk;
+                SceneInput::Calendar(v)
+            }
+            "air" => SceneInput::Air(AirView::from_data(d, now)?),
+            "energy" => SceneInput::Energy(EnergyView::from_data(d, now, &self.sched.hist)?),
+            "digest" => {
+                let mut v = DigestView::from_data(d, now, wall.utc_s)?;
+                v.t0 = self.sel_t0;
+                SceneInput::Digest(v)
+            }
+            _ => return None,
+        };
+        scenes::make(id, input)
+    }
+
     /// Renders `sel` into the canvas (after lint and floor); returns the strip and panel scale (<= 1).
+    #[allow(clippy::too_many_arguments)]
     fn draw(
         &mut self,
         sel: &Sel,
         dt: f64,
         inp: &LwInputs,
+        (wall, now): (&Wall, Instant),
+        plan: &Plan,
         wctx: WeatherCtx,
         aview: Option<AlmanacView>,
         nclock: NightClock,
     ) -> (Vec<Rgb>, f64) {
+        if let Sel::Data(id) = sel {
+            let stale = self
+                .data_scene
+                .as_ref()
+                .is_none_or(|(i, r, ..)| i != id || *r != inp.rev);
+            if stale {
+                self.data_scene = self
+                    .build_data(id, inp, wall, now)
+                    .map(|s| (*id, inp.rev, self.t, s));
+            }
+        }
         let t = if matches!(sel, Sel::Card(_)) {
             self.t - self.sel_t0
         } else {
@@ -620,6 +663,23 @@ impl Director {
             }
             Sel::Fonts => other = scenes::make("fonts", SceneInput::None),
             Sel::Card(id) => other = testcards::make(id, nclock.cfg, nclock),
+            Sel::Data(id) => {
+                // The dryer counts its minutes from the scene's own start.
+                if *id == "dryer" {
+                    if let Some((_, _, t0, _)) = &self.data_scene {
+                        fc.t = self.t - *t0;
+                    }
+                }
+            }
+            Sel::Alert(g) => {
+                if self.tk_scene.as_ref().is_none_or(|(n, ..)| n != g) {
+                    self.tk_scene = plan.takeover.clone().and_then(|mut v| {
+                        v.t0 = self.t;
+                        scenes::make("alert", SceneInput::Alert(v)).map(|s| (*g, self.t, s))
+                    });
+                }
+                night_scale = Some(f64::from(plan.bright_k));
+            }
             Sel::Weather => {}
         }
         if *sel == Sel::Weather {
@@ -632,25 +692,100 @@ impl Director {
         }
         self.weather.ctx = WeatherCtx {
             world_id: self.world,
-            // Dissolves and a user pause freeze the scheduler.
-            paused: self.paused_ctl || self.trans.is_some(),
+            // Dissolves, a user pause and a takeover or banner freeze the scheduler.
+            paused: self.paused_ctl || self.trans.is_some() || plan.pause_events,
             force: self.force,
             trigger: self.trig_n,
             ..wctx
         };
-        let sc: &mut dyn Scene = match (sel, &mut other, &mut self.alm) {
+        // P1 banner: stamp its start the first frame it shows.
+        let banner = match (&plan.overlay, sel) {
+            (Some(v), s) if !matches!(s, Sel::Card(_) | Sel::Alert(_)) => {
+                if self.ban.is_none_or(|(g, _)| g != plan.overlay_gen) {
+                    self.ban = Some((plan.overlay_gen, self.t));
+                }
+                let mut v = v.clone();
+                v.t0 = self.ban.map_or(self.t, |b| b.1);
+                Some(v)
+            }
+            _ => {
+                self.ban = None;
+                None
+            }
+        };
+        let corner = plan.corner.filter(|_| *sel == Sel::Night);
+        let base: &mut dyn Scene = match (sel, &mut other, &mut self.alm) {
             (Sel::Almanac, _, Some((_, a))) => a.as_mut(),
+            (Sel::Data(_), _, _) if self.data_scene.is_some() => {
+                self.data_scene.as_mut().map(|d| d.3.as_mut()).unwrap()
+            }
+            (Sel::Alert(_), _, _) if self.tk_scene.is_some() => {
+                self.tk_scene.as_mut().map(|d| d.2.as_mut()).unwrap()
+            }
             (_, Some(o), _) => o.as_mut(),
             _ => &mut self.weather,
         };
+        let mut sc = Over {
+            base,
+            banner: banner.as_ref(),
+            corner,
+        };
         let bright = sc.flags().bright;
-        let mut strip = render_frame(sc, &mut self.cv, &mut fc, FLOOR, &mut self.memo);
+        let mut strip = render_frame(&mut sc, &mut self.cv, &mut fc, FLOOR, &mut self.memo);
         if *sel == Sel::Night {
             strip = zero();
         }
+        let tk_t = self.tk_scene.as_ref().map_or(0.0, |s| self.t - s.1);
+        sched::apply_strip(plan.strip, &mut strip, tk_t);
         // The scale only ever dims: Night and the night card never exceed the user's brightness.
         let scale = night_scale.unwrap_or(bright).clamp(0.0, 1.0);
         (strip, scale)
+    }
+}
+
+/// Base scene plus the P1 banner slid over it, or the Night corner icon.
+struct Over<'a> {
+    base: &'a mut dyn Scene,
+    banner: Option<&'a BannerView>,
+    corner: Option<P1Kind>,
+}
+
+impl Scene for Over<'_> {
+    fn id(&self) -> &'static str {
+        self.base.id()
+    }
+    fn flags(&self) -> scenes::SceneFlags {
+        self.base.flags()
+    }
+    fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
+        self.base.draw(cv, c);
+        if let Some(b) = self.banner {
+            banner::overlay(cv, c.t, b);
+        }
+        if let Some(k) = self.corner {
+            corner_icon(cv, k);
+        }
+    }
+    fn strip(&self, cv: &Canvas) -> Vec<Rgb> {
+        self.base.strip(cv)
+    }
+}
+
+/// 5x5 P1 icon in the top-right corner (Night).
+fn corner_icon(cv: &mut Canvas, k: P1Kind) {
+    let rows: [&str; 5] = match k {
+        P1Kind::Garage => ["..#..", ".###.", "#####", "#.#.#", "#####"],
+        P1Kind::Window => ["#####", "#.#.#", "#####", "#.#.#", "#####"],
+        P1Kind::Event => ["#.#.#", "#####", "#...#", "#...#", "#####"],
+        P1Kind::LaundryDone => [".###.", "#...#", "#.#.#", "#...#", ".###."],
+    };
+    let (x0, y0) = (W as f64 - 8.0, 3.0);
+    for (j, r) in rows.iter().enumerate() {
+        for (i, ch) in r.bytes().enumerate() {
+            if ch == b'#' {
+                cv.rect(x0 + i as f64, y0 + j as f64, 1, 1, p::WARN, 1.0);
+            }
+        }
     }
 }
 
@@ -1010,5 +1145,129 @@ mod tests {
         let s = d.status();
         assert!(s.render_us_p99 >= s.render_us_p50 && s.render_us_p99 > 0);
         assert_eq!(s.playlist, "lw-auto");
+    }
+
+    fn with_data(snap: &crate::lw::data::LwSnapshot, at: Instant) -> LwInputs {
+        let mut d = crate::lw::data::LwData::default();
+        d.apply(snap, at, true);
+        let mut i = inputs(2, true, None);
+        i.data = Arc::new(d);
+        i
+    }
+
+    fn alarm() -> crate::lw::data::LwSnapshot {
+        crate::lw::data::LwSnapshot {
+            house: Some(Some(crate::lw::data::LwHouse {
+                alarm: Some("triggered".into()),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn p0_takes_over_cuts_in_and_is_40_percent_under_night() {
+        let mut d = Director::new();
+        let t0 = Instant::now();
+        let idle = inputs(1, true, None);
+        run(&mut d, t0, wall(23, 0), &idle, &AUTO);
+        assert_eq!(d.status().scene, "night");
+        let i = with_data(&alarm(), t0);
+        let (o, _) = run(
+            &mut d,
+            t0 + Duration::from_millis(100),
+            wall(23, 0),
+            &i,
+            &AUTO,
+        );
+        let s = d.status();
+        assert_eq!(
+            (s.scene.as_str(), s.p0.clone()),
+            ("alert", vec!["alarm".to_string()])
+        );
+        assert!(
+            (o.brightness_scale - 0.4).abs() < 1e-6,
+            "{}",
+            o.brightness_scale
+        );
+        let strip = o.strip.unwrap();
+        assert!(strip.iter().all(|c| c[0] > 0 && c[1] == strip[0][1]));
+        // Cleared: back to Night.
+        let (_, _) = run(
+            &mut d,
+            t0 + Duration::from_millis(300),
+            wall(23, 0),
+            &idle,
+            &AUTO,
+        );
+        assert_eq!(d.status().scene, "night");
+        // Day: full brightness.
+        let mut d = Director::new();
+        let (o, _) = run(&mut d, t0, wall(12, 0), &i, &AUTO);
+        assert_eq!(d.status().scene, "alert");
+        assert_eq!(o.brightness_scale, 1.0);
+    }
+
+    #[test]
+    fn washer_runs_the_laundry_loop_and_pin_disables_it() {
+        use crate::lw::data::{LwSnapshot, LwWasher};
+        let snap = LwSnapshot {
+            washer: Some(Some(LwWasher {
+                state: Some("running".into()),
+                program: Some("Cottons Medium".into()),
+                elapsed_s: Some(600.0),
+                total_min: Some(35.0),
+                time_remaining_min: Some(25.0),
+            })),
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        let i = with_data(&snap, t0);
+        let mut d = Director::new();
+        let (o, f) = run(&mut d, t0, wall(12, 0), &i, &AUTO);
+        assert_eq!(d.status().scene, "washer");
+        assert_eq!(d.status().washer.as_deref(), Some("running"));
+        assert!(f.px.iter().any(|p| *p != [0; 3]));
+        assert!(o.strip.is_some());
+        run(&mut d, t0 + Duration::from_secs(35), wall(12, 0), &i, &AUTO);
+        assert_eq!(d.status().scene, "weather");
+        let mut d = Director::new();
+        let home = LwMode::Playlist(LwPlaylist::Home);
+        run(&mut d, t0, wall(12, 0), &i, &home);
+        assert_eq!(d.status().scene, "weather");
+        let mut d = Director::new();
+        let l = LwMode::Playlist(LwPlaylist::Laundry);
+        run(&mut d, t0, wall(12, 0), &i, &l);
+        assert_eq!(d.status().scene, "washer");
+        assert_eq!(d.status().playlist, "lw-laundry");
+    }
+
+    #[test]
+    fn night_p1_draws_corner_icon_and_one_amber_led() {
+        use crate::lw::data::{LwGarage, LwHouse, LwSnapshot};
+        let snap = LwSnapshot {
+            house: Some(Some(LwHouse {
+                garage: vec![LwGarage {
+                    label: "Garage".into(),
+                    open: Some(true),
+                    since: Some("2026-01-01T00:00:00Z".into()),
+                }],
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        let quiet = inputs(1, true, None);
+        let i = with_data(&snap, t0);
+        let night = LwMode::Playlist(LwPlaylist::Night);
+        let (_, a) = run(&mut Director::new(), t0, wall(23, 0), &quiet, &night);
+        let (o, b) = run(&mut Director::new(), t0, wall(23, 0), &i, &night);
+        let x = crate::lw::gfx::canvas::W - 8 + 2;
+        let idx = 3 * crate::lw::gfx::canvas::W + x;
+        assert_eq!(a.px[idx], [0; 3]);
+        assert_ne!(b.px[idx], [0; 3]);
+        let strip = o.strip.unwrap();
+        assert_ne!(strip[0], [0; 3]);
+        assert!(strip[1..].iter().all(|c| *c == [0; 3]));
     }
 }
