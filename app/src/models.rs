@@ -652,6 +652,12 @@ impl Validate for LwFloor {
         if !(self.spread.is_finite() && (0.0..=0.3).contains(&self.spread)) {
             return Err(FieldError::new("spread", "must be 0 to 0.3"));
         }
+        // The remap targets lightness up to floor + spread; keep it inside OKLab L < 1.
+        for (f, v) in [("day", self.day), ("night", self.night)] {
+            if v + self.spread > 0.95 {
+                return Err(FieldError::new(f, "floor + spread must be at most 0.95"));
+            }
+        }
         Ok(())
     }
 }
@@ -915,6 +921,12 @@ mod tests {
             s.floor.chroma_boost = bad;
             assert_eq!(s.validate().unwrap_err().field, "floor.chroma_boost");
         }
+        s.floor = LwFloor::default();
+        s.floor.day = 0.8;
+        s.floor.spread = 0.2;
+        assert_eq!(s.validate().unwrap_err().field, "floor.day");
+        s.floor.spread = 0.15;
+        assert!(s.validate().is_ok());
         s.floor.chroma_boost = 1.6;
         assert!(!serde_json::to_string(&s).unwrap().contains("floor"));
         s.floor.spread = 0.1;
