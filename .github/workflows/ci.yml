@@ -62,6 +62,20 @@ jobs:
       - run: test -z "$(git status --porcelain -- src/schema.d.ts ../app/assets/web)"
       - run: npm run budget
 
+  lw-parity:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node app/lw-ref/render.mjs --check
+      - run: git diff --exit-code app/lw-ref/fixtures app/lw-ref/goldens.json
+      - run: test -z "$(git status --porcelain -- app/lw-ref)"
+
   deny:
     runs-on: ubuntu-latest
     steps:
@@ -127,7 +141,7 @@ jobs:
 
   tests:
     if: always()
-    needs: [fmt, clippy, test, web, deny, cross, ha-lint, ha-test, hassfest, hacs]
+    needs: [fmt, clippy, test, web, lw-parity, deny, cross, ha-lint, ha-test, hassfest, hacs]
     runs-on: ubuntu-latest
     defaults:
       run:
