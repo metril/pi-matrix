@@ -1,0 +1,444 @@
+//! Offline simulator helpers (feature `sim`): state JSON to scene input, frame runner, LED look and sheets.
+
+use super::gfx::canvas::Canvas;
+use super::gfx::color::{to_lab, FloorMemo};
+use super::gfx::font::{text, ClockCfg, Colon, FontId, TextOpts};
+use super::rng::Seq;
+use super::scenes::night::NightClock;
+use super::scenes::washer::{WasherRaw, WasherSm, WasherView};
+use super::scenes::weather::WeatherCtx;
+use super::scenes::{make, render_frame, FrameCtx, Scene, SceneInput};
+use super::world::{Tod, WorldIn, Wx};
+use image::RgbImage;
+use serde_json::Value;
+
+pub const W: usize = 128;
+pub const H: usize = 64;
+/// Extra dot pitches between columns 63 and 64 (two chained 64x64 panels).
+pub const SEAM: f64 = 1.5;
+const FLOOR: f64 = 0.22;
+const DT: f64 = 0.05;
+
+pub fn parse_tod(s: &str) -> Result<Tod, String> {
+    match s {
+        "day" => Ok(Tod::Day),
+        "dusk" => Ok(Tod::Dusk),
+        "night" => Ok(Tod::Night),
+        _ => Err(format!("bad tod {s}")),
+    }
+}
+
+pub fn parse_wx(s: &str) -> Result<Wx, String> {
+    match s {
+        "clear" => Ok(Wx::Clear),
+        "cloudy" => Ok(Wx::Cloudy),
+        "rain" => Ok(Wx::Rain),
+        "snow" => Ok(Wx::Snow),
+        "storm" => Ok(Wx::Storm),
+        _ => Err(format!("bad wx {s}")),
+    }
+}
+
+fn opt<T>(v: &Value, k: &str, f: impl Fn(&str) -> Result<T, String>) -> Result<Option<T>, String> {
+    match v[k].as_str() {
+        Some(s) => f(s).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn clock_cfg(v: &Value) -> ClockCfg {
+    let mut c = ClockCfg::default();
+    let k = &v["clock"];
+    if let Some(b) = k["h12"].as_bool() {
+        c.h12 = b;
+    }
+    if let Some(b) = k["seconds"].as_bool() {
+        c.seconds = b;
+    }
+    if let Some(b) = k["lead0"].as_bool() {
+        c.lead0 = b;
+    }
+    if k["colon"].as_str() == Some("blink") {
+        c.colon = Colon::Blink;
+    }
+    c
+}
+
+/// State JSON (REF scenario `state` shape plus the extras below) to scene input.
+/// weather: tod, wx, wind, haze, lights, future, futureWind, clock{h12,seconds,lead0,colon}.
+/// night: hh, mm, ss (default REF mock). washer: program, elapsed, known, done, done_t, or `raw`
+/// {program,state,elapsed_s,total_min,remaining_min,tod_min} through `WasherSm`.
+pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, String> {
+    Ok(match scene {
+        "fonts" => SceneInput::None,
+        "night" => {
+            let mut n = NightClock::reference(t);
+            n.cfg = clock_cfg(v);
+            for (k, f) in [("hh", 0), ("mm", 1), ("ss", 2)] {
+                if let Some(x) = v[k].as_i64() {
+                    match f {
+                        0 => n.hh = x as i32,
+                        1 => n.mm = x as i32,
+                        _ => n.ss = x as i32,
+                    }
+                }
+            }
+            SceneInput::Night(n)
+        }
+        "weather" => SceneInput::Weather(WeatherCtx {
+            world: WorldIn {
+                tod: opt(v, "tod", parse_tod)?,
+                wx: opt(v, "wx", parse_wx)?,
+                wind: v["wind"].as_f64(),
+                haze: v["haze"].as_f64(),
+                lights: v["lights"].as_bool(),
+                future: opt(v, "future", parse_wx)?,
+                future_wind: v["futureWind"].as_f64(),
+            },
+            clock: clock_cfg(v),
+        }),
+        "washer" => {
+            if v["raw"].is_object() {
+                let r = &v["raw"];
+                let raw = WasherRaw {
+                    program: r["program"].as_str().unwrap_or(""),
+                    state: r["state"].as_str().unwrap_or("running"),
+                    elapsed_s: r["elapsed_s"].as_f64().unwrap_or(0.0),
+                    total_min: r["total_min"].as_f64(),
+                    remaining_min: r["remaining_min"].as_f64(),
+                };
+                let tod = r["tod_min"].as_i64().unwrap_or(12 * 60) as i32;
+                let view = WasherSm::new()
+                    .update(&raw, 0.0, t, tod, clock_cfg(v))
+                    .ok_or("washer scene not shown for this raw state")?;
+                SceneInput::Washer(view)
+            } else {
+                SceneInput::Washer(WasherView::from_ref(
+                    v["program"].as_str().unwrap_or("autosoak30"),
+                    v["elapsed"].as_f64().unwrap_or(0.0),
+                    v["known"].as_bool().unwrap_or(true),
+                    v["done"].as_bool().unwrap_or(false),
+                    v["done_t"].as_f64().unwrap_or(0.0),
+                ))
+            }
+        }
+        _ => return Err(format!("unknown scene {scene}")),
+    })
+}
+
+/// Frame runner: shared scene state across frames, two deterministic RNG streams.
+pub struct Run {
+    scene: Box<dyn Scene>,
+    cv: Canvas,
+    memo: FloorMemo,
+    ev: Seq,
+    amb: Seq,
+    synced: bool,
+    pub bright: f64,
+}
+
+impl Run {
+    pub fn new(
+        id: &str,
+        input: SceneInput,
+        synced: bool,
+        seeds: (u32, u32),
+    ) -> Result<Run, String> {
+        let scene = make(id, input).ok_or_else(|| format!("cannot build scene {id}"))?;
+        let bright = scene.flags().bright;
+        Ok(Run {
+            scene,
+            cv: Canvas::new(),
+            memo: FloorMemo::new(),
+            ev: Seq::new(seeds.0),
+            amb: Seq::new(seeds.1),
+            synced,
+            bright,
+        })
+    }
+
+    /// Renders one frame at `t` (after lint and floor, before `bright`); returns the framebuffer.
+    pub fn step(&mut self, t: f64) -> &[u8] {
+        let mut c = FrameCtx {
+            t,
+            dt: DT,
+            synced: self.synced,
+            ev: &mut self.ev,
+            amb: &mut self.amb,
+        };
+        render_frame(
+            self.scene.as_mut(),
+            &mut self.cv,
+            &mut c,
+            FLOOR,
+            &mut self.memo,
+        );
+        &self.cv.fb
+    }
+
+    /// Warm-up frames at 0.05 steps ending with a frame at exactly `t`.
+    pub fn still(&mut self, t: f64, warmup: usize) -> Vec<u8> {
+        for i in 0..warmup {
+            self.step(t - (warmup - i) as f64 * DT);
+        }
+        self.step(t).to_vec()
+    }
+}
+
+/// Runs frames from 0 in 0.05 steps up to `t` (capped at 400 warm-up frames), returns the final fb.
+pub fn still_from_start(run: &mut Run, t: f64) -> Vec<u8> {
+    let n = ((t / DT).round() as usize).min(400);
+    run.still(t, n)
+}
+
+pub fn out_size(zoom: usize) -> (usize, usize) {
+    (((W as f64 + SEAM) * zoom as f64).round() as usize, H * zoom)
+}
+
+/// Raw look: nearest upscale of fb*bright.
+pub fn raw_look(fb: &[u8], bright: f64, zoom: usize) -> RgbImage {
+    let mut img = RgbImage::new((W * zoom) as u32, (H * zoom) as u32);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let i = ((y as usize / zoom) * W + x as usize / zoom) * 3;
+        *p = image::Rgb([0, 1, 2].map(|k| (fb[i + k] as f64 * bright).min(255.0) as u8));
+    }
+    img
+}
+
+fn box_half(src: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let (nw, nh) = (w / 2, h / 2);
+    let mut o = vec![0.0; nw * nh * 3];
+    for y in 0..nh {
+        for x in 0..nw {
+            for k in 0..3 {
+                let s = |dx, dy| src[((y * 2 + dy) * w + x * 2 + dx) * 3 + k];
+                o[(y * nw + x) * 3 + k] = (s(0, 0) + s(1, 0) + s(0, 1) + s(1, 1)) / 4.0;
+            }
+        }
+    }
+    o
+}
+
+fn blur(buf: &mut [f32], w: usize, h: usize, sigma: f64) {
+    let r = (sigma * 3.0).ceil() as isize;
+    let ker: Vec<f32> = {
+        let k: Vec<f64> = (-r..=r)
+            .map(|i| (-((i * i) as f64) / (2.0 * sigma * sigma)).exp())
+            .collect();
+        let s: f64 = k.iter().sum();
+        k.iter().map(|v| (v / s) as f32).collect()
+    };
+    let mut tmp = vec![0.0f32; buf.len()];
+    for y in 0..h {
+        for x in 0..w {
+            for k in 0..3 {
+                let mut a = 0.0;
+                for (j, kv) in ker.iter().enumerate() {
+                    let xx = (x as isize + j as isize - r).clamp(0, w as isize - 1) as usize;
+                    a += kv * buf[(y * w + xx) * 3 + k];
+                }
+                tmp[(y * w + x) * 3 + k] = a;
+            }
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            for k in 0..3 {
+                let mut a = 0.0;
+                for (j, kv) in ker.iter().enumerate() {
+                    let yy = (y as isize + j as isize - r).clamp(0, h as isize - 1) as usize;
+                    a += kv * tmp[(yy * w + x) * 3 + k];
+                }
+                buf[(y * w + x) * 3 + k] = a;
+            }
+        }
+    }
+}
+
+/// LED look (REF painter): round dots with an off-state, a 1.5-pitch seam gap between x=63 and 64,
+/// and a blurred glow of the 32x16 downscale (blur 5/640 of the panel width, alpha 0.85).
+pub fn led_look(fb: &[u8], bright: f64, zoom: usize) -> RgbImage {
+    let (pw, ph) = out_size(zoom);
+    let pit = zoom as f64;
+    let rr = pit * 0.4;
+    let src: Vec<f32> = fb
+        .iter()
+        .map(|&v| (v as f64 * bright).min(255.0) as f32)
+        .collect();
+    let tiny = box_half(&box_half(&src, W, H), W / 2, H / 2);
+    let (tw, th) = (W / 4, H / 4);
+    let mut glow = vec![0.0f32; pw * ph * 3];
+    for y in 0..ph {
+        let fy = ((y as f64 + 0.5) * th as f64 / ph as f64 - 0.5).clamp(0.0, th as f64 - 1.0);
+        let (y0, ty) = (fy.floor() as usize, (fy - fy.floor()) as f32);
+        let y1 = (y0 + 1).min(th - 1);
+        for x in 0..pw {
+            let fx = ((x as f64 + 0.5) * tw as f64 / pw as f64 - 0.5).clamp(0.0, tw as f64 - 1.0);
+            let (x0, tx) = (fx.floor() as usize, (fx - fx.floor()) as f32);
+            let x1 = (x0 + 1).min(tw - 1);
+            for k in 0..3 {
+                let g = |xx: usize, yy: usize| tiny[(yy * tw + xx) * 3 + k];
+                let top = g(x0, y0) * (1.0 - tx) + g(x1, y0) * tx;
+                let bot = g(x0, y1) * (1.0 - tx) + g(x1, y1) * tx;
+                glow[(y * pw + x) * 3 + k] = top * (1.0 - ty) + bot * ty;
+            }
+        }
+    }
+    blur(&mut glow, pw, ph, pw as f64 * 5.0 / 640.0);
+    let off = [13.0f32, 13.0, 15.0];
+    let mut img = RgbImage::new(pw as u32, ph as u32);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let (xu, yu) = (x as usize, y as usize);
+        let xp = (xu as f64 + 0.5) / pit;
+        let col = if xp < 64.0 {
+            Some(xp.floor() as usize)
+        } else if xp >= 64.0 + SEAM {
+            Some((xp - SEAM).floor() as usize)
+        } else {
+            None
+        };
+        let mut o = [0.0f32; 3];
+        if let Some(c) = col.filter(|&c| c < W) {
+            let row = yu / zoom;
+            let cx = (c as f64 + 0.5 + if c >= 64 { SEAM } else { 0.0 }) * pit;
+            let cy = (row as f64 + 0.5) * pit;
+            let d = ((xu as f64 + 0.5 - cx).powi(2) + (yu as f64 + 0.5 - cy).powi(2)).sqrt();
+            let cov = (rr + 0.5 - d).clamp(0.0, 1.0) as f32;
+            for k in 0..3 {
+                o[k] = (src[(row * W + c) * 3 + k] + off[k]) * cov;
+            }
+        }
+        for k in 0..3 {
+            o[k] += 0.85 * glow[(yu * pw + xu) * 3 + k];
+            p.0[k] = o[k].clamp(0.0, 255.0) as u8;
+        }
+    }
+    img
+}
+
+fn de(a: &[u8], b: &[u8]) -> f64 {
+    let (la, lb) = (to_lab([a[0], a[1], a[2]]), to_lab([b[0], b[1], b[2]]));
+    ((la[0] - lb[0]).powi(2) + (la[1] - lb[1]).powi(2) + (la[2] - lb[2]).powi(2)).sqrt()
+}
+
+/// Per-pixel OKLab distance heatmap (0 = dark grey, ramp to red at dE >= 0.1) and the max dE.
+pub fn diff_heat(a: &[u8], b: &[u8], zoom: usize) -> (RgbImage, f64) {
+    let (pw, ph) = out_size(zoom);
+    let mut max = 0.0f64;
+    let d: Vec<f64> = a
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<3>().0.iter())
+        .map(|(x, y)| {
+            let v = if x == y { 0.0 } else { de(x, y) };
+            max = max.max(v);
+            v
+        })
+        .collect();
+    let mut img = RgbImage::new(pw as u32, ph as u32);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let c = ((x as usize * W) / pw).min(W - 1);
+        let v = d[(y as usize / zoom) * W + c];
+        *p = if v == 0.0 {
+            image::Rgb([16, 16, 16])
+        } else {
+            let k = (v / 0.1).min(1.0);
+            image::Rgb([
+                (60.0 + 195.0 * k) as u8,
+                (200.0 * (1.0 - k)) as u8,
+                (140.0 * (1.0 - k)) as u8,
+            ])
+        };
+    }
+    (img, max)
+}
+
+fn label(s: &str, w: usize, zoom: usize) -> RgbImage {
+    let mut cv = Canvas::new();
+    text(
+        &mut cv,
+        FontId::Mote,
+        &s.to_ascii_uppercase(),
+        1.0,
+        1.0,
+        [220, 220, 220],
+        &TextOpts::default(),
+    );
+    let f = zoom.max(1);
+    let mut img = RgbImage::new(w as u32, (8 * f) as u32);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let (sx, sy) = (x as usize / f, y as usize / f);
+        *p = if sx < W {
+            let i = (sy * W + sx) * 3;
+            image::Rgb([cv.fb[i], cv.fb[i + 1], cv.fb[i + 2]])
+        } else {
+            image::Rgb([0, 0, 0])
+        };
+    }
+    img
+}
+
+/// Renders every scenario in `scenarios.json` (directory `dir`) into a grid; with `diff`, each cell
+/// is followed by its dE heatmap against the fixture. Returns the image and `(id, max dE)` per scenario.
+pub fn sheet(
+    dir: &std::path::Path,
+    diff: bool,
+    zoom: usize,
+) -> Result<(RgbImage, Vec<(String, f64)>), String> {
+    let sc: Value = serde_json::from_slice(
+        &std::fs::read(dir.join("scenarios.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let list = sc["scenarios"].as_array().ok_or("no scenarios")?;
+    let (tw, th) = out_size(zoom);
+    let lh = 8 * zoom.max(1);
+    let per = if diff { 2 } else { 1 };
+    let cols = if diff { 2 } else { 3 };
+    let (cw, ch) = (tw + 4, th + lh + 4);
+    let rows = list.len().div_ceil(cols);
+    let mut sheet = RgbImage::from_pixel(
+        (cols * per * cw) as u32,
+        (rows * ch) as u32,
+        image::Rgb([5, 5, 6]),
+    );
+    let mut maxes = Vec::new();
+    for (n, s) in list.iter().enumerate() {
+        let id = s["id"].as_str().ok_or("id")?;
+        let scene = s["scene"].as_str().ok_or("scene")?;
+        let t = s["t"].as_f64().ok_or("t")?;
+        let warm = s["warmup"].as_u64().unwrap_or(0) as usize;
+        let st = &s["state"];
+        let mut st2 = st.clone();
+        if scene == "washer" {
+            st2["done_t"] = (t - warm as f64 * DT).into();
+        }
+        let input = input_from_state(scene, &st2, t)?;
+        let seeds = (
+            s["seeds"]["ev"].as_u64().unwrap_or(1) as u32,
+            s["seeds"]["amb"].as_u64().unwrap_or(1) as u32,
+        );
+        let mut run = Run::new(scene, input, st["synced"].as_bool().unwrap_or(true), seeds)?;
+        let fb = run.still(t, warm);
+        let (col, row) = (n % cols, n / cols);
+        let (ox, oy) = ((col * per * cw) as i64, (row * ch) as i64);
+        image::imageops::overlay(
+            &mut sheet,
+            &led_look(&fb, run.bright, zoom),
+            ox + 2,
+            oy + lh as i64 + 2,
+        );
+        let mut cap = id.to_string();
+        if diff {
+            let fx = image::open(dir.join("fixtures").join(format!("{id}.png")))
+                .map_err(|e| e.to_string())?
+                .to_rgb8();
+            let (heat, m) = diff_heat(&fb, fx.as_raw(), zoom);
+            image::imageops::overlay(&mut sheet, &heat, ox + cw as i64 + 2, oy + lh as i64 + 2);
+            cap = format!("{id} dE {m:.4}");
+            maxes.push((id.to_string(), m));
+        }
+        image::imageops::overlay(&mut sheet, &label(&cap, cw, zoom), ox + 2, oy);
+    }
+    Ok((sheet, maxes))
+}

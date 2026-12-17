@@ -1,0 +1,542 @@
+//! Skyline world: sky, sun/moon, clouds, rain/snow, buildings. Port of REF L387-518.
+
+use super::{WorldOpts, Wx};
+use crate::lw::gfx::canvas::{bayer, Canvas, H, W};
+use crate::lw::gfx::color::{clamp, hex, mix, mix_lab, p, Rgb};
+use crate::lw::gfx::particles::Particles;
+use crate::lw::m;
+use crate::lw::rng::Rand;
+use std::sync::OnceLock;
+
+const TAU: f64 = std::f64::consts::PI * 2.0;
+const GY: f64 = 56.0;
+
+/// REF `rng(seed)`: mulberry32 as f64 in [0,1) (not gated, unlike `rng::Seq`).
+struct Mb(u32);
+
+impl Mb {
+    fn frac(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x6D2B79F5);
+        let s = self.0;
+        let mut t = (s ^ (s >> 15)).wrapping_mul(1 | s);
+        t = t.wrapping_add((t ^ (t >> 7)).wrapping_mul(61 | t)) ^ t;
+        (t ^ (t >> 14)) as f64 / 4294967296.0
+    }
+}
+
+/// (elevation, [top, mid, bottom]).
+const SKY_KEYS: [(f64, [Rgb; 3]); 4] = [
+    (-0.3, [hex("#1c2a78"), hex("#2a2a7a"), hex("#3a2a7a")]),
+    (-0.02, [hex("#26358a"), hex("#5a3a8a"), hex("#a04a8a")]),
+    (0.14, [hex("#4a4ab0"), hex("#e0457b"), hex("#ff7a3d")]),
+    (0.72, [hex("#4aa3ff"), hex("#86c4ff"), hex("#bfe3ff")]),
+];
+
+pub fn sky_at(el: f64) -> [Rgb; 3] {
+    let k = &SKY_KEYS;
+    if el <= k[0].0 {
+        return k[0].1;
+    }
+    if el >= k[k.len() - 1].0 {
+        return k[k.len() - 1].1;
+    }
+    for i in 1..k.len() {
+        if el <= k[i].0 {
+            let t = (el - k[i - 1].0) / (k[i].0 - k[i - 1].0);
+            return [0, 1, 2].map(|n| mix_lab(k[i - 1].1[n], k[i].1[n], t));
+        }
+    }
+    unreachable!()
+}
+
+const CL_S: [&str; 4] = ["...####....", ".#########.", "###########", ".sssssssss."];
+const CL_M: [&str; 6] = [
+    ".....#####.......",
+    "...#########.##..",
+    ".#############.##",
+    "#################",
+    ".sssssssssssssss.",
+    "..sssssssssssss..",
+];
+const CL_L: [&str; 8] = [
+    "........#####............",
+    "......#########..####....",
+    "...#####################.",
+    ".#######################.",
+    "#########################",
+    "#########################",
+    ".sssssssssssssssssssssss.",
+    "...sssssssssssssssssss...",
+];
+/// (rows, y, x0, speed)
+const CLOUDS: [(&[&str], f64, f64, f64); 5] = [
+    (&CL_M, 6.0, 10.0, 1.0),
+    (&CL_S, 22.0, 80.0, 0.8),
+    (&CL_L, 12.0, 52.0, 1.2),
+    (&CL_S, 2.0, 110.0, 0.6),
+    (&CL_M, 26.0, 30.0, 0.9),
+];
+
+pub struct Win {
+    pub x: i32,
+    pub y: i32,
+    pub v: f64,
+}
+
+pub enum Bldg {
+    Tree {
+        x: i32,
+        r: i32,
+    },
+    House {
+        x: i32,
+        w: i32,
+        h: i32,
+        roof: bool,
+        chim: bool,
+        wins: Vec<Win>,
+    },
+}
+
+/// REF `genSkyline` (`rng(11)`).
+pub fn gen_skyline() -> Vec<Bldg> {
+    let mut r = Mb(11);
+    let mut x: i32 = -3;
+    let mut out = Vec::new();
+    while x < W as i32 + 2 {
+        if r.frac() < 0.26 {
+            let rad = 3 + (r.frac() * 2.0) as i32;
+            out.push(Bldg::Tree { x: x + rad, r: rad });
+            x += rad * 2 + (r.frac() * 3.0) as i32;
+        } else {
+            let w = 11 + (r.frac() * 7.0) as i32;
+            let h = 7 + (r.frac() * 6.0) as i32;
+            let mut wins = Vec::new();
+            for ry in 0..2 {
+                let mut cx = 2;
+                while cx + 2 <= w - 2 {
+                    wins.push(Win {
+                        x: cx,
+                        y: 2 + ry * 4,
+                        v: r.frac(),
+                    });
+                    cx += 4;
+                }
+            }
+            let roof = r.frac() < 0.72;
+            let chim = r.frac() < 0.4;
+            out.push(Bldg::House {
+                x,
+                w,
+                h,
+                roof,
+                chim,
+                wins,
+            });
+            x += w + (r.frac() * 2.0) as i32;
+        }
+    }
+    out
+}
+
+pub fn skyline() -> &'static [Bldg] {
+    static S: OnceLock<Vec<Bldg>> = OnceLock::new();
+    S.get_or_init(gen_skyline)
+}
+
+pub fn draw_skyline(cv: &mut Canvas, lit_p: f64, t: f64, wf: f64) {
+    for i in 0..128 {
+        let fi = i as f64;
+        let hh = 5 + m::round(3.0 * m::sin(fi * 0.11) + 2.0 * m::sin(fi * 0.31 + 1.0)) as i32;
+        cv.vl(fi, GY - hh as f64 - 3.0, hh + 3, hex("#2a3550"), 1.0);
+    }
+    for b in skyline() {
+        match b {
+            Bldg::Tree { x, r } => {
+                let (x, r) = (*x as f64, *r as f64);
+                cv.vl(x, GY - 3.0, 3, hex("#1a4a50"), 1.0);
+                cv.disc(x, GY - 3.0 - r, r, hex("#1a6a5a"), 1.0);
+                cv.px(x - 1.0, GY - 5.0 - r, hex("#238a6a"), 1.0);
+            }
+            Bldg::House {
+                x,
+                w,
+                h,
+                roof,
+                chim,
+                wins,
+            } => {
+                let (xf, wf_, hf) = (*x as f64, *w as f64, *h as f64);
+                cv.rect(xf, GY - hf, *w, *h, p::SKYLINE, 1.0);
+                if *roof {
+                    let mut k = 0;
+                    while k <= (*w >> 1) && k < 6 {
+                        cv.hl(
+                            xf + k as f64,
+                            GY - hf - 1.0 - k as f64,
+                            *w - 2 * k,
+                            p::SKYLINE,
+                            1.0,
+                        );
+                        k += 1;
+                    }
+                }
+                if *chim {
+                    let cym = GY - hf - if *roof { 5.0 } else { 3.0 };
+                    cv.rect(xf + wf_ - 4.0, cym, 2, 4, hex("#1a4a58"), 1.0);
+                    for q in 1..=4 {
+                        let q = q as f64;
+                        cv.px(
+                            xf + wf_ - 4.0
+                                + m::round(q * wf * 3.2 + m::sin(t * 1.4 + q * 0.9 + xf) * 0.8),
+                            cym - q * 2.2,
+                            hex("#c0c8d8"),
+                            0.6 - q * 0.1,
+                        );
+                    }
+                }
+                for wn in wins {
+                    let lit = wn.v < lit_p;
+                    let c1 = if lit { p::GLOW } else { hex("#17424f") };
+                    let c2 = if lit { hex("#e09a40") } else { hex("#17424f") };
+                    let (wx, wy) = (xf + wn.x as f64, GY - hf + wn.y as f64);
+                    cv.px(wx, wy, c1, 1.0);
+                    cv.px(wx + 1.0, wy, c1, 1.0);
+                    cv.px(wx, wy + 1.0, c2, 1.0);
+                    cv.px(wx + 1.0, wy + 1.0, c2, 1.0);
+                }
+            }
+        }
+    }
+    cv.rect(0.0, GY, W as i32, H as i32 - GY as i32, hex("#173f4d"), 1.0);
+    cv.hl(0.0, GY, W as i32, hex("#2a6a80"), 1.0);
+}
+
+/// REF `haze(pm)` (PM2.5 smog; unused by the skyline adapter).
+pub fn haze_pm(cv: &mut Canvas, pm: f64) {
+    if pm < 12.0 {
+        return;
+    }
+    let (col, dens) = if pm > 35.0 {
+        (hex("#ff8a3d"), 0.5)
+    } else {
+        (hex("#e8c040"), 0.25)
+    };
+    for y in 32..56 {
+        for x in 0..W as i32 {
+            if bayer(x, y) < dens * (0.5 + (y as f64 - 32.0) / 24.0 * 0.8) {
+                cv.px(x as f64, y as f64, col, 0.55);
+            }
+        }
+    }
+}
+
+/// REF `wstate`.
+pub struct WState {
+    pub el: Option<f64>,
+    pub bx: f64,
+    pub by: f64,
+    pub p: Particles,
+    pub acc: f64,
+    pub dr: f64,
+    pub ws: Option<f64>,
+    pub fl: f64,
+}
+
+impl Default for WState {
+    fn default() -> Self {
+        WState {
+            el: None,
+            bx: 0.0,
+            by: 0.0,
+            p: Particles::default(),
+            acc: 0.0,
+            dr: 0.0,
+            ws: None,
+            fl: 0.0,
+        }
+    }
+}
+
+/// REF `drawWorld` as called by `worlds.skyline.draw` (storm is rendered as rain + storm flag).
+pub fn draw_world(
+    cv: &mut Canvas,
+    s: &mut WState,
+    o: &WorldOpts,
+    t: f64,
+    dt: f64,
+    amb: &mut dyn Rand,
+) {
+    let storm = o.wx == Wx::Storm;
+    let wx = if storm { Wx::Rain } else { o.wx };
+    let (tel, tbx, tby) = o.tod.params();
+    let dt = f64::min(0.1, dt);
+    let mut el = match s.el {
+        Some(e) => e,
+        None => {
+            s.bx = tbx;
+            s.by = tby;
+            tel
+        }
+    };
+    let k = 1.0 - m::exp(-dt * 1.3);
+    el += (tel - el) * k;
+    s.el = Some(el);
+    s.bx += (tbx - s.bx) * k;
+    s.by += (tby - s.by) * k;
+    let wnd = o.wind;
+    let ws = match s.ws {
+        None => wnd,
+        Some(w) => w + (wnd - w) * (1.0 - m::exp(-dt * 0.8)),
+    };
+    s.ws = Some(ws);
+    let wf = ws / 40.0;
+    s.dr += dt * (0.9 + ws * 0.35);
+    if storm && amb.frac() < dt * 0.45 {
+        s.fl = 1.0;
+    }
+    s.fl = f64::max(0.0, s.fl - dt * 4.5);
+    let sky = sky_at(el);
+    // sky: 8 OKLab bands
+    for b in 0..8 {
+        let bf = b as f64;
+        let tt = (bf + 0.5) / 8.0;
+        let mut col = if tt < 0.5 {
+            mix_lab(sky[0], sky[1], tt * 2.0)
+        } else {
+            mix_lab(sky[1], sky[2], (tt - 0.5) * 2.0)
+        };
+        if wx != Wx::Clear {
+            col = mix(
+                col,
+                if storm {
+                    hex("#59627e")
+                } else {
+                    hex("#8090b0")
+                },
+                clamp(el / 0.5, 0.0, 1.0) * if storm { 0.75 } else { 0.5 },
+            );
+        }
+        if s.fl > 0.0 {
+            col = mix(col, hex("#e8ecff"), s.fl * 0.55);
+        }
+        let y0 = m::round(bf * 46.0 / 8.0);
+        let y1 = m::round((bf + 1.0) * 46.0 / 8.0);
+        cv.rect(0.0, y0, W as i32, (y1 - y0) as i32, col, 1.0);
+    }
+    // stars
+    let star_a = clamp((0.08 - el) * 3.0, 0.0, 1.0);
+    if star_a > 0.02 {
+        let mut r = Mb(5);
+        for _ in 0..22 {
+            let sx = m::floor(r.frac() * 128.0);
+            let sy = m::floor(r.frac() * 34.0);
+            let ph = r.frac();
+            if sx > 90.0 && sy > 18.0 {
+                continue;
+            }
+            let tw = 0.6 + 0.4 * m::sin(t * 0.8 + ph * 9.0);
+            cv.px(sx, sy, hex("#c8d0ff"), star_a * tw);
+        }
+    }
+    // sun / moon
+    let sun_a = clamp((el + 0.12) / 0.15, 0.0, 1.0);
+    let bx = m::round(s.bx);
+    let by = m::round(s.by);
+    if sun_a > 0.02 {
+        let br = 1.0 + 0.08 * m::sin(t * TAU / 6.0);
+        cv.disc(bx, by, 8.0, p::SUN, 0.12 * sun_a * br);
+        cv.disc(bx, by, 6.0, p::SUN, 0.22 * sun_a * br);
+        cv.disc(
+            bx,
+            by,
+            4.0,
+            if el < 0.3 { hex("#ffb040") } else { p::SUN },
+            sun_a,
+        );
+        cv.px(bx - 1.0, by - 1.0, hex("#fff6c0"), sun_a);
+    }
+    if sun_a < 0.98 {
+        cv.moon_disc(
+            bx - 4.0,
+            by - 4.0,
+            9,
+            0.38,
+            p::MOON,
+            Some(hex("#2a3a6a")),
+            1.0 - sun_a,
+        );
+    }
+    // clouds
+    let n_c = if storm {
+        5
+    } else {
+        match wx {
+            Wx::Rain => 4,
+            Wx::Snow | Wx::Cloudy => 3,
+            _ => 1,
+        }
+    };
+    let night_f = clamp(-el / 0.25, 0.0, 1.0);
+    let dusk_f = clamp(1.0 - f64::abs(el - 0.12) / 0.2, 0.0, 1.0);
+    let mut cc = mix(
+        mix(p::CLOUD, hex("#ffb08a"), dusk_f * 0.5),
+        hex("#4a5aa0"),
+        night_f * 0.75,
+    );
+    let mut cs = mix(
+        mix(p::SHADE, hex("#d070a0"), dusk_f * 0.4),
+        hex("#2f3a78"),
+        night_f * 0.6,
+    );
+    if wx != Wx::Clear {
+        cc = mix(cc, p::SHADE, if storm { 0.65 } else { 0.35 });
+        cs = mix(cs, hex("#4a5a88"), 0.4);
+    }
+    for cl in CLOUDS.iter().take(n_c) {
+        let span = W as f64 + 50.0;
+        let cx = (((cl.2 + m::floor(s.dr * cl.3)) % span + span) % span) - 25.0;
+        cv.sprite(cl.0, &[('#', cc), ('s', cs)], cx, cl.1, false, 1.0);
+    }
+    // precipitation
+    if wx == Wx::Rain || wx == Wx::Snow {
+        let rain = wx == Wx::Rain;
+        s.acc += dt
+            * if rain {
+                if storm {
+                    320.0
+                } else {
+                    230.0
+                }
+            } else {
+                28.0
+            };
+        let sl = if rain { 0.1 + wf * 0.8 } else { wf * 1.4 };
+        while s.acc >= 1.0 {
+            s.acc -= 1.0;
+            let x = amb.frac() * (128.0 + sl * 70.0) - sl * 70.0;
+            let v = if rain {
+                80.0 + amb.frac() * 30.0
+            } else {
+                9.0 + amb.frac() * 9.0
+            };
+            let ph = amb.frac() * 6.0;
+            s.p.push(x, -2.0, v, ph);
+        }
+        let mut i = s.p.len();
+        while i > 0 {
+            i -= 1;
+            s.p.y[i] += s.p.v[i] * dt;
+            s.p.x[i] += s.p.v[i] * sl * dt;
+            let (qx, qy) = (s.p.x[i], s.p.y[i]);
+            if qy > 56.0 {
+                s.p.remove(i);
+                continue;
+            }
+            if rain {
+                cv.px(qx, qy, hex("#ffffff"), 1.0);
+                cv.px(qx - sl, qy - 1.0, hex("#cfe6ff"), 1.0);
+                cv.px(qx - sl * 2.0, qy - 2.0, p::RAIN, 0.7);
+            } else {
+                cv.px(
+                    qx + m::sin(t * 2.0 + s.p.ph[i]) * 2.0,
+                    qy,
+                    hex("#ffffff"),
+                    1.0,
+                );
+            }
+        }
+        s.p.trim();
+    } else {
+        s.p.clear();
+    }
+    // skyline with window glow
+    let lit_p = if o.lights { 0.9 } else { 0.04 };
+    draw_skyline(cv, lit_p, t, wf);
+    if o.haze > 0.04 {
+        let hc2 = mix(
+            mix(
+                hex("#e8d8b8"),
+                hex("#e0905a"),
+                clamp(1.0 - f64::abs(el - 0.12) / 0.2, 0.0, 1.0) * 0.8,
+            ),
+            hex("#6a5a98"),
+            night_f,
+        );
+        let off = (s.dr * 0.3) as i32;
+        for y in 28..56 {
+            for x in 0..W as i32 {
+                if bayer(x + off, y) < o.haze * 0.7 * (1.0 - f64::abs(y as f64 - 48.0) / 20.0) {
+                    cv.px(x as f64, y as f64, hc2, 0.5);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lw::rng::Seq;
+    use crate::lw::world::{wnorm, world_frame, Tod, WorldCtx, WorldIn, WorldState};
+
+    fn run(wx: Wx, tod: Tod, frames: usize) -> (u64, u64, u64, usize) {
+        let o = wnorm(&WorldIn {
+            tod: Some(tod),
+            wx: Some(wx),
+            ..Default::default()
+        });
+        let mut cv = Canvas::new();
+        let mut st = WorldState::default();
+        let (mut ev, mut amb) = (Seq::new(7), Seq::new(8));
+        for i in 0..frames {
+            world_frame(
+                &mut cv,
+                i as f64 * 0.05,
+                0.05,
+                &mut st,
+                &WorldCtx::default(),
+                &o,
+                &mut ev,
+                &mut amb,
+            );
+        }
+        let h = cv.fb.iter().fold(1469598103934665603u64, |h, b| {
+            (h ^ *b as u64).wrapping_mul(1099511628211)
+        });
+        (h, ev.draws(), amb.draws(), st.w.p.len())
+    }
+
+    #[test]
+    fn deterministic_and_draw_counts() {
+        for (wx, tod) in [
+            (Wx::Rain, Tod::Day),
+            (Wx::Storm, Tod::Night),
+            (Wx::Snow, Tod::Dusk),
+            (Wx::Clear, Tod::Day),
+        ] {
+            let a = run(wx, tod, 40);
+            assert_eq!(a, run(wx, tod, 40));
+            assert_eq!(a.1, 1, "one ev draw on fresh state");
+        }
+        let (_, _, amb, n) = run(Wx::Rain, Tod::Day, 40);
+        assert_eq!(amb % 3, 0);
+        assert!(n > 0 && n <= 520);
+        assert_eq!(run(Wx::Clear, Tod::Day, 10).2, 0);
+    }
+
+    #[test]
+    fn mb_matches_seq() {
+        let mut a = Mb(11);
+        let mut b = Seq::new(11);
+        for _ in 0..5 {
+            assert_eq!(a.frac(), b.frac());
+        }
+    }
+
+    #[test]
+    fn skyline_gen_covers_width() {
+        let s = skyline();
+        assert!(s.len() > 5);
+    }
+}
