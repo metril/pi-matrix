@@ -181,10 +181,10 @@ impl World for Tide {
         tide_pal(&b8, o.wx, &mut st.pal, false);
         tide_pal(&b8, o.wx, &mut st.zpal, true);
         let cy = (m::floor(st.cyc) as i64 & 15) as usize;
-        for (i, px) in cv.fb.chunks_exact_mut(3).enumerate().take(N8) {
-            let pal = if st.zone[i] { &st.zpal } else { &st.pal };
+        for (i, &z) in st.zone.iter().enumerate() {
+            let pal = if z { &st.zpal } else { &st.pal };
             let pi = ((st.buf[i] as usize + cy) & 15) * 3;
-            px.copy_from_slice(&pal[pi..pi + 3]);
+            cv.fb[i * 3..i * 3 + 3].copy_from_slice(&pal[pi..pi + 3]);
         }
         if k.lights {
             for y in 56..H {
