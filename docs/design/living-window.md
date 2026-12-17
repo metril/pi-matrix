@@ -56,7 +56,7 @@ It renders at 60 fps on the Pi 4 with the 11-bit CIE1931 LUT shipped in v0.1.15.
 | API | `api/mod.rs`, new `api/lw.rs` | Endpoints in §5. `/capabilities` gets `api_version: 2` and `living_window: true`. Regenerate `openapi.json`, `web/src/schema.d.ts` and `custom_components/pi_matrix/api_models.py`. |
 | Strip | `render.rs` `strip_pixels` | User effects are unchanged. `StripEffect::Scene` uses the Director's strip. |
 | Bins | `app/src/bin/lw-sim.rs` (new, no `hw` feature) | Offline simulator (§11 M1). |
-| OS | defconfig plus rootfs overlay preset | chrony replaces systemd-timesyncd (§7). `linuxptp` optional. |
+| OS | defconfig plus rootfs overlay preset | chrony replaces systemd-timesyncd (§7). |
 | Reference | `app/lw-ref/matrix-sim.js` (vendored REF), `render.mjs`, `scenarios.json`, `fixtures/*.png` | Parity harness (§12). |
 | HA | `custom_components/pi_matrix/`: new `living_window.py`; changes to `config_flow.py` (options step), `select.py`, `binary_sensor.py`, `sensor.py`, `switch.py`, `button.py`, `services.py`, `services.yaml`, `strings.json` | §10. |
 
@@ -319,13 +319,14 @@ Rules:
 - A 2x2 amber dot (`#8a5a00`) at (1,1) on every scene while `synced=false`. It is drawn before lint and the floor.
 
 **Sync with chrony.**
-- Packages: `BR2_PACKAGE_CHRONY=y`; remove systemd-timesyncd.
+- Packages: `BR2_PACKAGE_CHRONY=y`, `BR2_PACKAGE_JQ=y`; remove systemd-timesyncd.
 - `/etc/chrony.conf` contains:
-  - `confdir /run/pi-matrix/chrony.d`
+  - `sourcedir /run/chrony.d`
   - `makestep 1 3`
   - no `driftfile` and no `dumpdir`, so nothing is written to the SD card
-- The app writes `servers.conf` to tmpfs from `lw.time.ntp_servers`, then runs `chronyc reload sources`.
-- **The server address comes from user config only; there is no default pool.** With no servers configured, the state is `unconfigured` and the amber dot shows.
+- At boot `chrony-sources` writes `/run/chrony.d/pi-matrix.sources` from `living_window.time`: `server <h> iburst prefer` per `primary` (max 4), `server <h> iburst` per `backup` (max 8). If the settings file or `time` is absent it seeds primary `time1.google.com` and backups `time2..4.google.com`. If no valid server remains (empty lists or only invalid hosts) it also uses the seed, because without an RTC the unit must never boot with no sources. The app writes the same file and follows the same rule.
+- The NM dispatcher `20-chrony-dhcp` adds DHCP NTP servers as backups in `/run/chrony.d/dhcp-<iface>.sources` unless `dhcp_backups` is false (default true). The app rewrites these files and runs `chronyc reload sources` on change.
+- **Defaults are seeded once, then user config wins.** Clearing every server falls back to the seed. `unconfigured` means chrony reports no reachable sources; the amber dot shows.
 
 **Status.**
 - `synced` comes from `libc::adjtimex` (STA_UNSYNC clear and maxerror < 1 s), checked at 1 Hz.
@@ -379,7 +380,7 @@ GET /lw/time -> {"synced": true, "source": "ntp|ptp|none", "state": "ok|unsynced
 - `enabled`
 - `site{lat,lon}`
 - `clock{h12,seconds,lead0,colon}`
-- `time{ntp_servers[],ptp{}}`
+- `time{primary[<=4],backup[<=8],dhcp_backups=true}`
 - `rotation{mode,fixed_world,pool[],seasons{}}`
 - `night{start,end,brightness_pct=15}`
 - `gallery{palette: fixed|adaptive, dither: bayer|fs}`
