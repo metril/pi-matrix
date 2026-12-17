@@ -17,13 +17,23 @@ const BLACK: Rgb = hex("#000000");
 const BUS: Rgb = hex("#3a4a70");
 const BUS_OUT: Rgb = hex("#1a2238");
 /// REF `ESEG` colours by circuit index.
-const ESEG_COL: [Rgb; 5] = [
+const ESEG_COL: [Rgb; 7] = [
     hex("#3b82f6"),
     hex("#7a6cf0"),
     hex("#ff7a3d"),
     hex("#2fb8c0"),
     hex("#ffd23f"),
+    hex("#ff5fa2"),
+    hex("#6fd04a"),
 ];
+/// Runtime: circuits shown on the bar.
+const MAX_CIRC: usize = 7;
+/// Legend rows (Mote text top y) under the runtime bar.
+const LEG_Y: [f64; 2] = [28.0, 35.0];
+/// Legend swatch width plus gap to its label, and the minimum gap between entries.
+const SW_W: f64 = 3.0;
+const SW_GAP: f64 = 2.0;
+const ENT_GAP: f64 = 3.0;
 const ESEG_LAB: [&[&str]; 5] = [
     &["S1", "S"],
     &["S2", "S"],
@@ -76,6 +86,8 @@ pub struct EnergyView {
     pub outage: bool,
     /// Second outage line (REF `SH 24M  SRV 9M`), built from `runtime_min`.
     pub outage_line: String,
+    /// Runtime layout: legend under the bar instead of inline labels (REF demo: false).
+    pub legend: bool,
 }
 
 /// REF `CHART`: `rng(3)` demo day curve.
@@ -133,6 +145,7 @@ impl EnergyView {
             chart,
             outage,
             outage_line: "SH 24M  SRV 9M".into(),
+            legend: false,
         }
     }
 
@@ -142,7 +155,7 @@ impl EnergyView {
         let circuits: Vec<EnergyCircuit> = e
             .circuits
             .iter()
-            .take(5)
+            .take(MAX_CIRC)
             .map(|c| EnergyCircuit {
                 labels: label_options(&c.label),
                 w: c.w.unwrap_or(0.0).max(0.0),
@@ -180,6 +193,7 @@ impl EnergyView {
             chart: hist.series(total_w),
             outage,
             outage_line,
+            legend: true,
         })
     }
 }
@@ -198,7 +212,7 @@ pub struct EnergyScene {
     pub view: EnergyView,
     t: f64,
     /// Label placement for the circuits it was computed from; reused while they are unchanged.
-    slots: Option<(Vec<EnergyCircuit>, Slots)>,
+    slots: Option<(Vec<EnergyCircuit>, Layout)>,
 }
 
 impl EnergyScene {
@@ -323,9 +337,74 @@ fn place_labels(circuits: &[EnergyCircuit], edges: &[(f64, f64)]) -> Vec<Option<
 
 /// REF `scenes.energy.draw`.
 pub fn render(cv: &mut Canvas, t: f64, v: &EnergyView) {
-    let n = v.circuits.len().min(5);
-    let slots = place_labels(&v.circuits, &seg_edges(v, n));
-    render_with(cv, t, v, &slots);
+    render_with(cv, t, v, &layout(v));
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct LegendItem {
+    idx: usize,
+    x: f64,
+    row: usize,
+}
+
+struct Layout {
+    slots: Slots,
+    legend: Vec<LegendItem>,
+}
+
+fn ncirc(v: &EnergyView) -> usize {
+    v.circuits.len().min(if v.legend { MAX_CIRC } else { 5 })
+}
+
+fn layout(v: &EnergyView) -> Layout {
+    if v.legend {
+        Layout {
+            slots: vec![],
+            legend: legend_layout(&v.circuits),
+        }
+    } else {
+        Layout {
+            slots: place_labels(&v.circuits, &seg_edges(v, ncirc(v))),
+            legend: vec![],
+        }
+    }
+}
+
+/// Legend entries by watts descending, filled left-to-right per half-panel row (never across
+/// the seam), >= `ENT_GAP` apart; entries that do not fit in the 2 rows are dropped whole.
+fn legend_layout(circuits: &[EnergyCircuit]) -> Vec<LegendItem> {
+    let mut order: Vec<usize> = (0..circuits.len().min(MAX_CIRC))
+        .filter(|&i| circuits[i].labels.first().is_some_and(|l| !l.is_empty()))
+        .collect();
+    order.sort_by(|&a, &b| circuits[b].w.total_cmp(&circuits[a].w));
+    let mut out = Vec::new();
+    let (mut row, mut half, mut cur) = (0usize, 0usize, 2.0);
+    for i in order {
+        let lw = measure(FontId::Mote, &circuits[i].labels[0], 1) as f64;
+        let ew = SW_W + SW_GAP + lw;
+        loop {
+            let lim = if half == 0 { 63.0 } else { 127.0 };
+            if cur + ew <= lim {
+                break;
+            }
+            half += 1;
+            if half > 1 {
+                half = 0;
+                row += 1;
+            }
+            cur = if half == 0 { 2.0 } else { 66.0 };
+            if row >= LEG_Y.len() {
+                return out;
+            }
+        }
+        out.push(LegendItem {
+            idx: i,
+            x: cur,
+            row,
+        });
+        cur += ew + ENT_GAP;
+    }
+    out
 }
 
 fn seg_edges(v: &EnergyView, n: usize) -> Vec<(f64, f64)> {
@@ -345,7 +424,7 @@ fn seg_edges(v: &EnergyView, n: usize) -> Vec<(f64, f64)> {
 
 type Slots = Vec<Option<(String, f64)>>;
 
-fn render_with(cv: &mut Canvas, t: f64, v: &EnergyView, slots: &Slots) {
+fn render_with(cv: &mut Canvas, t: f64, v: &EnergyView, lay: &Layout) {
     let (tot, out) = (v.total_w, v.outage);
     let col = if tot < 1600.0 {
         p::OK
@@ -389,8 +468,8 @@ fn render_with(cv: &mut Canvas, t: f64, v: &EnergyView, slots: &Slots) {
     cv.hl(bx0, by, (bx1 - bx0 + 1.0) as i32, busc, 1.0);
     cv.hl(70.0, by, 4, busc, 1.0);
     // Stacked bar: segments are normalised to the circuit sum.
-    let (bya, bh) = (24.0, 11);
-    let n = v.circuits.len().min(5);
+    let (bya, bh) = if v.legend { (19.0, 7) } else { (24.0, 11) };
+    let n = ncirc(v);
     let edges = seg_edges(v, n);
     for (i, &(e0, e1)) in edges.iter().enumerate() {
         let x0 = e0;
@@ -405,7 +484,7 @@ fn render_with(cv: &mut Canvas, t: f64, v: &EnergyView, slots: &Slots) {
             scl(cc, 0.55 * dim),
             1.0,
         );
-        if let Some((o, cx0)) = &slots[i] {
+        if let Some(Some((o, cx0))) = lay.slots.get(i) {
             mote(
                 cv,
                 o,
@@ -422,6 +501,19 @@ fn render_with(cv: &mut Canvas, t: f64, v: &EnergyView, slots: &Slots) {
         if !out && dx >= bx0 {
             cv.vl(dx, by + 1.0, (bya - by - 1.0) as i32, BUS, 1.0);
         }
+    }
+    for it in &lay.legend {
+        let cc = ESEG_COL[it.idx];
+        let y = LEG_Y[it.row];
+        cv.rect(it.x, y + 1.0, SW_W as i32, 3, scl(cc, 0.95 * dim), 1.0);
+        mote(
+            cv,
+            &v.circuits[it.idx].labels[0],
+            it.x + SW_W + SW_GAP,
+            y,
+            if out { p::TEXT2 } else { p::TEXT },
+            Align::Left,
+        );
     }
     let lg = m::ln(tot.max(50.0) / 50.0) / LN_10;
     if !out {
@@ -593,9 +685,7 @@ impl Scene for EnergyScene {
     fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
         self.t = c.t;
         if self.slots.as_ref().map(|s| &s.0) != Some(&self.view.circuits) {
-            let n = self.view.circuits.len().min(5);
-            let sl = place_labels(&self.view.circuits, &seg_edges(&self.view, n));
-            self.slots = Some((self.view.circuits.clone(), sl));
+            self.slots = Some((self.view.circuits.clone(), layout(&self.view)));
         }
         if let Some((_, sl)) = &self.slots {
             render_with(cv, c.t, &self.view, sl);
@@ -686,6 +776,76 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn rt_view(labels: &[&str], ws: &[f64]) -> EnergyView {
+        let mut v = view_with(labels, ws);
+        v.legend = true;
+        v
+    }
+
+    #[test]
+    fn legend_whole_labels_ordered_gapped_no_seam() {
+        use crate::lw::gfx::font::{seamlog_start, seamlog_take};
+        let sets: [&[&str]; 5] = [
+            &["SRV1", "SRV2", "DSK1", "DSK2", "APC", "TV", "APPL"],
+            &["WWWWW"; 7],
+            &["WWWWW"; 5],
+            &["SRV2", "WWWWW", "APPL", "TV", "DSK2", "APC"],
+            &["A", "BB", "CCC", "DDDD", "EEEEE", "FF", "G"],
+        ];
+        let ws = [220.0, 180.0, 150.0, 90.0, 60.0, 40.0, 300.0];
+        for set in sets {
+            for n in 5..=set.len() {
+                let v = rt_view(&set[..n], &ws[..n]);
+                let lg = legend_layout(&v.circuits);
+                assert!(lg.len() >= 5.min(n), "{set:?} n={n}: {}", lg.len());
+                let mut spans: Vec<(usize, f64, f64)> = vec![];
+                let mut last_w = f64::MAX;
+                for it in &lg {
+                    let l = &v.circuits[it.idx].labels[0];
+                    assert_eq!(*l, set[it.idx].to_uppercase());
+                    let e1 = it.x + SW_W + SW_GAP + measure(FontId::Mote, l, 1) as f64;
+                    assert!(e1 <= 63.0 || it.x >= 64.0, "{l} straddles");
+                    assert!(e1 <= 128.0 && it.x >= 0.0);
+                    spans.push((it.row, it.x, e1));
+                    let w = v.circuits[it.idx].w;
+                    assert!(w <= last_w, "not by watts desc");
+                    last_w = w;
+                }
+                for (a, x) in spans.iter().enumerate() {
+                    for y in &spans[a + 1..] {
+                        if x.0 == y.0 {
+                            assert!(y.1 >= x.2 + ENT_GAP || x.1 >= y.2 + ENT_GAP, "gap");
+                        }
+                    }
+                }
+                // Dropped entries are the lowest-watt ones.
+                let shown: Vec<usize> = lg.iter().map(|i| i.idx).collect();
+                let min_shown = shown
+                    .iter()
+                    .map(|&i| v.circuits[i].w)
+                    .fold(f64::MAX, f64::min);
+                for (i, c) in v.circuits.iter().enumerate() {
+                    if !shown.contains(&i) {
+                        assert!(c.w <= min_shown);
+                    }
+                }
+                seamlog_start();
+                let mut cv = Canvas::new();
+                render(&mut cv, 1.0, &v);
+                assert!(seamlog_take().is_empty(), "{set:?} n={n}");
+            }
+        }
+    }
+
+    #[test]
+    fn legend_seven_real_labels_all_fit() {
+        let v = rt_view(
+            &["SRV1", "SRV2", "DSK1", "DSK2", "APC", "TV", "APPL"],
+            &[220.0, 180.0, 150.0, 90.0, 60.0, 40.0, 300.0],
+        );
+        assert_eq!(legend_layout(&v.circuits).len(), 7);
     }
 
     #[test]
