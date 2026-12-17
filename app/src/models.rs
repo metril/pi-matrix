@@ -915,7 +915,7 @@ mod tests {
             s.floor.chroma_boost = bad;
             assert_eq!(s.validate().unwrap_err().field, "floor.chroma_boost");
         }
-        s.floor.chroma_boost = 1.0;
+        s.floor.chroma_boost = 1.6;
         assert!(!serde_json::to_string(&s).unwrap().contains("floor"));
         s.floor.spread = 0.1;
         assert!(serde_json::to_string(&s).unwrap().contains("spread"));

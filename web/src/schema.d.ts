@@ -963,12 +963,12 @@ export interface components {
             /**
              * Format: double
              * @description Chroma boost for lifted pixels (1.0-2.0, default 1.0).
-             * @default 1
+             * @default 1.6
              */
             chroma_boost: number;
             /**
              * Format: double
-             * @default 0.22
+             * @default 0.5
              */
             day: number;
             /**
@@ -1201,8 +1201,8 @@ export interface components {
             /**
              * @description Perceptual floor (OKLab L) for dark pixels. Omitted from settings.json while default.
              * @default {
-             *       "chroma_boost": 1,
-             *       "day": 0.22,
+             *       "chroma_boost": 1.6,
+             *       "day": 0.5,
              *       "night": 0.22,
              *       "spread": 0
              *     }
