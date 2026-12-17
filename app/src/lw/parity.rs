@@ -530,9 +530,11 @@ fn seam_guard() {
                 let mut v = EnergyView::from_ref("normal");
                 v.circuits = [(1, 12345.0), (5, 7.0), (5, 3210.0), (2, 1.0), (5, 99999.0)]
                     .iter()
-                    .map(|&(n, w): &(usize, f64)| EnergyCircuit {
+                    .enumerate()
+                    .map(|(ci, &(n, w)): (usize, &(usize, f64))| EnergyCircuit {
                         labels: vec!["WWWWW"[..n].to_string(), "W".into()],
                         w,
+                        ci,
                     })
                     .collect();
                 v.total_w = 99999.0;
