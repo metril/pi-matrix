@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'preact/hooks';
 import { IconCopy, IconDownload, IconPower, IconReboot, IconUpload, IconWarning } from '../icons';
-import { Button, Group, Row, Slider, Textarea, Toggle } from '../components/controls';
+import { Button, Group, Row, Select, Slider, Textarea, Toggle } from '../components/controls';
 import { ConfirmInline } from '../components/ConfirmInline';
 import { Sheet } from '../components/Sheet';
 import { Skeleton } from '../components/misc';
@@ -19,6 +19,7 @@ type Net = components['schemas']['NetworkStatus'];
 type Ssh = components['schemas']['SshStatus'];
 type Backup = components['schemas']['Backup'];
 type LwSettings = components['schemas']['LwSettings'];
+type Worlds = components['schemas']['LwWorldInfo'][];
 
 export const connText = (n: Net) => (n.interface === 'wifi' ? `Wi-Fi ${n.ssid ?? ''}${n.signal_pct != null ? `, ${n.signal_pct}${TS}%` : ''}`.trim() : n.interface === 'ethernet' ? 'Ethernet' : 'Not connected');
 export const sshText = (s: Ssh) => (s.enabled ? `On, ${s.keys.length} ${s.keys.length === 1 ? 'key' : 'keys'}` : 'Off');
@@ -240,6 +241,49 @@ function TimeServers({ unit }: { unit: string }) {
   );
 }
 
+function LivingWindow({ unit }: { unit: string }) {
+  const st = useContext(AppCtx);
+  const [lw, setLw] = useState<LwSettings | null>(null);
+  const [worlds, setWorlds] = useState<Worlds>([]);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    void client.GET('/lw/settings').then((r) => r.data && setLw(r.data)).catch(() => {});
+    void client.GET('/lw/catalog').then((r) => r.data && setWorlds(r.data.worlds)).catch(() => {});
+  }, []);
+  if (!lw) return null;
+  const put = async (patch: Partial<LwSettings>) => {
+    setErr('');
+    try {
+      const r = await client.PUT('/lw/settings', { body: { ...lw, ...patch } });
+      if (r.data) { setLw(r.data); st.set({ toast: 'Saved' }); } else setErr(errorText('generic', r.response.status, unit));
+    } catch { setErr(errorText('generic', 'network', unit)); }
+  };
+  const rot = lw.rotation;
+  const setRot = (p: Partial<typeof rot>) => void put({ rotation: { ...rot, ...p } });
+  return (
+    <Group title="Living Window">
+      <div class="pad">
+        <Select label="World" value={rot.mode} onChange={(e) => setRot({ mode: e.currentTarget.value as typeof rot.mode })} helper="Changes at the start of each home loop.">
+          <option value="fixed">One world</option>
+          <option value="daily_shuffle">Different each day</option>
+          <option value="season">By season</option>
+          <option value="random_loop">Different each loop</option>
+        </Select>
+        {rot.mode === 'fixed' && (
+          <Select label="Fixed world" value={rot.fixed_world} onChange={(e) => setRot({ fixed_world: e.currentTarget.value })}>
+            {worlds.map((w) => <option value={w.id}>{w.name}</option>)}
+          </Select>
+        )}
+        <Select label="Temperature unit" value={lw.temp_unit} error={err} onChange={(e) => void put({ temp_unit: e.currentTarget.value as typeof lw.temp_unit })} helper="Automatic follows Home Assistant.">
+          <option value="auto">Automatic</option>
+          <option value="c">Celsius</option>
+          <option value="f">Fahrenheit</option>
+        </Select>
+      </div>
+    </Group>
+  );
+}
+
 function BackupGroup({ unit, name }: { unit: string; name: string }) {
   const st = useContext(AppCtx);
   const [pending, setPending] = useState<Backup | null>(null);
@@ -372,6 +416,7 @@ export function System() {
       <Updates unit={unit} installed={health?.version ?? ''} />
       <Network unit={unit} />
       {full ? <Display /> : <Group title="Display"><div class="pad"><Skeleton rows={3} /></div></Group>}
+      {(caps?.api_version ?? 0) >= 2 && <LivingWindow unit={unit} />}
       {(caps?.api_version ?? 0) >= 2 && <TimeServers unit={unit} />}
       <Remote unit={unit} />
       <BackupGroup unit={unit} name={name} />

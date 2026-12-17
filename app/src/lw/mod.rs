@@ -10,6 +10,7 @@ pub mod m;
 #[cfg(test)]
 mod parity;
 pub mod rng;
+pub mod rotation;
 pub mod scenes;
 #[cfg(feature = "sim")]
 pub mod sim_look;

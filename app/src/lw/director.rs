@@ -7,13 +7,14 @@ use super::gfx::color::{FloorMemo, Rgb};
 use super::gfx::font::{ClockCfg, Colon};
 use super::m;
 use super::rng::OsPool;
+use super::rotation::Rotation;
 use super::scenes::almanac::AlmanacView;
 use super::scenes::night::NightClock;
 use super::scenes::weather::{Weather, WeatherCtx};
 use super::scenes::{self, render_frame, FrameCtx, Scene, SceneInput};
-use super::world::Tod;
+use super::world::{world_events, Tod, WORLD_IDS};
 use super::{testcards, LwControl, LwInputs, LwMode, LwOut, LwPlaylist, LwStatus, Wall};
-use crate::models::{LwClock, LwColon};
+use crate::models::{LwClock, LwColon, LwRotation};
 use crate::render::{Frame, STRIP_LEDS};
 use std::time::{Duration, Instant};
 
@@ -103,6 +104,23 @@ pub struct Director {
     ring: Vec<u32>,
     ring_pos: usize,
     status: LwStatus,
+    rot: Rotation,
+    rot_cfg: Option<LwRotation>,
+    /// World chosen by the rotation (kept between boundaries).
+    rot_world: &'static str,
+    /// World mounted in the weather scene.
+    world: &'static str,
+    /// `Show { world }` for the length of the hold.
+    over_world: Option<&'static str>,
+    loop_idx: Option<u64>,
+    /// A Home loop began (or the rotation settings changed) and no pick was made yet.
+    new_loop: bool,
+    seen_rev: Option<u64>,
+    force: Option<&'static str>,
+    trig_n: Option<u64>,
+    paused_ctl: bool,
+    /// Scene time spent off the weather scene, handed to its scheduler as a pause.
+    away: f64,
 }
 
 fn clock_cfg(c: &LwClock) -> ClockCfg {
@@ -120,6 +138,10 @@ fn clock_cfg(c: &LwClock) -> ClockCfg {
 /// Settings site, else the one pushed by Home Assistant.
 fn site_of(inp: &LwInputs, now: Instant) -> Option<crate::models::LwSite> {
     inp.settings.site.or_else(|| inp.data.site(now))
+}
+
+fn static_world(id: &str) -> Option<&'static str> {
+    WORLD_IDS.iter().copied().find(|w| *w == id)
 }
 
 /// Seconds east of UTC implied by the local clock fields vs `utc_s` (rounded to a minute).
@@ -153,9 +175,8 @@ fn scene_inputs(
         || tod_from_hour(wall.local.hour),
         |s| ephem::tod_from_el(ephem::sun_el(wall.utc_s, s.lat, s.lon)),
     );
-    let ov = inp
-        .data
-        .overlay(now, wall.utc_s, inp.settings.temp_unit, wall.local);
+    let unit = inp.settings.temp_unit.resolve(inp.data.units(now));
+    let ov = inp.data.overlay(now, wall.utc_s, unit, wall.local);
     let hi = ov.hi_lo.map(|h| h.0);
     let weather = WeatherCtx {
         world: inp.data.world_in(now, wall.utc_s, tod),
@@ -236,6 +257,18 @@ impl Director {
             ring: Vec::with_capacity(RING),
             ring_pos: 0,
             status: LwStatus::default(),
+            rot: Rotation::new(),
+            rot_cfg: None,
+            rot_world: "skyline",
+            world: "skyline",
+            over_world: None,
+            loop_idx: None,
+            new_loop: false,
+            seen_rev: None,
+            force: None,
+            trig_n: None,
+            paused_ctl: false,
+            away: 0.0,
         }
     }
 
@@ -276,14 +309,33 @@ impl Director {
                     });
                 }
             }
-            LwControl::Show { scene, hold_s, .. } => {
+            LwControl::Show {
+                scene,
+                hold_s,
+                world,
+            } => {
                 if let Some(s) = Sel::from_id(scene).filter(|s| *s != Sel::Almanac || alm_ok) {
+                    self.over_world = world
+                        .as_deref()
+                        .filter(|_| s == Sel::Weather)
+                        .and_then(static_world);
                     self.over = Some((s, now + Duration::from_secs(u64::from(*hold_s))));
                 }
             }
-            LwControl::Release => self.over = None,
-            // TODO(M3 rotation): world switch, event trigger and pause.
-            LwControl::TriggerEvent { .. } | LwControl::PauseEvents { .. } => {}
+            LwControl::Release => {
+                self.over = None;
+                self.over_world = None;
+            }
+            LwControl::TriggerEvent { id } => {
+                match world_events(self.world).into_iter().find(|e| e == id) {
+                    Some(e) => {
+                        self.force = Some(e);
+                        self.weather.rearm_force();
+                    }
+                    None => self.trig_n = Some(self.trig_n.map_or(1, |n| n + 1)),
+                }
+            }
+            LwControl::PauseEvents { on } => self.paused_ctl = *on,
             // Test cards arrive through `LwMode::TestCard`.
             LwControl::TestCard { .. } => {}
         }
@@ -292,11 +344,16 @@ impl Director {
 
     fn rotation(&mut self, now: Instant, alm_ok: bool) -> Sel {
         let rs = *self.rot_start.get_or_insert(now);
+        let cyc = WEATHER_S + ALMANAC_S;
+        let secs = now.saturating_duration_since(rs).as_secs();
+        if self.loop_idx != Some(secs / cyc) {
+            self.loop_idx = Some(secs / cyc);
+            self.new_loop = true;
+        }
         if !alm_ok {
             return Sel::Weather;
         }
-        let cyc = WEATHER_S + ALMANAC_S;
-        let pos = now.saturating_duration_since(rs).as_secs() % cyc;
+        let pos = secs % cyc;
         if pos < WEATHER_S {
             Sel::Weather
         } else {
@@ -315,15 +372,18 @@ impl Director {
         if let LwMode::TestCard { id, until } = mode {
             if now < *until && testcards::is_card(id) {
                 self.rot_start = None;
+                self.loop_idx = None;
                 return Sel::Card(id.clone());
             }
         }
         if let Some((s, until)) = &self.over {
             if now < *until {
                 self.rot_start = None;
+                self.loop_idx = None;
                 return s.clone();
             }
             self.over = None;
+            self.over_world = None;
         }
         let pl = match mode {
             LwMode::Playlist(p) => *p,
@@ -336,6 +396,7 @@ impl Director {
         };
         if night {
             self.rot_start = None;
+            self.loop_idx = None;
             Sel::Night
         } else {
             self.rotation(now, alm_ok)
@@ -369,7 +430,15 @@ impl Director {
             .clamp(0.0, MAX_DT);
         self.last_now = Some(now);
         self.t += dt;
+        if self.seen_rev != Some(inputs.rev) {
+            self.seen_rev = Some(inputs.rev);
+            if self.rot_cfg.as_ref() != Some(&inputs.settings.rotation) {
+                self.rot_cfg = Some(inputs.settings.rotation.clone());
+                self.new_loop = true;
+            }
+        }
         let sel = self.choose(now, inputs, &wall, mode, alm_ok);
+        self.update_world(&sel, inputs, &wall, now);
         if self.sel.as_ref() != Some(&sel) {
             self.switch(&sel);
         }
@@ -388,7 +457,14 @@ impl Director {
             brightness_scale: scale as f32,
         };
         self.status.scene = sel.id().to_string();
-        self.status.world = matches!(sel, Sel::Weather | Sel::Almanac).then(|| "skyline".into());
+        self.status.world = match sel {
+            Sel::Weather => Some(self.world.into()),
+            Sel::Almanac => Some("skyline".into()),
+            _ => None,
+        };
+        self.status.event = (sel == Sel::Weather)
+            .then(|| self.weather.event().map(String::from))
+            .flatten();
         self.status.playlist = match mode {
             LwMode::Playlist(p) => playlist_name(*p).to_string(),
             LwMode::TestCard { id, .. } => format!("test-card:{id}"),
@@ -410,6 +486,50 @@ impl Director {
             px: out.px.clone(),
         });
         lw
+    }
+
+    /// Picks the rotation's world at a Home loop boundary and mounts the world to show.
+    fn update_world(&mut self, sel: &Sel, inp: &LwInputs, wall: &Wall, now: Instant) {
+        if self.new_loop && matches!(sel, Sel::Weather | Sel::Almanac) {
+            self.new_loop = false;
+            let l = wall.local;
+            let lat = site_of(inp, now).map(|s| s.lat);
+            let w = self.rot.pick(
+                &inp.settings.rotation,
+                (l.year, l.month, l.day),
+                lat,
+                true,
+                &mut self.amb,
+            );
+            self.rot_world = static_world(&w).unwrap_or("skyline");
+        }
+        let want = self
+            .over_world
+            .filter(|_| *sel == Sel::Weather)
+            .unwrap_or(self.rot_world);
+        if want != self.world {
+            self.world = want;
+            self.weather.set_world(want);
+            self.force = None;
+            self.away = 0.0;
+            // Weather to weather has no scene change to dissolve with.
+            if *sel == Sel::Weather && self.sel == Some(Sel::Weather) {
+                self.start_dissolve();
+            }
+        }
+    }
+
+    fn start_dissolve(&mut self) {
+        if self.last_fb.is_empty() {
+            return;
+        }
+        self.trans = Some(Trans {
+            kind: Kind::Dissolve,
+            start: self.t,
+            dur: DISSOLVE_S,
+            from_scale: f64::from(self.status.brightness_scale).clamp(0.0, 1.0),
+            prev: self.last_fb.clone(),
+        });
     }
 
     /// Scene changed: start a transition from the last shown frame.
@@ -502,7 +622,22 @@ impl Director {
             Sel::Card(id) => other = testcards::make(id, nclock.cfg, nclock),
             Sel::Weather => {}
         }
-        self.weather.ctx = wctx;
+        if *sel == Sel::Weather {
+            if self.away > 0.0 {
+                self.weather.shift(self.away);
+                self.away = 0.0;
+            }
+        } else {
+            self.away += dt;
+        }
+        self.weather.ctx = WeatherCtx {
+            world_id: self.world,
+            // Dissolves and a user pause freeze the scheduler.
+            paused: self.paused_ctl || self.trans.is_some(),
+            force: self.force,
+            trigger: self.trig_n,
+            ..wctx
+        };
         let sc: &mut dyn Scene = match (sel, &mut other, &mut self.alm) {
             (Sel::Almanac, _, Some((_, a))) => a.as_mut(),
             (_, Some(o), _) => o.as_mut(),
@@ -763,6 +898,99 @@ mod tests {
         run(&mut d, t0, wall(12, 0), &ns, &m);
         run(&mut d, t0 + Duration::from_secs(25), wall(12, 0), &ns, &m);
         assert_eq!(d.status().scene, "weather");
+    }
+
+    fn ctl(seq: u64, c: LwControl) -> LwInputs {
+        inputs(1, true, Some((seq, c)))
+    }
+
+    #[test]
+    fn world_changes_only_at_home_loop_boundaries() {
+        use crate::models::LwRotationMode;
+        let mut d = Director::new();
+        let t0 = Instant::now();
+        let m = LwMode::Playlist(LwPlaylist::Home);
+        let mut i = inputs(1, true, None);
+        i.settings.rotation.mode = LwRotationMode::RandomLoop;
+        i.settings.rotation.pool = vec!["skyline".into(), "lakeside".into()];
+        let mut seen = Vec::new();
+        for k in 0..130u64 {
+            run(
+                &mut d,
+                t0 + Duration::from_millis(k * 1000),
+                wall(12, 0),
+                &i,
+                &m,
+            );
+            seen.push((k, d.world));
+        }
+        let changes: Vec<u64> = seen
+            .windows(2)
+            .filter(|w| w[0].1 != w[1].1)
+            .map(|w| w[1].0)
+            .collect();
+        assert!(changes.len() >= 3, "{changes:?}");
+        assert!(changes.iter().all(|k| k % 30 == 0), "{changes:?}");
+    }
+
+    #[test]
+    fn show_world_overrides_then_releases_and_dissolves() {
+        let mut d = Director::new();
+        let t0 = Instant::now();
+        run(&mut d, t0, wall(12, 0), &ctl(1, LwControl::Release), &AUTO);
+        assert_eq!(d.world, "skyline");
+        let show = LwControl::Show {
+            scene: "weather".into(),
+            hold_s: 30,
+            world: Some("lakeside".into()),
+        };
+        let t1 = t0 + Duration::from_secs(1);
+        run(&mut d, t1, wall(12, 0), &ctl(2, show), &AUTO);
+        assert_eq!(d.world, "lakeside");
+        assert_eq!(d.status().world.as_deref(), Some("lakeside"));
+        assert!(
+            d.trans.is_some(),
+            "weather to weather world change dissolves"
+        );
+        let t2 = t1 + Duration::from_secs(1);
+        run(&mut d, t2, wall(12, 0), &ctl(3, LwControl::Release), &AUTO);
+        assert_eq!(d.world, "skyline");
+    }
+
+    #[test]
+    fn trigger_and_pause_reach_the_scheduler() {
+        let mut d = Director::new();
+        let t0 = Instant::now();
+        run(&mut d, t0, wall(12, 0), &ctl(1, LwControl::Release), &AUTO);
+        let mut t = t0;
+        let mut step = |d: &mut Director, seq, c: Option<LwControl>| {
+            t += Duration::from_millis(100);
+            let i = inputs(1, true, c.map(|c| (seq, c)));
+            run(d, t, wall(12, 0), &i, &AUTO);
+        };
+        step(&mut d, 2, Some(LwControl::PauseEvents { on: true }));
+        assert!(d.paused_ctl);
+        step(&mut d, 3, Some(LwControl::PauseEvents { on: false }));
+        assert!(!d.paused_ctl);
+        step(
+            &mut d,
+            4,
+            Some(LwControl::TriggerEvent { id: String::new() }),
+        );
+        for _ in 0..5 {
+            step(&mut d, 4, None);
+        }
+        assert!(d.status().event.is_some(), "random trigger starts an event");
+    }
+
+    #[test]
+    fn auto_temp_follows_pushed_unit() {
+        use crate::models::LwTempUnit as U;
+        assert_eq!(U::Auto.resolve(None), U::C);
+        assert_eq!(U::Auto.resolve(Some(U::F)), U::F);
+        assert_eq!(U::Auto.resolve(Some(U::Auto)), U::C);
+        assert_eq!(U::C.resolve(Some(U::F)), U::C);
+        assert_eq!(U::F.resolve(None), U::F);
     }
 
     #[test]
