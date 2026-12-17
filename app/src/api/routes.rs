@@ -73,6 +73,8 @@ pub struct Capabilities {
     pub strip_leds: u32,
     pub fans: u32,
     pub api_version: u32,
+    /// Living Window is built in (see `/lw/settings` for whether it is enabled).
+    pub living_window: bool,
     pub unit_id: String,
 }
 
@@ -81,6 +83,7 @@ pub struct Capabilities {
 pub async fn capabilities(State(c): State<Shared>) -> Json<Capabilities> {
     let quota = crate::media::Quota::default();
     let (items, bytes) = c.state.media.usage();
+    let lw_on = c.state.settings.get().living_window.enabled;
     Json(Capabilities {
         page_types: crate::library::PAGE_TYPES.map(String::from).into(),
         limits: Limits {
@@ -96,7 +99,7 @@ pub async fn capabilities(State(c): State<Shared>) -> Json<Capabilities> {
         content_types: CONTENT_TYPES.map(String::from).into(),
         strip_effects: STRIP_EFFECTS
             .iter()
-            .filter(|e| **e != "scene")
+            .filter(|e| lw_on || **e != "scene")
             .map(|e| (*e).to_string())
             .collect(),
         panel: PanelSize {
@@ -105,7 +108,8 @@ pub async fn capabilities(State(c): State<Shared>) -> Json<Capabilities> {
         },
         strip_leds: 46,
         fans: 2,
-        api_version: 1,
+        api_version: 2,
+        living_window: true,
         unit_id: c.cfg.unit_id.clone(),
     })
 }
