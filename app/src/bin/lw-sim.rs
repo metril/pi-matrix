@@ -5,7 +5,7 @@ use image::{Delay, Frame};
 use pi_matrix::lw::sim_look::{input_from_state, led_look, raw_look, sheet, still_from_start, Run};
 use std::path::PathBuf;
 
-const USAGE: &str = "usage:\n  lw-sim render --scene <id> [--world skyline] [--state s.json] [--t 5] [--zoom 8] [--look raw|led] [--gif --frames N] [--seed N] --out x.png\n  lw-sim sheet [--diff] [--zoom 3] --out sheet.png";
+const USAGE: &str = "usage:\n  lw-sim render --scene <id> [--world skyline] [--state s.json] [--t 5] [--zoom 8] [--look raw|led] [--gif --frames N] [--seed N] --out x.png\n  lw-sim sheet [--diff] [--zoom 3] --out sheet.png\n  lw-sim bench [--scene <label>] [--frames 3000]";
 
 struct Args(Vec<String>);
 
@@ -30,6 +30,20 @@ fn run() -> Result<(), String> {
     let mut it = std::env::args().skip(1);
     let cmd = it.next().ok_or(USAGE)?;
     let a = Args(it.collect());
+    if cmd == "bench" {
+        let frames: usize = a.num("--frames", 3000)?;
+        println!("{:<22} {:>9} {:>9}", "scene", "p50 us", "p99 us");
+        for (label, scene, state) in pi_matrix::lw::sim_look::BENCH {
+            if a.val("--scene").is_some_and(|s| s != *label) {
+                continue;
+            }
+            match pi_matrix::lw::sim_look::bench(scene, state, frames) {
+                Ok((p50, p99)) => println!("{label:<22} {p50:>9} {p99:>9}"),
+                Err(e) => println!("{label:<22} skipped: {e}"),
+            }
+        }
+        return Ok(());
+    }
     let out = PathBuf::from(a.val("--out").ok_or("--out required")?);
     match cmd.as_str() {
         "sheet" => {
