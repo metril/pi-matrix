@@ -618,6 +618,8 @@ pub struct LwFloor {
     pub night: f64,
     /// Chroma boost for lifted pixels (1.0-2.0, default 1.0).
     pub chroma_boost: f64,
+    /// Spread dark pixels over `floor..floor+spread` instead of clamping (0-0.3, default 0).
+    pub spread: f64,
 }
 
 impl Default for LwFloor {
@@ -626,6 +628,7 @@ impl Default for LwFloor {
             day: 0.50,
             night: 0.22,
             chroma_boost: 1.6,
+            spread: 0.0,
         }
     }
 }
@@ -645,6 +648,15 @@ impl Validate for LwFloor {
         }
         if !(self.chroma_boost.is_finite() && (1.0..=2.0).contains(&self.chroma_boost)) {
             return Err(FieldError::new("chroma_boost", "must be 1 to 2"));
+        }
+        if !(self.spread.is_finite() && (0.0..=0.3).contains(&self.spread)) {
+            return Err(FieldError::new("spread", "must be 0 to 0.3"));
+        }
+        // The remap targets lightness up to floor + spread; keep it inside OKLab L < 1.
+        for (f, v) in [("day", self.day), ("night", self.night)] {
+            if v + self.spread > 0.95 {
+                return Err(FieldError::new(f, "floor + spread must be at most 0.95"));
+            }
         }
         Ok(())
     }
@@ -908,6 +920,22 @@ mod tests {
         for bad in [0.99, 2.01, f64::NAN, f64::INFINITY] {
             s.floor.chroma_boost = bad;
             assert_eq!(s.validate().unwrap_err().field, "floor.chroma_boost");
+        }
+        s.floor = LwFloor::default();
+        s.floor.day = 0.8;
+        s.floor.spread = 0.2;
+        assert_eq!(s.validate().unwrap_err().field, "floor.day");
+        s.floor.spread = 0.1;
+        assert!(s.validate().is_ok());
+        s.floor = LwFloor::default();
+        s.floor.chroma_boost = 1.6;
+        assert!(!serde_json::to_string(&s).unwrap().contains("floor"));
+        s.floor.spread = 0.1;
+        assert!(serde_json::to_string(&s).unwrap().contains("spread"));
+        assert!(s.validate().is_ok());
+        for bad in [-0.01, 0.31, f64::NAN, f64::INFINITY] {
+            s.floor.spread = bad;
+            assert_eq!(s.validate().unwrap_err().field, "floor.spread");
         }
     }
 
