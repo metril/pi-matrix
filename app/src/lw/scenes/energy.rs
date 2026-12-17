@@ -56,9 +56,10 @@ pub struct EnergyUps {
     /// Up to 5 characters.
     pub name: String,
     /// Load %, drives the small bar (REF `EUPS[i][1]`).
-    pub load_pct: f64,
-    /// Charge 0..1 (REF 1.0 unless on battery).
-    pub charge: f64,
+    /// `None` (no sensor): no load tick.
+    pub load_pct: Option<f64>,
+    /// Charge 0..1 (REF 1.0 unless on battery); `None`: empty battery shell, no fill.
+    pub charge: Option<f64>,
     pub on_battery: bool,
     /// REF demo: on-battery charge drains 0.3 per 30 s from `charge` (runtime shows `charge` as is).
     pub demo_drain: bool,
@@ -122,8 +123,8 @@ impl EnergyView {
                     let onb = outage && i < 3;
                     EnergyUps {
                         name: n.into(),
-                        load_pct: l,
-                        charge: if onb { 0.7 } else { 1.0 },
+                        load_pct: Some(l),
+                        charge: Some(if onb { 0.7 } else { 1.0 }),
                         on_battery: onb,
                         demo_drain: onb,
                     }
@@ -155,8 +156,8 @@ impl EnergyView {
             .take(5)
             .map(|u| EnergyUps {
                 name: u.name.chars().take(5).collect::<String>().to_uppercase(),
-                load_pct: u.load_pct.unwrap_or(0.0),
-                charge: clamp(u.charge_pct.unwrap_or(100.0) / 100.0, 0.0, 1.0),
+                load_pct: u.load_pct,
+                charge: u.charge_pct.map(|c| clamp(c / 100.0, 0.0, 1.0)),
                 on_battery: u.on_battery == Some(true),
                 demo_drain: false,
             })
@@ -234,6 +235,86 @@ fn mote(cv: &mut Canvas, s: &str, x: f64, y: f64, c: Rgb, align: Align) {
     );
 }
 
+/// Label under each segment: (text, x). Never straddles the panel seam; the full label is
+/// moved (in its segment, else nearest free slot) before any shorter form is used; the
+/// `"<label> <watts>"` form is only an upgrade where it fits its own segment.
+fn place_labels(circuits: &[EnergyCircuit], edges: &[(f64, f64)]) -> Vec<Option<(String, f64)>> {
+    let n = edges.len();
+    let seg = |i: usize| {
+        let (x0, e1) = edges[i];
+        (x0, e1 - if i < n - 1 { 1.0 } else { 0.0 })
+    };
+    let straddles = |c: f64, lw: f64| c <= 63.0 && c + lw >= 65.0;
+    let free = |c: f64, lw: f64, used: &[(f64, f64)]| {
+        !used
+            .iter()
+            .any(|&(u0, u1)| c < u1 + 2.0 && c + lw > u0 - 2.0)
+    };
+    let inside = |x0: f64, x1: f64, lw: f64| {
+        let mut v = vec![
+            x0 + (((x1 - x0) - lw) as i64 >> 1) as f64,
+            63.0 - lw,
+            65.0,
+            x0,
+            x1 - lw,
+        ];
+        v.retain(|&c| c >= x0 && c + lw <= x1);
+        v
+    };
+    let mut out: Vec<Option<(String, f64)>> = vec![None; n];
+    let mut used: Vec<(f64, f64)> = Vec::new();
+    for i in 0..n {
+        let (x0, x1) = seg(i);
+        let c = &circuits[i];
+        'lab: for (k, o) in c.labels.iter().enumerate() {
+            let lw = measure(FontId::Mote, o, 1) as f64;
+            let mut cands = inside(x0, x1, lw);
+            if k == 0 && x1 - x0 >= 8.0 {
+                let mid = (x0 + x1) / 2.0 - lw / 2.0;
+                let mut ov: Vec<f64> = (1..=(127.0 - lw) as i64).map(|c| c as f64).collect();
+                ov.sort_by(|a, b| (a - mid).abs().total_cmp(&(b - mid).abs()));
+                cands.extend(ov);
+            }
+            for cx0 in cands {
+                if !straddles(cx0, lw) && free(cx0, lw, &used) {
+                    used.push((cx0, cx0 + lw));
+                    out[i] = Some((o.clone(), cx0));
+                    break 'lab;
+                }
+            }
+        }
+    }
+    // Upgrade to "<label> <watts>" where it fits inside its own segment.
+    for i in 0..n {
+        let (x0, x1) = seg(i);
+        let c = &circuits[i];
+        let (Some(f), Some((cur, cx))) = (c.labels.first(), out[i].clone()) else {
+            continue;
+        };
+        if &cur != f {
+            continue;
+        }
+        let o = format!("{} {}", f, m::round(c.w) as i64);
+        let lw = measure(FontId::Mote, &o, 1) as f64;
+        let me = measure(FontId::Mote, &cur, 1) as f64;
+        let others: Vec<(f64, f64)> = used
+            .iter()
+            .copied()
+            .filter(|&u| u != (cx, cx + me))
+            .collect();
+        if let Some(nx) = inside(x0, x1, lw)
+            .into_iter()
+            .find(|&nx| !straddles(nx, lw) && free(nx, lw, &others))
+        {
+            for u in used.iter_mut().filter(|u| **u == (cx, cx + me)) {
+                *u = (nx, nx + lw);
+            }
+            out[i] = Some((o, nx));
+        }
+    }
+    out
+}
+
 /// REF `scenes.energy.draw`.
 pub fn render(cv: &mut Canvas, t: f64, v: &EnergyView) {
     let (tot, out) = (v.total_w, v.outage);
@@ -291,6 +372,7 @@ pub fn render(cv: &mut Canvas, t: f64, v: &EnergyView) {
             edges.push((bxa + w0, bxa + m::round(bw * acc / nrg)));
         }
     }
+    let slots = place_labels(&v.circuits, &edges);
     for (i, &(e0, e1)) in edges.iter().enumerate() {
         let x0 = e0;
         let x1 = e1 - if i < n - 1 { 1.0 } else { 0.0 };
@@ -304,28 +386,15 @@ pub fn render(cv: &mut Canvas, t: f64, v: &EnergyView) {
             scl(cc, 0.55 * dim),
             1.0,
         );
-        // Label under the segment, never straddling the panel seam.
-        let sw = x1 - x0;
-        let mut opts: Vec<String> = Vec::new();
-        if let Some(f) = v.circuits[i].labels.first() {
-            opts.push(format!("{} {}", f, m::round(v.circuits[i].w) as i64));
-        }
-        opts.extend(v.circuits[i].labels.iter().cloned());
-        'lab: for o in &opts {
-            let lw = measure(FontId::Mote, o, 1) as f64;
-            for cx0 in [x0 + ((sw - lw) as i64 >> 1) as f64, 63.0 - lw, 65.0] {
-                if cx0 >= x0 && cx0 + lw <= x1 && !(cx0 <= 63.0 && cx0 + lw >= 65.0) {
-                    mote(
-                        cv,
-                        o,
-                        cx0,
-                        bya + bh as f64 + 2.0,
-                        scl(cc, 0.95),
-                        Align::Left,
-                    );
-                    break 'lab;
-                }
-            }
+        if let Some((o, cx0)) = &slots[i] {
+            mote(
+                cv,
+                o,
+                *cx0,
+                bya + bh as f64 + 2.0,
+                scl(cc, 0.95),
+                Align::Left,
+            );
         }
         if i < n - 1 {
             cv.vl(x1, bya, bh, BLACK, 1.0);
@@ -390,11 +459,13 @@ pub fn render(cv: &mut Canvas, t: f64, v: &EnergyView) {
     for (i, u) in v.ups.iter().take(5).enumerate() {
         let bx = UPS_X[i];
         let onb = u.on_battery;
-        let lvl = if onb && u.demo_drain {
-            u.charge - ((t % 30.0) / 30.0) * 0.3
-        } else {
-            u.charge
-        };
+        let lvl = u.charge.map(|c| {
+            if onb && u.demo_drain {
+                c - ((t % 30.0) / 30.0) * 0.3
+            } else {
+                c
+            }
+        });
         let bc = if onb {
             if blink {
                 p::WARN
@@ -416,22 +487,26 @@ pub fn render(cv: &mut Canvas, t: f64, v: &EnergyView) {
         cv.rect(bx, 57.0, 10, 6, shell, 1.0);
         cv.rect(bx + 1.0, 58.0, 8, 4, hex("#14203a"), 1.0);
         cv.rect(bx + 10.0, 59.0, 1, 2, shell, 1.0);
-        cv.rect(
-            bx + 1.0,
-            58.0,
-            (m::round(8.0 * lvl) as i32).max(1),
-            4,
-            bc,
-            1.0,
-        );
-        let r = (m::round(5.0 * u.load_pct / 50.0) as i32).clamp(0, 5);
-        cv.vl(
-            bx + 12.0,
-            (62 - r) as f64,
-            r.max(1),
-            if onb { p::WARN } else { p::TEXT2 },
-            1.0,
-        );
+        if let Some(lvl) = lvl {
+            cv.rect(
+                bx + 1.0,
+                58.0,
+                (m::round(8.0 * lvl) as i32).max(1),
+                4,
+                bc,
+                1.0,
+            );
+        }
+        if let Some(lp) = u.load_pct {
+            let r = (m::round(5.0 * lp / 50.0) as i32).clamp(0, 5);
+            cv.vl(
+                bx + 12.0,
+                (62 - r) as f64,
+                r.max(1),
+                if onb { p::WARN } else { p::TEXT2 },
+                1.0,
+            );
+        }
     }
     mote(
         cv,
@@ -508,6 +583,110 @@ impl Scene for EnergyScene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn view_with(labels: &[&str], ws: &[f64]) -> EnergyView {
+        let mut v = EnergyView::from_ref("normal");
+        v.circuits = labels
+            .iter()
+            .zip(ws)
+            .map(|(l, &w)| EnergyCircuit {
+                labels: label_options(l),
+                w,
+            })
+            .collect();
+        v.total_w = ws.iter().sum();
+        v
+    }
+
+    fn edges_of(v: &EnergyView) -> Vec<(f64, f64)> {
+        let nrg: f64 = v.circuits.iter().map(|c| c.w).sum();
+        let (mut acc, mut e) = (0.0, vec![]);
+        for c in &v.circuits {
+            let w0 = m::round(124.0 * acc / nrg);
+            acc += c.w;
+            e.push((2.0 + w0, 2.0 + m::round(124.0 * acc / nrg)));
+        }
+        e
+    }
+
+    #[test]
+    fn labels_never_truncated_or_on_seam() {
+        use crate::lw::gfx::font::{seamlog_start, seamlog_take};
+        let sets: [&[&str]; 4] = [
+            &["SRV1", "SRV2", "DSK1", "DSK2", "APC"],
+            &["TV", "APPL", "SRV2", "DSK1", "SRV1"],
+            &["WWWWW"; 5],
+            &["SRV2", "WWWWW", "APPL", "TV", "DSK2"],
+        ];
+        let weights: [[f64; 5]; 6] = [
+            [200.0; 5],
+            [542.0, 303.0, 220.0, 273.0, 109.0],
+            [1.0, 900.0, 1.0, 900.0, 1.0],
+            [900.0, 50.0, 900.0, 50.0, 900.0],
+            [100.0, 100.0, 400.0, 100.0, 100.0],
+            [300.0, 300.0, 5.0, 300.0, 300.0],
+        ];
+        for set in sets {
+            for ws in weights {
+                for n in 1..=5 {
+                    let v = view_with(&set[..n], &ws[..n]);
+                    let slots = place_labels(&v.circuits, &edges_of(&v));
+                    let edges = edges_of(&v);
+                    // Five wide labels cannot physically fit side by side in 124 px.
+                    let need: f64 = set[..n]
+                        .iter()
+                        .map(|l| measure(FontId::Mote, &l.to_uppercase(), 1) as f64 + 2.0)
+                        .sum();
+                    let crowded = need > 120.0;
+                    for (i, s) in slots.iter().enumerate() {
+                        // Slivers (< 12 px) may be left unlabelled or abbreviated.
+                        let sliver = crowded || edges[i].1 - edges[i].0 < 12.0;
+                        let Some((o, x)) = s else {
+                            assert!(sliver, "{set:?} {ws:?} {i}");
+                            continue;
+                        };
+                        let full = set[i].to_uppercase();
+                        assert!(
+                            sliver || *o == full || o.starts_with(&format!("{full} ")),
+                            "{set:?} {ws:?} n={n}: {o}"
+                        );
+                        let lw = measure(FontId::Mote, o, 1) as f64;
+                        assert!(*x + lw <= 64.0 || *x >= 64.0, "{set:?} {ws:?}: {o} at {x}");
+                    }
+                    seamlog_start();
+                    let mut cv = Canvas::new();
+                    render(&mut cv, 1.0, &v);
+                    assert!(seamlog_take().is_empty(), "{set:?} {ws:?} n={n}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ups_nulls_hide_cleanly() {
+        use crate::lw::gfx::font::{seamlog_start, seamlog_take};
+        let names = ["USV1", "USV2", "UHOME", "UWS1", "UWS2"];
+        for mask in 0..8u8 {
+            let mut v = EnergyView::from_ref("normal");
+            v.ups = names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| EnergyUps {
+                    name: n.to_string(),
+                    load_pct: (mask & 1 == 0 || i % 2 == 0).then_some(30.0),
+                    charge: (mask & 2 == 0 || i % 2 == 1).then_some(0.8),
+                    on_battery: mask & 4 != 0 && i == 0,
+                    demo_drain: false,
+                })
+                .collect();
+            v.outage = mask & 4 != 0;
+            v.outage_line = String::new();
+            seamlog_start();
+            let mut cv = Canvas::new();
+            render(&mut cv, 1.0, &v);
+            assert!(seamlog_take().is_empty(), "mask {mask}");
+        }
+    }
 
     #[test]
     fn strip_flash_rate_is_capped() {

@@ -539,8 +539,8 @@ fn seam_guard() {
                 v.ups = (0..5)
                     .map(|_| EnergyUps {
                         name: "WWWWW".into(),
-                        load_pct: 100.0,
-                        charge: 0.5,
+                        load_pct: Some(100.0),
+                        charge: Some(0.5),
                         on_battery: true,
                         demo_drain: false,
                     })
