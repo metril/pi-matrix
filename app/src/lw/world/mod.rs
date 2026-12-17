@@ -1,9 +1,31 @@
-//! World layer (sky, weather backdrop).
+//! World layer: the 20 backdrops, their shared helpers and the REF `worldFrame` pipeline.
 
+pub mod alpine;
+pub mod aurora;
+pub mod coast;
+pub mod common;
+pub mod coral;
+pub mod desert;
+pub mod evfx;
+pub mod farm;
+pub mod flow;
+pub mod forest;
+pub mod harbor;
+pub mod lakeside;
+pub mod lamp;
+pub mod marsh;
+pub mod orbit;
+pub mod rail;
+pub mod reef;
 pub mod skyline;
+pub mod snowvillage;
+pub mod terrace;
+pub mod tide;
+pub mod weave;
 
-use super::events::{EvQ, EvState};
-use super::gfx::canvas::Canvas;
+use super::events::ev_tick;
+pub use super::events::{Act, EvDef, EvQ, EvState};
+use super::gfx::canvas::{bayer, Canvas, H, W};
 use super::gfx::color::clamp;
 use super::m;
 use super::rng::Rand;
@@ -88,14 +110,174 @@ pub fn wnorm(s: &WorldIn) -> WorldOpts {
 
 /// REF `c.s` fields the world layer reads.
 #[derive(Clone, Copy, Default)]
-pub struct WorldCtx {
+pub struct WorldCtx<'a> {
+    /// REF `nightPlaylist`: amber LUT, night-capable events only, x3 means.
     pub night_playlist: bool,
+    /// REF `pauseEvents`: timers and the running event freeze.
+    pub paused: bool,
+    /// REF `eventRate === 'demo'`.
+    pub demo: bool,
+    /// REF `forceEvent`: starts that event once per value change, ignoring `ok` and cool-down.
+    pub force: Option<&'a str>,
+    /// REF `triggerEvent`: any change of value fires a random event (the first value is a baseline).
+    pub trigger: Option<u64>,
 }
 
-#[derive(Default)]
+/// Per-frame inputs of a world draw. `ev` = crypto stream (`u()`), `amb` = `Math.random` (`frac()`).
+pub struct Fx<'a> {
+    pub t: f64,
+    /// Raw frame step (REF `c.dt`); worlds clamp it themselves (`min(0.1, dt)`).
+    pub dt: f64,
+    pub ev: &'a mut dyn Rand,
+    pub amb: &'a mut dyn Rand,
+    /// The running event (REF `evOf`); `None` during the future blend and while idle.
+    pub act: Option<&'a Act>,
+}
+
+impl Fx<'_> {
+    /// REF `evOf(c, id)`.
+    pub fn ev_of(&self, id: &str) -> Option<&Act> {
+        self.act.filter(|a| a.id == id)
+    }
+}
+
+/// One of the 20 worlds. Event hooks dispatch on `a.id`.
+pub trait World: Send {
+    fn id(&self) -> &'static str;
+    /// `false` while a world is still a stub; parity skips its scenarios.
+    fn ported(&self) -> bool {
+        true
+    }
+    fn draw(&mut self, cv: &mut Canvas, f: &mut Fx, o: &WorldOpts);
+    /// REF `EVD[id]`.
+    fn events(&self) -> &'static [EvDef] {
+        &[]
+    }
+    /// REF `d.start(e, q, c)`: set `a.dir`/`a.dur`/`a.skip` and `a.ext`; draws only `ev`.
+    fn ev_start(&mut self, _a: &mut Act, _q: &EvQ, _ev: &mut dyn Rand) {}
+    /// REF `d.draw(e, q, c)`, clipped to x 0..95 by the caller. `a` is mutable (flocks step here).
+    fn ev_draw(&mut self, _cv: &mut Canvas, _a: &mut Act, _q: &EvQ, _f: &mut Fx) {}
+    /// REF `d.end(e, q, c)` (called after the event is cleared).
+    fn ev_end(&mut self, _a: &Act) {}
+}
+
+pub struct WorldMeta {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub how: &'static str,
+}
+
+pub const WORLD_IDS: [&str; 20] = [
+    "skyline",
+    "lakeside",
+    "coast",
+    "forest",
+    "desert",
+    "snowvillage",
+    "harbor",
+    "farm",
+    "orbit",
+    "reef",
+    "tide",
+    "coral",
+    "weave",
+    "flow",
+    "lamp",
+    "alpine",
+    "rail",
+    "terrace",
+    "marsh",
+    "aurora",
+];
+
+const fn meta(id: &'static str, name: &'static str, how: &'static str) -> WorldMeta {
+    WorldMeta { id, name, how }
+}
+
+pub const WORLD_META: [WorldMeta; 20] = [
+    meta("skyline", "Skyline", "Wind slants the rain and bends chimney smoke; windows glow when lights are on"),
+    meta("lakeside", "Lakeside", "Rain rings the lake, wind ruffles the mirror, the cabin window glows"),
+    meta("coast", "Coast", "Wind builds the waves; the lighthouse beam sweeps at night; gulls by day"),
+    meta("forest", "Forest", "Chimney smoke leans with the wind; fireflies drift on warm, clear nights"),
+    meta("desert", "Desert", "Heat shimmer by day, milky way by night; wind rolls the tumbleweed"),
+    meta("snowvillage", "Snow village", "Snow piles up on the roofs; windows glow and chimney puffs lean downwind"),
+    meta("harbor", "Harbor", "Rain dimples the water; the bridge light string reflects at night"),
+    meta("farm", "Farm", "Wind turns the windmill and ripples the wheat; barn lights come on at dusk"),
+    meta("orbit", "Orbit", "The terminator follows the time of day; storms flash, cities glow on the night side"),
+    meta("reef", "Reef", "Sun rays follow the sun; rain rings the surface, wind bends the kelp, plankton glows at night"),
+    meta("tide", "Plasma Tide", "Wind sets plasma speed and scale; clouds lift the bands; rain and snow fall through it"),
+    meta("coral", "Reaction Script", "Weather picks the pattern (spots, labyrinth, worms, holes); wind leans the stripes"),
+    meta("weave", "Truchet Weave", "Wind flips the tiles; weather sets tile style and size; three dots run the paths"),
+    meta("flow", "Wind Field", "Particles ride a curl-noise wind; speed tracks wind, weather adds streaks or flakes"),
+    meta("lamp", "Glow Lamp", "Metaballs rise and fall; wind speeds and splits them; lights add an ember bed"),
+    meta("alpine", "Alpine Pass", "Alpenglow lights the peaks at dusk; wind sways the gondola, snow blows off the ridges"),
+    meta("rail", "Prairie Line", "Wind ripples the wheat and sways the wires; anvil clouds build ahead of rain"),
+    meta("terrace", "Rice Terraces", "Paddies mirror the sky; wind ripples them, rain makes rings, cloud fills the valley"),
+    meta("marsh", "Boardwalk Marsh", "Reeds bend with the wind, rain rings the channel, the lantern reflects in the water"),
+    meta("aurora", "Taiga Aurora", "Aurora shows below -6 degrees of sun; wind speeds the folds, overcast hides it"),
+];
+
+/// A fresh instance of world `id`.
+pub fn make_world(id: &str) -> Option<Box<dyn World>> {
+    Some(match id {
+        "skyline" => Box::new(skyline::Skyline::new()),
+        "lakeside" => Box::new(lakeside::Lakeside::new()),
+        "coast" => Box::new(coast::Coast::new()),
+        "forest" => Box::new(forest::Forest::new()),
+        "desert" => Box::new(desert::Desert::new()),
+        "snowvillage" => Box::new(snowvillage::Snowvillage::new()),
+        "harbor" => Box::new(harbor::Harbor::new()),
+        "farm" => Box::new(farm::Farm::new()),
+        "orbit" => Box::new(orbit::Orbit::new()),
+        "reef" => Box::new(reef::Reef::new()),
+        "tide" => Box::new(tide::Tide::new()),
+        "coral" => Box::new(coral::Coral::new()),
+        "weave" => Box::new(weave::Weave::new()),
+        "flow" => Box::new(flow::Flow::new()),
+        "lamp" => Box::new(lamp::Lamp::new()),
+        "alpine" => Box::new(alpine::Alpine::new()),
+        "rail" => Box::new(rail::Rail::new()),
+        "terrace" => Box::new(terrace::Terrace::new()),
+        "marsh" => Box::new(marsh::Marsh::new()),
+        "aurora" => Box::new(aurora::Aurora::new()),
+        _ => return None,
+    })
+}
+
+/// Event ids of one world (empty for unknown ids and for worlds not ported yet).
+pub fn world_events(id: &str) -> Vec<&'static str> {
+    make_world(id).map_or_else(Vec::new, |w| w.events().iter().map(|d| d.id).collect())
+}
+
+/// Every event id of every world, in world order.
+pub fn event_ids() -> Vec<&'static str> {
+    WORLD_IDS.iter().flat_map(|w| world_events(w)).collect()
+}
+
+/// One mounted world: the instance, its future-blend twin, the event scheduler and scratch buffers.
 pub struct WorldState {
-    pub w: skyline::WState,
+    pub world: Box<dyn World>,
+    fut: Option<Box<dyn World>>,
     pub ev: Option<EvState>,
+    futbuf: Vec<u8>,
+}
+
+impl WorldState {
+    /// Unknown ids fall back to the skyline.
+    pub fn new(id: &str) -> Self {
+        WorldState {
+            world: make_world(id).unwrap_or_else(|| Box::new(skyline::Skyline::new())),
+            fut: None,
+            ev: None,
+            futbuf: vec![0; W * H * 3],
+        }
+    }
+}
+
+impl Default for WorldState {
+    fn default() -> Self {
+        Self::new("skyline")
+    }
 }
 
 pub fn hsh(n: f64) -> f64 {
@@ -123,8 +305,8 @@ pub fn wfbm(x: f64, y: f64) -> f64 {
         + wnoise(x * 4.3 + 9.1, y * 4.3 + 3.7) * 0.15
 }
 
-/// REF `worldFrame` for the skyline world (no +3h future blend; events never fire yet).
-/// `ev` = crypto stream (`rU`), `amb` = `Math.random` stream.
+/// REF `worldFrame`: evTick, world draw, +3 h future blend (x 88..W, Bayer dither over 16 px),
+/// event draw (clipped to x 0..95), amber LUT. `ev` = crypto stream, `amb` = `Math.random` stream.
 #[allow(clippy::too_many_arguments)]
 pub fn world_frame(
     cv: &mut Canvas,
@@ -136,17 +318,65 @@ pub fn world_frame(
     ev: &mut dyn Rand,
     amb: &mut dyn Rand,
 ) {
-    if st.ev.is_none() {
-        let q = EvQ {
-            day: o.tod == Tod::Day,
-            dusk: o.tod == Tod::Dusk,
-            night: o.tod == Tod::Night,
-            storm: o.wx == Wx::Storm,
-            clear: o.wx == Wx::Clear,
+    let q = EvQ::new(o, t, dt, ctx.night_playlist);
+    ev_tick(&mut st.ev, &mut *st.world, &q, ctx, dt, ev);
+    {
+        let act = st.ev.as_ref().and_then(|s| s.act.as_ref());
+        let mut f = Fx {
+            t,
+            dt,
+            ev: &mut *ev,
+            amb: &mut *amb,
+            act,
         };
-        st.ev = Some(EvState::new(t, &q, ctx.night_playlist, ev));
+        st.world.draw(cv, &mut f, o);
     }
-    skyline::draw_world(cv, &mut st.w, o, t, dt, amb, None);
+    if let Some(fx) = o.fx {
+        let id = st.world.id();
+        let fut = st
+            .fut
+            .get_or_insert_with(|| make_world(id).expect("world id"));
+        let mut o2 = *o;
+        o2.wx = fx;
+        o2.fx = None;
+        if let Some(fw) = o.fwind {
+            o2.wind = fw;
+        }
+        cv.render_to(&mut st.futbuf, |cv| {
+            cv.clr();
+            cv.set_clip(88.0, 0.0, (W - 88) as f64, H as f64);
+            let mut f = Fx {
+                t,
+                dt,
+                ev: &mut *ev,
+                amb: &mut *amb,
+                act: None,
+            };
+            fut.draw(cv, &mut f, &o2);
+            cv.no_clip();
+        });
+        for x in 88..W {
+            let r = f64::min(1.0, (x - 88) as f64 / 16.0);
+            for y in 0..H {
+                if bayer(x as i32, y as i32) < r {
+                    let i = (y * W + x) * 3;
+                    cv.fb[i..i + 3].copy_from_slice(&st.futbuf[i..i + 3]);
+                }
+            }
+        }
+    }
+    if let Some(a) = st.ev.as_mut().and_then(|s| s.act.as_mut()) {
+        cv.set_clip(0.0, 0.0, 95.0, H as f64);
+        let mut f = Fx {
+            t,
+            dt,
+            ev: &mut *ev,
+            amb: &mut *amb,
+            act: None,
+        };
+        st.world.ev_draw(cv, a, &q, &mut f);
+        cv.no_clip();
+    }
     if ctx.night_playlist {
         amber_lut(cv);
     }

@@ -86,6 +86,15 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
             SceneInput::Night(n)
         }
         "weather" => SceneInput::Weather(WeatherCtx {
+            world_id: v["world"]
+                .as_str()
+                .and_then(|w| {
+                    crate::lw::world::WORLD_IDS
+                        .iter()
+                        .copied()
+                        .find(|i| *i == w)
+                })
+                .unwrap_or(""),
             world: WorldIn {
                 tod: opt(v, "tod", parse_tod)?,
                 wx: opt(v, "wx", parse_wx)?,
@@ -97,6 +106,7 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
             },
             clock: clock_cfg(v),
             ov: None,
+            ..WeatherCtx::default()
         }),
         "washer" => {
             if v["raw"].is_object() {
