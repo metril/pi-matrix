@@ -1,5 +1,8 @@
 //! Living Window: offline core (framebuffer, worlds, scenes) ported from `app/lw-ref/matrix-sim.js`.
 
+pub mod data;
+pub mod director;
+pub mod ephem;
 pub mod events;
 pub mod gfx;
 pub mod m;
@@ -9,4 +12,79 @@ pub mod rng;
 pub mod scenes;
 #[cfg(feature = "sim")]
 pub mod sim_look;
+pub mod testcards;
+pub mod time;
 pub mod world;
+
+use crate::models::LwSettings;
+use crate::pages::LocalTime;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::time::Instant;
+use utoipa::ToSchema;
+
+pub use data::LwData;
+pub use director::Director;
+pub use time::TimeStatus;
+
+/// Built-in playlists the Director understands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LwPlaylist {
+    Auto,
+    Home,
+    Night,
+}
+
+/// What the Director is asked to show.
+#[derive(Clone, PartialEq, Debug)]
+pub enum LwMode {
+    Playlist(LwPlaylist),
+    TestCard { id: String, until: Instant },
+}
+
+/// One-shot control request; applied once per sequence number.
+#[derive(Clone, PartialEq, Debug)]
+pub enum LwControl {
+    NextScene,
+    Show { scene: String, hold_s: u32 },
+    TestCard { id: String, hold_s: u32 },
+    Release,
+}
+
+/// Everything the Director reads besides the clock.
+#[derive(Clone, Debug)]
+pub struct LwInputs {
+    pub settings: LwSettings,
+    pub data: Arc<LwData>,
+    /// Bumped whenever `data` or `settings` change.
+    pub rev: u64,
+    pub time: TimeStatus,
+    pub control: Option<(u64, LwControl)>,
+}
+
+/// Wall clock for one frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Wall {
+    pub utc_s: f64,
+    pub local: LocalTime,
+}
+
+/// Director output for one frame.
+#[derive(Clone, Debug)]
+pub struct LwOut {
+    /// Ambient strip colours; `None` leaves the strip to its own effect.
+    pub strip: Option<[[u8; 3]; crate::render::STRIP_LEDS]>,
+    /// Multiplies panel brightness before the power limiter.
+    pub brightness_scale: f32,
+}
+
+/// Published at 1 Hz; shown in `/state`.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+pub struct LwStatus {
+    pub scene: String,
+    pub world: Option<String>,
+    pub playlist: String,
+    pub render_us_p50: u32,
+    pub render_us_p99: u32,
+    pub brightness_scale: f32,
+}

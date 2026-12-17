@@ -53,7 +53,7 @@ pub const MAX_TEXT_CHARS: usize = 200;
 /// Serialized `type` tags of `Content`, in declaration order (checked by a unit test).
 pub const CONTENT_TYPES: [&str; 6] = ["blank", "solid", "text", "test_pattern", "page", "playlist"];
 /// Serialized names of `StripEffect`, in declaration order (checked by a unit test).
-pub const STRIP_EFFECTS: [&str; 3] = ["solid", "rainbow", "breathe"];
+pub const STRIP_EFFECTS: [&str; 4] = ["solid", "rainbow", "breathe", "scene"];
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -221,6 +221,8 @@ pub enum StripEffect {
     Solid,
     Rainbow,
     Breathe,
+    /// Driven by the Living Window scene; falls back to `Solid` otherwise.
+    Scene,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
@@ -490,6 +492,134 @@ pub struct Settings {
     pub fans: [FanSettings; 2],
     pub power: PowerSettings,
     pub update: UpdateSettings,
+    #[serde(skip_serializing_if = "LwSettings::is_default")]
+    pub living_window: LwSettings,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Debug)]
+pub struct LwSite {
+    /// -90..90
+    pub lat: f64,
+    /// -180..180
+    pub lon: f64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum LwColon {
+    Steady,
+    Blink,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case", default)]
+pub struct LwClock {
+    pub h12: bool,
+    pub seconds: bool,
+    pub lead0: bool,
+    pub colon: LwColon,
+}
+
+impl Default for LwClock {
+    fn default() -> Self {
+        Self {
+            h12: true,
+            seconds: false,
+            lead0: false,
+            colon: LwColon::Steady,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case", default)]
+pub struct LwNight {
+    /// "HH:MM", local time.
+    pub start: String,
+    /// "HH:MM", local time.
+    pub end: String,
+    /// 1-100
+    pub brightness_pct: u8,
+}
+
+impl Default for LwNight {
+    fn default() -> Self {
+        Self {
+            start: "21:30".into(),
+            end: "07:00".into(),
+            brightness_pct: 15,
+        }
+    }
+}
+
+fn valid_hhmm(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 5
+        && b[2] == b':'
+        && b[..2].iter().chain(&b[3..]).all(u8::is_ascii_digit)
+        && s[..2].parse::<u8>().is_ok_and(|h| h < 24)
+        && s[3..].parse::<u8>().is_ok_and(|m| m < 60)
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LwTempUnit {
+    #[default]
+    C,
+    F,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+#[serde(rename_all = "snake_case", default)]
+pub struct LwSettings {
+    pub enabled: bool,
+    pub site: Option<LwSite>,
+    pub clock: LwClock,
+    pub night: LwNight,
+    pub temp_unit: LwTempUnit,
+}
+
+impl Default for LwSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            site: None,
+            clock: LwClock::default(),
+            night: LwNight::default(),
+            temp_unit: LwTempUnit::C,
+        }
+    }
+}
+
+impl LwSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Validate for LwSettings {
+    fn validate(&self) -> Result<(), FieldError> {
+        if let Some(s) = &self.site {
+            if !(-90.0..=90.0).contains(&s.lat) {
+                return Err(FieldError::new("site.lat", "must be -90 to 90"));
+            }
+            if !(-180.0..=180.0).contains(&s.lon) {
+                return Err(FieldError::new("site.lon", "must be -180 to 180"));
+            }
+        }
+        for (f, v) in [
+            ("night.start", &self.night.start),
+            ("night.end", &self.night.end),
+        ] {
+            if !valid_hhmm(v) {
+                return Err(FieldError::new(f, "must be HH:MM"));
+            }
+        }
+        if !(1..=100).contains(&self.night.brightness_pct) {
+            return Err(FieldError::new("night.brightness_pct", "must be 1-100"));
+        }
+        Ok(())
+    }
 }
 
 impl Settings {
@@ -505,7 +635,10 @@ impl Validate for Settings {
         for (i, f) in self.fans.iter().enumerate() {
             f.validate().map_err(|e| e.under(&format!("fans[{i}]")))?;
         }
-        self.power.validate().map_err(|e| e.under("power"))
+        self.power.validate().map_err(|e| e.under("power"))?;
+        self.living_window
+            .validate()
+            .map_err(|e| e.under("living_window"))
     }
 }
 
@@ -723,6 +856,7 @@ mod name_tests {
                 StripEffect::Solid => 0,
                 StripEffect::Rainbow => 1,
                 StripEffect::Breathe => 2,
+                StripEffect::Scene => 3,
             }
         }
         let rgb = Rgb { r: 0, g: 0, b: 0 };
@@ -805,10 +939,27 @@ mod name_tests {
             StripEffect::Solid,
             StripEffect::Rainbow,
             StripEffect::Breathe,
+            StripEffect::Scene,
         ];
         assert_eq!(es.len(), STRIP_EFFECTS.len());
         for e in es {
             assert_eq!(serde_json::to_value(e).unwrap(), STRIP_EFFECTS[e_idx(e)]);
         }
+    }
+
+    #[test]
+    fn settings_without_living_window_round_trip_identically() {
+        let json = serde_json::to_vec_pretty(&Settings::default()).unwrap();
+        assert!(!String::from_utf8_lossy(&json).contains("living_window"));
+        let back: Settings = serde_json::from_slice(&json).unwrap();
+        assert_eq!(serde_json::to_vec_pretty(&back).unwrap(), json);
+        let mut lw = back;
+        lw.living_window.enabled = true;
+        assert!(serde_json::to_string(&lw)
+            .unwrap()
+            .contains("living_window"));
+        assert!(lw.validate().is_ok());
+        lw.living_window.night.start = "25:00".into();
+        assert!(lw.validate().is_err());
     }
 }
