@@ -465,7 +465,8 @@ pub fn strip(t: f64, v: &EnergyView) -> Vec<Rgb> {
     } else {
         p::DANGER
     };
-    let sp = (14.0 + tot / 100.0) * 0.9;
+    // Capped so each LED sees at most 3 comets/s (3 heads, one lap per second): no strobing.
+    let sp = ((14.0 + tot / 100.0) * 0.9).min(2.0 * STRIPN as f64);
     let mut o = strip_fill(|_, _| [0, 0, 0]);
     if v.outage {
         let b = 0.3 + 0.5 * if t % 1.0 < 0.5 { 1.0 } else { 0.0 };
@@ -501,5 +502,29 @@ impl Scene for EnergyScene {
     }
     fn strip(&self, _cv: &Canvas) -> Vec<Rgb> {
         strip(self.t, &self.view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_flash_rate_is_capped() {
+        for w in [0.0, 1600.0, 5000.0, 1e4, 1e5, 1e6] {
+            let mut v = EnergyView::from_ref("normal");
+            v.total_w = w;
+            v.outage = false;
+            for led in [0, 17, 45] {
+                let (mut on, mut edges) = (false, 0);
+                for f in 0..300 {
+                    let lit = strip(f as f64 / 30.0, &v)[led] != [0, 0, 0];
+                    edges += usize::from(lit && !on);
+                    on = lit;
+                }
+                // 10 s at <= 3 Hz (+1 for the initial edge).
+                assert!(edges <= 31, "{w} W led {led}: {edges}");
+            }
+        }
     }
 }
