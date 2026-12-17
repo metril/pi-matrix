@@ -1,5 +1,5 @@
 // Regenerates the world and event scenarios in scenarios.json (deterministic, idempotent).
-// Hand-authored scenarios (ids not starting with "w-" or "ev-") are kept as they are.
+// Hand-authored scenarios (ids not starting with "w-", "ev-" or "sc-") are kept as they are.
 //   node app/lw-ref/gen-scenarios.mjs && node app/lw-ref/render.mjs
 // Per world: w-<id>-{day-clear,dusk-cloudy,night-clear,day-rain,night-snow,dusk-storm}, w-<id>-fut
 //   (day clear, +3h rain, future wind 25), w-<id>-np (skyline, tide, aurora: night playlist).
@@ -13,7 +13,7 @@ import { load } from './render.mjs';
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const file = path.join(dir, 'scenarios.json');
 const { lw } = load({ ev: 1, amb: 1 });
-const kept = JSON.parse(fs.readFileSync(file, 'utf8')).scenarios.filter((s) => !/^(w|ev)-/.test(s.id));
+const kept = JSON.parse(fs.readFileSync(file, 'utf8')).scenarios.filter((s) => !/^(w|ev|sc)-/.test(s.id));
 
 const out = [];
 let n = 0;
@@ -54,5 +54,19 @@ for (const w of lw.WORLD_IDS) {
     add(`ev-${w}-${d.id}`, w, { ...stateFor(d), forceEvent: d.id }, Math.round(Math.min(d.dur / 2, 2) / 0.05));
   }
 }
+// sc-*: M4 scenes. Frame t is 6.25 unless noted (sentinel phases: banner <6 s, alert 6-12 s, digest >=12 s of 18 s).
+function sc(id, scene, state, t = 6.25, warmup = 0) {
+  n++;
+  out.push({ id, scene, world: null, t, warmup, seeds: { ev: 3000 + n, amb: 7000 + n }, state, opts: {} });
+}
+sc('sc-dryer-single', 'dryer', { view: 'single' });
+sc('sc-dryer-split', 'dryer', { view: 'split' });
+sc('sc-dryer-dissolve', 'dryer', {}, 7.75);
+for (const m of [42, 12, 0]) sc(`sc-calendar-min${m}`, 'calendar', { min: m });
+sc('sc-air-defaults', 'air', {});
+sc('sc-air-outdoor50', 'air', { outdoor: 50 });
+sc('sc-air-fan1', 'air', { fan: 1 });
+for (const m of ['normal', 'peak', 'outage']) sc(`sc-energy-${m}`, 'energy', { mode: m });
+for (const t of [3, 0.1, 8, 15]) sc(`sc-sentinel-t${t}`, 'sentinel', {}, t);
 fs.writeFileSync(file, JSON.stringify({ scenarios: [...kept, ...out] }, null, 1) + '\n');
 console.log(`${kept.length} kept, ${out.length} generated`);

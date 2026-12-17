@@ -4,6 +4,13 @@ use super::gfx::canvas::Canvas;
 use super::gfx::color::{to_lab, FloorMemo};
 use super::gfx::font::{text, ClockCfg, Colon, FontId, TextOpts};
 use super::rng::Seq;
+use super::scenes::air::AirView;
+use super::scenes::alert::AlertView;
+use super::scenes::banner::BannerView;
+use super::scenes::calendar::CalendarView;
+use super::scenes::digest::DigestView;
+use super::scenes::dryer::DryerView;
+use super::scenes::energy::EnergyView;
 use super::scenes::night::NightClock;
 use super::scenes::washer::{WasherRaw, WasherSm, WasherView};
 use super::scenes::weather::WeatherCtx;
@@ -134,8 +141,48 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
             }
         }
         "almanac" => SceneInput::Almanac(super::scenes::almanac::AlmanacView::reference()),
+        "dryer" => SceneInput::Dryer(DryerView::from_ref(v["view"].as_str())),
+        "calendar" => SceneInput::Calendar(CalendarView::from_ref(
+            v["min"].as_i64().unwrap_or(42) as i32
+        )),
+        "air" => SceneInput::Air(AirView::from_ref(
+            v["indoor"].as_f64().unwrap_or(48.0),
+            v["outdoor"].as_f64().unwrap_or(6.0),
+            v["fan"].as_u64().unwrap_or(3) as u8,
+            v["preset"].as_str().unwrap_or("Manual"),
+            v["filter"].as_f64().unwrap_or(23.0),
+        )),
+        "energy" => {
+            SceneInput::Energy(EnergyView::from_ref(v["mode"].as_str().unwrap_or("normal")))
+        }
+        "banner" => SceneInput::Banner(BannerView::from_ref()),
+        "alert" => SceneInput::Alert(AlertView::from_ref(v["n"].as_u64().unwrap_or(0) as usize)),
+        "digest" => SceneInput::Digest(DigestView::from_ref()),
+        "sentinel" => match sentinel_part(t) {
+            "banner" => SceneInput::Banner(BannerView::from_ref()),
+            "alert" => SceneInput::Alert(AlertView::from_ref((t / 18.0) as usize)),
+            _ => SceneInput::Digest(DigestView::from_ref()),
+        },
         _ => return Err(format!("unknown scene {scene}")),
     })
+}
+
+/// Registry id of the REF sentinel phase at `t` (banner 0-6 s, alert 6-12 s, digest 12-18 s).
+pub fn sentinel_part(t: f64) -> &'static str {
+    match t % 18.0 {
+        ph if ph < 6.0 => "banner",
+        ph if ph < 12.0 => "alert",
+        _ => "digest",
+    }
+}
+
+/// Registry id for a scenario scene (`sentinel` is three scenes over time).
+pub fn registry_id(scene: &str, t: f64) -> &str {
+    if scene == "sentinel" {
+        sentinel_part(t)
+    } else {
+        scene
+    }
 }
 
 /// Frame runner: shared scene state across frames, two deterministic RNG streams.
@@ -197,6 +244,7 @@ impl Run {
             &mut self.cv,
             &mut c,
             FLOOR,
+            1.0,
             &mut self.memo,
         );
         &self.cv.fb
@@ -444,7 +492,12 @@ pub fn sheet(
             s["seeds"]["ev"].as_u64().unwrap_or(1) as u32,
             s["seeds"]["amb"].as_u64().unwrap_or(1) as u32,
         );
-        let mut run = Run::new(scene, input, st["synced"].as_bool().unwrap_or(true), seeds)?;
+        let mut run = Run::new(
+            registry_id(scene, t),
+            input,
+            st["synced"].as_bool().unwrap_or(true),
+            seeds,
+        )?;
         let fb = run.still(t, warm);
         let (col, row) = (n % cols, n / cols);
         let (ox, oy) = ((col * per * cw) as i64, (row * ch) as i64);
@@ -495,6 +548,14 @@ pub const BENCH: &[(&str, &str, &str)] = &[
     ),
     ("washer", "washer", "{}"),
     ("almanac", "almanac", "{}"),
+    ("dryer:single", "dryer", r#"{"view":"single"}"#),
+    ("dryer:split", "dryer", r#"{"view":"split"}"#),
+    ("calendar", "calendar", "{}"),
+    ("air", "air", "{}"),
+    ("energy", "energy", "{}"),
+    ("banner", "banner", "{}"),
+    ("alert", "alert", "{}"),
+    ("digest", "digest", "{}"),
     ("card:seam", "card:seam", "{}"),
     ("card:floor", "card:floor", "{}"),
     ("card:palette", "card:palette", "{}"),
@@ -505,6 +566,8 @@ pub const BENCH: &[(&str, &str, &str)] = &[
     ("card:strip-map", "card:strip-map", "{}"),
     ("director:auto-day", "director:day", "{}"),
     ("director:auto-night", "director:night", "{}"),
+    ("director:laundry", "director:laundry", "{}"),
+    ("director:p0-alert", "director:p0", "{}"),
 ];
 
 /// Per-frame render time in microseconds: (p50, p99). Includes lint and floor.
@@ -532,9 +595,32 @@ pub fn bench(scene: &str, state: &str, frames: usize) -> Result<(u32, u32), Stri
             }),
             ..LwSettings::default()
         };
+        use super::data::{LwHouse, LwSnapshot, LwWasher};
+        let mut data = super::data::LwData::default();
+        let snap = match mode {
+            "laundry" => LwSnapshot {
+                washer: Some(Some(LwWasher {
+                    state: Some("running".into()),
+                    program: Some("Cottons Medium".into()),
+                    elapsed_s: Some(600.0),
+                    total_min: Some(35.0),
+                    time_remaining_min: Some(25.0),
+                })),
+                ..Default::default()
+            },
+            "p0" => LwSnapshot {
+                house: Some(Some(LwHouse {
+                    alarm: Some("triggered".into()),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+            _ => LwSnapshot::default(),
+        };
+        data.apply(&snap, Instant::now(), true);
         let inp = LwInputs {
             settings,
-            data: Default::default(),
+            data: std::sync::Arc::new(data),
             rev: 1,
             time: Default::default(),
             control: None,

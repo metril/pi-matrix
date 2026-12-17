@@ -1,6 +1,13 @@
 //! Scenes: the `Scene` trait, the registry and the shared frame pipeline.
 
+pub mod air;
+pub mod alert;
 pub mod almanac;
+pub mod banner;
+pub mod calendar;
+pub mod digest;
+pub mod dryer;
+pub mod energy;
 pub mod fonts;
 pub mod night;
 pub mod washer;
@@ -56,10 +63,20 @@ pub enum SceneInput {
     Night(night::NightClock),
     Washer(washer::WasherView),
     Almanac(almanac::AlmanacView),
+    Dryer(dryer::DryerView),
+    Calendar(calendar::CalendarView),
+    Air(air::AirView),
+    Energy(energy::EnergyView),
+    Banner(banner::BannerView),
+    Alert(alert::AlertView),
+    Digest(digest::DigestView),
 }
 
 /// Registry ids.
-pub const IDS: &[&str] = &["fonts", "night", "weather", "washer", "almanac"];
+pub const IDS: &[&str] = &[
+    "fonts", "night", "weather", "washer", "almanac", "dryer", "calendar", "air", "energy",
+    "banner", "alert", "digest",
+];
 
 struct FontsScene;
 
@@ -134,6 +151,13 @@ pub fn make(id: &str, input: SceneInput) -> Option<Box<dyn Scene>> {
         ("world", SceneInput::Weather(w)) => Some(Box::new(weather::WorldScene::new(w))),
         ("washer", SceneInput::Washer(v)) => Some(Box::new(WasherScene { view: v, t: 0.0 })),
         ("almanac", SceneInput::Almanac(v)) => Some(Box::new(almanac::Almanac::new(v))),
+        ("dryer", SceneInput::Dryer(v)) => Some(Box::new(dryer::DryerScene::new(v))),
+        ("calendar", SceneInput::Calendar(v)) => Some(Box::new(calendar::CalendarScene::new(v))),
+        ("air", SceneInput::Air(v)) => Some(Box::new(air::AirScene::new(v))),
+        ("energy", SceneInput::Energy(v)) => Some(Box::new(energy::EnergyScene::new(v))),
+        ("banner", SceneInput::Banner(v)) => Some(Box::new(banner::BannerScene::new(v))),
+        ("alert", SceneInput::Alert(v)) => Some(Box::new(alert::AlertScene::new(v))),
+        ("digest", SceneInput::Digest(v)) => Some(Box::new(digest::DigestScene::new(v))),
         _ => None,
     }
 }
@@ -144,6 +168,7 @@ pub fn render_frame(
     cv: &mut Canvas,
     c: &mut FrameCtx,
     floor: f64,
+    boost: f64,
     memo: &mut FloorMemo,
 ) -> Vec<Rgb> {
     cv.clr();
@@ -155,6 +180,6 @@ pub fn render_frame(
     }
     let f = sc.flags();
     finish_frame(&mut cv.fb, f.lint);
-    floor_pass(&mut cv.fb, floor, f.nofloor, memo);
+    floor_pass(&mut cv.fb, floor, boost, f.nofloor, memo);
     sc.strip(cv)
 }

@@ -65,7 +65,7 @@ impl WasherView {
     pub fn total(&self) -> f64 {
         self.steps.iter().map(|s| s.1).sum()
     }
-    fn el(&self) -> f64 {
+    pub(crate) fn el(&self) -> f64 {
         if self.done {
             self.total()
         } else {
@@ -74,11 +74,11 @@ impl WasherView {
     }
 }
 
-fn cdist(i: f64, j: f64) -> f64 {
+pub(crate) fn cdist(i: f64, j: f64) -> f64 {
     m::sqrt(i * i + j * j)
 }
 
-fn cloth_at(cv: &mut Canvas, i: usize, x: f64, y: f64) {
+pub(crate) fn cloth_at(cv: &mut Canvas, i: usize, x: f64, y: f64) {
     let (c, w, h) = CLOTH[i % 5];
     let (rx, ry) = (m::round(x - w as f64 / 2.0), m::round(y - h as f64 / 2.0));
     cv.rect(rx, ry, w, h, c, 1.0);
@@ -186,7 +186,7 @@ fn sparkles(cv: &mut Canvas, cx: f64, cy: f64, t0: f64, t: f64, k: f64) {
     }
 }
 
-fn porthole_washer(cv: &mut Canvas, cx: f64, cy: f64, t: f64, v: &WasherView) {
+pub(crate) fn porthole_washer(cv: &mut Canvas, cx: f64, cy: f64, t: f64, v: &WasherView) {
     let done = v.done;
     cv.ring(cx, cy, 11.0, hex("#8fa0c0"), 1.0, 2.0);
     wash_drum(cv, cx, cy, 9.0, 0.42, false, t, done);
@@ -218,7 +218,7 @@ fn first_char(s: &str) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn timeline(
+pub(crate) fn timeline(
     cv: &mut Canvas,
     x0: i32,
     w: i32,
@@ -498,6 +498,8 @@ pub struct WasherSm {
     done_t: f64,
     done_fin: i32,
     last: Option<(String, Vec<(String, f64)>)>,
+    /// Bits of the total `last` was built for.
+    seg_total: Option<u64>,
     /// Raw program string locked this cycle.
     last_prog: Option<String>,
 }
@@ -522,14 +524,17 @@ impl WasherSm {
         tod_min: i32,
         clk: ClockCfg,
     ) -> Option<WasherView> {
-        let st = raw.state.trim().to_ascii_lowercase();
-        let pl = raw.program.trim().to_ascii_lowercase();
-        let finished = st == "finished";
-        let detecting = pl.starts_with("detecting");
+        let (st, pl) = (raw.state.trim(), raw.program.trim());
+        let is = |s: &str, any: &[&str]| any.iter().any(|a| s.eq_ignore_ascii_case(a));
+        let finished = st.eq_ignore_ascii_case("finished");
+        let detecting = pl
+            .as_bytes()
+            .get(..9)
+            .is_some_and(|h| h.eq_ignore_ascii_case(b"detecting"));
         // §13 A4: unknown/unavailable are null, not idle.
-        let null_prog = matches!(pl.as_str(), "" | "unknown" | "unavailable" | "none");
-        let idle_prog = matches!(pl.as_str(), "off" | "idle");
-        let off_state = matches!(st.as_str(), "" | "off" | "idle");
+        let null_prog = is(pl, &["", "unknown", "unavailable", "none"]);
+        let idle_prog = is(pl, &["off", "idle"]);
+        let off_state = is(st, &["", "off", "idle"]);
         let active = !finished && (detecting || !(idle_prog || off_state));
         let detecting = detecting || (active && null_prog && self.last_prog.is_none());
         if active && detecting {
@@ -576,17 +581,17 @@ impl WasherSm {
             return None;
         }
         let el_min = raw.elapsed_s / 60.0;
-        let prog: String = if null_prog {
-            self.last_prog.clone().unwrap_or_default()
+        let prog: &str = if null_prog {
+            self.last_prog.as_deref().unwrap_or("")
         } else {
-            raw.program.trim().to_string()
+            pl
         };
         let total = if detecting {
             None
         } else {
             raw.total_min
                 .filter(|v| *v > 0.0)
-                .or_else(|| progs::lookup(&prog).map(|(_, s)| s.iter().map(|x| x.1).sum()))
+                .or_else(|| progs::lookup(prog).map(|(_, s)| s.iter().map(|x| x.1).sum()))
         };
         let Some(total) = total else {
             self.reset_playhead();
@@ -604,9 +609,19 @@ impl WasherSm {
         }
         self.last_elapsed_s = Some(raw.elapsed_s);
         self.prev_p = f64::max(self.prev_p, clamp(el_min / total, 0.0, 1.0));
-        let (name, steps) = progs::segments(&prog, total);
-        self.last = Some((name.clone(), steps.clone()));
-        self.last_prog = Some(prog);
+        // Segments only change with the program or its total; the clone below is the one
+        // per-frame copy.
+        let hit = self.seg_total == Some(total.to_bits())
+            && self.last.is_some()
+            && self.last_prog.as_deref() == Some(prog);
+        if !hit {
+            self.last = Some(progs::segments(prog, total));
+            self.seg_total = Some(total.to_bits());
+        }
+        if !null_prog && self.last_prog.as_deref() != Some(prog) {
+            self.last_prog = Some(prog.to_string());
+        }
+        let (name, steps) = self.last.clone().unwrap_or_default();
         let rem = raw.remaining_min.unwrap_or(total - el_min);
         Some(WasherView {
             name,
@@ -843,7 +858,7 @@ mod tests {
             let mut cv = Canvas::new();
             render(&mut cv, t, &v);
             finish_frame(&mut cv.fb, LINT);
-            floor_pass(&mut cv.fb, 0.22, false, &mut FloorMemo::new());
+            floor_pass(&mut cv.fb, 0.22, 1.0, false, &mut FloorMemo::new());
             let img = image::load_from_memory(
                 &std::fs::read(dir.join(format!("fixtures/{id}.png"))).unwrap(),
             )

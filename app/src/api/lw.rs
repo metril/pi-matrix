@@ -1,7 +1,10 @@
 //! Living Window API routes (/lw/*).
 
 use super::{ApiError, Body, ErrorBody, Shared};
-use crate::lw::data::{LwAges, LwSnapshot, LwWeather, WxDerived};
+use crate::lw::data::{
+    LwAges, LwAir, LwCalendar, LwDryer, LwEnergy, LwHouse, LwSnapshot, LwWasher, LwWeather,
+    WxDerived,
+};
 use crate::lw::world::{world_events, WORLD_META};
 use crate::lw::{LwStatus, TimeStatus};
 use crate::models::{FieldError, LwSettings, LwSite};
@@ -26,6 +29,12 @@ pub struct LwStateView {
     pub lights_on: Option<bool>,
     pub night_force: Option<bool>,
     pub weather: Option<LwWeather>,
+    pub washer: Option<LwWasher>,
+    pub dryer: Option<LwDryer>,
+    pub air: Option<LwAir>,
+    pub energy: Option<LwEnergy>,
+    pub house: Option<LwHouse>,
+    pub calendar: Option<LwCalendar>,
     /// Null when the weather block is absent or expired (3 h).
     pub derived: Option<WxDerived>,
     /// Seconds since each block was received.
@@ -107,6 +116,7 @@ pub(crate) fn catalog() -> LwCatalog {
                 name: match *id {
                     "lw-auto" => "Living Window: auto",
                     "lw-home" => "Living Window: home",
+                    "lw-laundry" => "Living Window: laundry",
                     _ => "Living Window: night",
                 }
                 .into(),
@@ -126,6 +136,12 @@ fn view(c: &Shared) -> LwStateView {
         lights_on: raw.lights_on.flatten(),
         night_force: raw.night_force.flatten(),
         weather: raw.weather.flatten(),
+        washer: raw.washer.flatten(),
+        dryer: raw.dryer.flatten(),
+        air: raw.air.flatten(),
+        energy: raw.energy.flatten(),
+        house: raw.house.flatten(),
+        calendar: raw.calendar.flatten(),
         derived: data.derived(now, crate::state::utc_now_s()),
         ages: data.ages(now),
         status: c.state.snapshot().lw,

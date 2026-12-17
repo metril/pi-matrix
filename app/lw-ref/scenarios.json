@@ -4280,6 +4280,234 @@
     "forceEvent": "sat"
    },
    "opts": {}
+  },
+  {
+   "id": "sc-dryer-single",
+   "scene": "dryer",
+   "world": null,
+   "t": 6.25,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3220,
+    "amb": 7220
+   },
+   "state": {
+    "view": "single"
+   },
+   "opts": {}
+  },
+  {
+   "id": "sc-dryer-split",
+   "scene": "dryer",
+   "world": null,
+   "t": 6.25,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3221,
+    "amb": 7221
+   },
+   "state": {
+    "view": "split"
+   },
+   "opts": {}
+  },
+  {
+   "id": "sc-dryer-dissolve",
+   "scene": "dryer",
+   "world": null,
+   "t": 7.75,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3222,
+    "amb": 7222
+   },
+   "state": {},
+   "opts": {}
+  },
+  {
+   "id": "sc-calendar-min42",
+   "scene": "calendar",
+   "world": null,
+   "t": 6.25,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3223,
+    "amb": 7223
+   },
+   "state": {
+    "min": 42
+   },
+   "opts": {}
+  },
+  {
+   "id": "sc-calendar-min12",
+   "scene": "calendar",
+   "world": null,
+   "t": 6.25,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3224,
+    "amb": 7224
+   },
+   "state": {
+    "min": 12
+   },
+   "opts": {}
+  },
+  {
+   "id": "sc-calendar-min0",
+   "scene": "calendar",
+   "world": null,
+   "t": 6.25,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3225,
+    "amb": 7225
+   },
+   "state": {
+    "min": 0
+   },
+   "opts": {}
+  },
+  {
+   "id": "sc-air-defaults",
+   "scene": "air",
+   "world": null,
+   "t": 6.25,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3226,
+    "amb": 7226
+   },
+   "state": {},
+   "opts": {}
+  },
+  {
+   "id": "sc-air-outdoor50",
+   "scene": "air",
+   "world": null,
+   "t": 6.25,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3227,
+    "amb": 7227
+   },
+   "state": {
+    "outdoor": 50
+   },
+   "opts": {}
+  },
+  {
+   "id": "sc-air-fan1",
+   "scene": "air",
+   "world": null,
+   "t": 6.25,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3228,
+    "amb": 7228
+   },
+   "state": {
+    "fan": 1
+   },
+   "opts": {}
+  },
+  {
+   "id": "sc-energy-normal",
+   "scene": "energy",
+   "world": null,
+   "t": 6.25,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3229,
+    "amb": 7229
+   },
+   "state": {
+    "mode": "normal"
+   },
+   "opts": {}
+  },
+  {
+   "id": "sc-energy-peak",
+   "scene": "energy",
+   "world": null,
+   "t": 6.25,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3230,
+    "amb": 7230
+   },
+   "state": {
+    "mode": "peak"
+   },
+   "opts": {}
+  },
+  {
+   "id": "sc-energy-outage",
+   "scene": "energy",
+   "world": null,
+   "t": 6.25,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3231,
+    "amb": 7231
+   },
+   "state": {
+    "mode": "outage"
+   },
+   "opts": {}
+  },
+  {
+   "id": "sc-sentinel-t3",
+   "scene": "sentinel",
+   "world": null,
+   "t": 3,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3232,
+    "amb": 7232
+   },
+   "state": {},
+   "opts": {}
+  },
+  {
+   "id": "sc-sentinel-t0.1",
+   "scene": "sentinel",
+   "world": null,
+   "t": 0.1,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3233,
+    "amb": 7233
+   },
+   "state": {},
+   "opts": {}
+  },
+  {
+   "id": "sc-sentinel-t8",
+   "scene": "sentinel",
+   "world": null,
+   "t": 8,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3234,
+    "amb": 7234
+   },
+   "state": {},
+   "opts": {}
+  },
+  {
+   "id": "sc-sentinel-t15",
+   "scene": "sentinel",
+   "world": null,
+   "t": 15,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3235,
+    "amb": 7235
+   },
+   "state": {},
+   "opts": {}
   }
  ]
 }
