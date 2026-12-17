@@ -53,6 +53,12 @@ server 192.0.2.2 iburst" ]
   [ -e "$F" ]
 }
 
+@test "dhcp_backups_absent_writes" {
+  echo '{"living_window":{"time":{"primary":["a.example"]}}}' >"$S"
+  DHCP4_NTP_SERVERS="192.0.2.1" "$D" eth0 up
+  [ -e "$F" ]
+}
+
 @test "chronyc_failure_still_exits_0" {
   STUB_FAIL=chronyc DHCP4_NTP_SERVERS="192.0.2.1" run "$D" eth0 up
   [ "$status" -eq 0 ]
