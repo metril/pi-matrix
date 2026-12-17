@@ -52,9 +52,11 @@ pub struct FullState {
 }
 
 /// Built-in Living Window playlists (valid panel content only while enabled).
-pub const LW_PLAYLISTS: [&str; 3] = ["lw-auto", "lw-home", "lw-night"];
+pub const LW_PLAYLISTS: [&str; 4] = ["lw-auto", "lw-home", "lw-night", "lw-laundry"];
 /// Scenes the Director can show (`POST /lw/control show`).
-pub const LW_SCENES: [&str; 3] = ["weather", "almanac", "night"];
+pub const LW_SCENES: [&str; 9] = [
+    "weather", "almanac", "night", "washer", "dryer", "calendar", "air", "energy", "digest",
+];
 /// Test cards (`POST /lw/control test_card`).
 pub const LW_CARDS: [&str; 8] = [
     "seam",
