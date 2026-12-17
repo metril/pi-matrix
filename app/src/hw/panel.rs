@@ -1,5 +1,6 @@
 //! hzeller rpi-rgb-led-matrix driver over its C API.
-use super::{fan_io::gpio_chip, tuning::PanelTuning, Panel};
+use super::{fan_io::gpio_chip, tuning::PanelTuning, Panel, PanelOutput};
+use crate::curve::build_lut;
 use crate::render::{Frame, PANEL_H, PANEL_W};
 use gpiocdev::line::Value;
 use std::os::raw::{c_char, c_int, c_void};
@@ -19,6 +20,7 @@ extern "C" {
     fn pim_set_fm6126_regs(r12: u16, r13: u16, keep: u32);
     fn pim_request_panel_reinit();
     fn pim_set_luminance_correct(m: *mut c_void, on: bool);
+    fn pim_set_lut(lut768: *const u16);
     fn led_matrix_get_canvas(m: *mut c_void) -> *mut c_void;
     fn led_matrix_create_offscreen_canvas(m: *mut c_void) -> *mut c_void;
     fn led_matrix_swap_on_vsync(m: *mut c_void, c: *mut c_void) -> *mut c_void;
@@ -55,7 +57,7 @@ pub struct HzellerPanel {
     m: *mut c_void,
     canvas: *mut c_void,
     buf: Vec<u8>,
-    last_brightness: u8,
+    last_out: Option<PanelOutput>,
     _oe: gpiocdev::Request,
 }
 
@@ -95,6 +97,7 @@ impl HzellerPanel {
         // SAFETY: m is valid until led_matrix_delete.
         let canvas = unsafe {
             pim_set_luminance_correct(m, false);
+            led_matrix_set_brightness(m, 100);
             led_matrix_create_offscreen_canvas(m)
         };
         if canvas.is_null() {
@@ -114,7 +117,7 @@ impl HzellerPanel {
             m,
             canvas,
             buf: vec![0; PANEL_W * PANEL_H * 3],
-            last_brightness: 0,
+            last_out: None,
             _oe: oe,
         })
     }
@@ -126,11 +129,12 @@ impl HzellerPanel {
 }
 
 impl Panel for HzellerPanel {
-    fn show(&mut self, f: &Frame, brightness: u8) {
-        if brightness != self.last_brightness {
-            // SAFETY: m is valid.
-            unsafe { led_matrix_set_brightness(self.m, brightness.clamp(1, 100)) };
-            self.last_brightness = brightness;
+    fn show(&mut self, f: &Frame, o: &PanelOutput) {
+        if self.last_out != Some(*o) {
+            let lut = build_lut(o.curve, o.gamma, o.brightness, o.wb);
+            // SAFETY: lut is 3 x 256 contiguous u16; the library copies it.
+            unsafe { pim_set_lut(lut.as_ptr().cast()) };
+            self.last_out = Some(*o);
         }
         for (dst, px) in self.buf.chunks_exact_mut(3).zip(&f.px) {
             dst.copy_from_slice(px);
