@@ -1,6 +1,7 @@
 //! Display resolver: notification queue, playlist rotation and content priority. Pure; no I/O.
 
 use crate::library::{Library, PageKind, PlaylistItem};
+use crate::lw::{LwMode, LwPlaylist};
 use crate::models::{Content, FieldError, Rgb};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -76,12 +77,23 @@ pub enum NotifyError {
     Full(#[from] QueueFull),
 }
 
+/// Built-in Living Window playlist ids.
+fn lw_playlist(id: &str) -> Option<LwPlaylist> {
+    match id {
+        "lw-auto" => Some(LwPlaylist::Auto),
+        "lw-home" => Some(LwPlaylist::Home),
+        "lw-night" => Some(LwPlaylist::Night),
+        _ => None,
+    }
+}
+
 /// What the engine draws.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Drawable {
     Content(Content),
     Page(PageKind),
     Notification(Notification),
+    Lw(LwMode),
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug)]
@@ -251,6 +263,7 @@ impl Display {
         now: Instant,
         base: &Content,
         lib: &Library,
+        lw_enabled: bool,
     ) -> (Drawable, Instant, DisplayStatus) {
         if let Some(s) = &self.showing {
             if now >= s.start + Duration::from_secs(u64::from(s.n.duration_s)) {
@@ -281,7 +294,7 @@ impl Display {
                 },
             );
         }
-        let (d, t0, mut st) = self.resolve_base(now, base, lib);
+        let (d, t0, mut st) = self.resolve_base(now, base, lib, lw_enabled);
         st.queued = queued;
         (d, t0, st)
     }
@@ -301,6 +314,7 @@ impl Display {
         now: Instant,
         base: &Content,
         lib: &Library,
+        lw_enabled: bool,
     ) -> (Drawable, Instant, DisplayStatus) {
         let t0 = self.base_start(now, base);
         if !matches!(base, Content::Playlist { .. }) {
@@ -331,7 +345,18 @@ impl Display {
                 ),
                 None => blank(Source::Page, Some(id.clone()), None),
             },
-            Content::Playlist { id } => self.resolve_playlist(now, id, lib),
+            Content::Playlist { id } => match lw_playlist(id).filter(|_| lw_enabled) {
+                Some(p) => (
+                    Drawable::Lw(LwMode::Playlist(p)),
+                    t0,
+                    DisplayStatus {
+                        source: Source::Playlist,
+                        playlist: Some(id.clone()),
+                        ..DisplayStatus::idle()
+                    },
+                ),
+                None => self.resolve_playlist(now, id, lib),
+            },
             c => (Drawable::Content(c.clone()), t0, DisplayStatus::idle()),
         }
     }
@@ -484,20 +509,20 @@ mod tests {
     fn playlist_advances_by_duration() {
         let l = lib(&[("a", None), ("b", None)], &[("a", 10), ("b", 10)]);
         let (mut d, t0) = (Display::new(), Instant::now());
-        let r = d.resolve(t0, &pl(), &l);
+        let r = d.resolve(t0, &pl(), &l, false);
         assert_eq!(shown_text(&r.0), "a");
         assert_eq!(r.2.playlist.as_deref(), Some("pl"));
         assert_eq!(r.2.page.as_deref(), Some("a"));
-        let r = d.resolve(at(t0, 9), &pl(), &l);
+        let r = d.resolve(at(t0, 9), &pl(), &l, false);
         assert_eq!(shown_text(&r.0), "a");
-        let r = d.resolve(at(t0, 10), &pl(), &l);
+        let r = d.resolve(at(t0, 10), &pl(), &l, false);
         assert_eq!(shown_text(&r.0), "b");
         assert_eq!(r.1, at(t0, 10));
-        let r = d.resolve(at(t0, 20), &pl(), &l);
+        let r = d.resolve(at(t0, 20), &pl(), &l, false);
         assert_eq!(shown_text(&r.0), "a");
         assert_eq!(r.1, at(t0, 20));
         // long gap wraps by whole cycles
-        let r = d.resolve(at(t0, 1000 * 20 + 12), &pl(), &l);
+        let r = d.resolve(at(t0, 1000 * 20 + 12), &pl(), &l, false);
         assert_eq!(shown_text(&r.0), "b");
     }
 
@@ -505,27 +530,27 @@ mod tests {
     fn item_duration_overrides_page() {
         let l = lib(&[("a", Some(3)), ("b", None)], &[("a", 10), ("b", 10)]);
         let (mut d, t0) = (Display::new(), Instant::now());
-        d.resolve(t0, &pl(), &l);
-        assert_eq!(shown_text(&d.resolve(at(t0, 2), &pl(), &l).0), "a");
-        assert_eq!(shown_text(&d.resolve(at(t0, 3), &pl(), &l).0), "b");
-        assert_eq!(shown_text(&d.resolve(at(t0, 13), &pl(), &l).0), "a");
+        d.resolve(t0, &pl(), &l, false);
+        assert_eq!(shown_text(&d.resolve(at(t0, 2), &pl(), &l, false).0), "a");
+        assert_eq!(shown_text(&d.resolve(at(t0, 3), &pl(), &l, false).0), "b");
+        assert_eq!(shown_text(&d.resolve(at(t0, 13), &pl(), &l, false).0), "a");
     }
 
     #[test]
     fn missing_page_skipped_empty_blank() {
         let l = lib(&[("gone", None), ("b", Some(5))], &[("b", 10)]);
         let (mut d, t0) = (Display::new(), Instant::now());
-        assert_eq!(shown_text(&d.resolve(t0, &pl(), &l).0), "b");
-        assert_eq!(shown_text(&d.resolve(at(t0, 6), &pl(), &l).0), "b");
+        assert_eq!(shown_text(&d.resolve(t0, &pl(), &l, false).0), "b");
+        assert_eq!(shown_text(&d.resolve(at(t0, 6), &pl(), &l, false).0), "b");
         let l = lib(&[("gone", None)], &[]);
-        let r = d.resolve(at(t0, 7), &pl(), &l);
+        let r = d.resolve(at(t0, 7), &pl(), &l, false);
         assert_eq!(r.0, Drawable::Content(Content::Blank));
         let l = lib(&[], &[]);
         assert_eq!(
-            d.resolve(at(t0, 8), &pl(), &l).0,
+            d.resolve(at(t0, 8), &pl(), &l, false).0,
             Drawable::Content(Content::Blank)
         );
-        let r = d.resolve(at(t0, 8), &Content::Page { id: "x".into() }, &l);
+        let r = d.resolve(at(t0, 8), &Content::Page { id: "x".into() }, &l, false);
         assert_eq!(r.0, Drawable::Content(Content::Blank));
     }
 
@@ -533,52 +558,52 @@ mod tests {
     fn playlist_restarts_when_items_change() {
         let l = lib(&[("a", None), ("b", None)], &[("a", 10), ("b", 10)]);
         let (mut d, t0) = (Display::new(), Instant::now());
-        d.resolve(t0, &pl(), &l);
-        assert_eq!(shown_text(&d.resolve(at(t0, 12), &pl(), &l).0), "b");
+        d.resolve(t0, &pl(), &l, false);
+        assert_eq!(shown_text(&d.resolve(at(t0, 12), &pl(), &l, false).0), "b");
         let l2 = lib(&[("b", None), ("a", None)], &[("a", 10), ("b", 10)]);
-        assert_eq!(shown_text(&d.resolve(at(t0, 13), &pl(), &l2).0), "b");
-        assert_eq!(shown_text(&d.resolve(at(t0, 22), &pl(), &l2).0), "b");
-        assert_eq!(shown_text(&d.resolve(at(t0, 23), &pl(), &l2).0), "a");
+        assert_eq!(shown_text(&d.resolve(at(t0, 13), &pl(), &l2, false).0), "b");
+        assert_eq!(shown_text(&d.resolve(at(t0, 22), &pl(), &l2, false).0), "b");
+        assert_eq!(shown_text(&d.resolve(at(t0, 23), &pl(), &l2, false).0), "a");
     }
 
     #[test]
     fn notification_beats_playlist_then_returns() {
         let l = lib(&[("a", None), ("b", None)], &[("a", 10), ("b", 10)]);
         let (mut d, t0) = (Display::new(), Instant::now());
-        d.resolve(t0, &pl(), &l);
+        d.resolve(t0, &pl(), &l, false);
         let id = d.notify(note("hey", 3, false)).unwrap();
-        let r = d.resolve(at(t0, 5), &pl(), &l);
+        let r = d.resolve(at(t0, 5), &pl(), &l, false);
         assert_eq!(shown_text(&r.0), "hey");
         assert_eq!(r.2.source, Source::Notification);
         assert_eq!(r.2.notification, Some(id));
         assert!(d.queue()[0].shown_at.is_some());
         // after it ends the playlist is still on item a, with its remaining time
-        let r = d.resolve(at(t0, 8), &pl(), &l);
+        let r = d.resolve(at(t0, 8), &pl(), &l, false);
         assert_eq!(shown_text(&r.0), "a");
         assert_eq!(r.2.source, Source::Playlist);
-        assert_eq!(shown_text(&d.resolve(at(t0, 12), &pl(), &l).0), "a");
-        assert_eq!(shown_text(&d.resolve(at(t0, 13), &pl(), &l).0), "b");
+        assert_eq!(shown_text(&d.resolve(at(t0, 12), &pl(), &l, false).0), "a");
+        assert_eq!(shown_text(&d.resolve(at(t0, 13), &pl(), &l, false).0), "b");
     }
 
     #[test]
     fn early_dismiss_resumes_playlist_immediately() {
         let l = lib(&[("a", None), ("b", None)], &[("a", 10), ("b", 10)]);
         let (mut d, t0) = (Display::new(), Instant::now());
-        d.resolve(t0, &pl(), &l);
+        d.resolve(t0, &pl(), &l, false);
         let id = d.notify(note("long", 60, false)).unwrap();
-        d.resolve(at(t0, 2), &pl(), &l);
+        d.resolve(at(t0, 2), &pl(), &l, false);
         assert!(d.dismiss_at(at(t0, 3), id));
         // playlist was 2 s into item a; paused 1 s -> a until t=11, b from 11
-        assert_eq!(shown_text(&d.resolve(at(t0, 4), &pl(), &l).0), "a");
-        assert_eq!(shown_text(&d.resolve(at(t0, 10), &pl(), &l).0), "a");
-        let r = d.resolve(at(t0, 11), &pl(), &l);
+        assert_eq!(shown_text(&d.resolve(at(t0, 4), &pl(), &l, false).0), "a");
+        assert_eq!(shown_text(&d.resolve(at(t0, 10), &pl(), &l, false).0), "a");
+        let r = d.resolve(at(t0, 11), &pl(), &l, false);
         assert_eq!(shown_text(&r.0), "b");
         // clear behaves the same
         let id2 = d.notify(note("long", 60, false)).unwrap();
-        d.resolve(at(t0, 12), &pl(), &l);
+        d.resolve(at(t0, 12), &pl(), &l, false);
         let _ = id2;
         d.clear_at(at(t0, 13));
-        let r = d.resolve(at(t0, 14), &pl(), &l);
+        let r = d.resolve(at(t0, 14), &pl(), &l, false);
         assert_eq!(r.2.source, Source::Playlist);
         assert_eq!(r.1, at(t0, 12));
     }
@@ -591,18 +616,21 @@ mod tests {
             d.notify(note(t, 2, false)).unwrap();
         }
         assert_eq!(d.queue().len(), 3);
-        assert_eq!(shown_text(&d.resolve(t0, &Content::Blank, &l).0), "one");
-        let r = d.resolve(at(t0, 1), &Content::Blank, &l);
+        assert_eq!(
+            shown_text(&d.resolve(t0, &Content::Blank, &l, false).0),
+            "one"
+        );
+        let r = d.resolve(at(t0, 1), &Content::Blank, &l, false);
         assert_eq!(r.2.queued, 2);
         assert_eq!(
-            shown_text(&d.resolve(at(t0, 2), &Content::Blank, &l).0),
+            shown_text(&d.resolve(at(t0, 2), &Content::Blank, &l, false).0),
             "two"
         );
         assert_eq!(
-            shown_text(&d.resolve(at(t0, 4), &Content::Blank, &l).0),
+            shown_text(&d.resolve(at(t0, 4), &Content::Blank, &l, false).0),
             "three"
         );
-        let r = d.resolve(at(t0, 6), &Content::Blank, &l);
+        let r = d.resolve(at(t0, 6), &Content::Blank, &l, false);
         assert_eq!(r.0, Drawable::Content(Content::Blank));
         assert_eq!(r.2, DisplayStatus::idle());
     }
@@ -613,12 +641,15 @@ mod tests {
         let (mut d, t0) = (Display::new(), Instant::now());
         d.notify(note("a", 5, false)).unwrap();
         d.notify(note("b", 5, false)).unwrap();
-        assert_eq!(shown_text(&d.resolve(t0, &Content::Blank, &l).0), "a");
+        assert_eq!(
+            shown_text(&d.resolve(t0, &Content::Blank, &l, false).0),
+            "a"
+        );
         d.notify(note("u1", 5, true)).unwrap();
         d.notify(note("u2", 5, true)).unwrap();
         // u1 preempts a; a is requeued ahead of b, behind urgents
         assert_eq!(
-            shown_text(&d.resolve(at(t0, 1), &Content::Blank, &l).0),
+            shown_text(&d.resolve(at(t0, 1), &Content::Blank, &l, false).0),
             "u1"
         );
         let order: Vec<_> = d
@@ -630,11 +661,11 @@ mod tests {
         // an urgent showing is not preempted
         d.notify(note("u3", 5, true)).unwrap();
         assert_eq!(
-            shown_text(&d.resolve(at(t0, 2), &Content::Blank, &l).0),
+            shown_text(&d.resolve(at(t0, 2), &Content::Blank, &l, false).0),
             "u1"
         );
         let seq: Vec<_> = (0..4)
-            .map(|k| shown_text(&d.resolve(at(t0, 7 + 5 * k), &Content::Blank, &l).0))
+            .map(|k| shown_text(&d.resolve(at(t0, 7 + 5 * k), &Content::Blank, &l, false).0))
             .collect();
         assert_eq!(seq, ["u2", "u3", "a", "b"]);
     }
@@ -651,7 +682,9 @@ mod tests {
         assert_eq!(d.queue().len(), 16);
         let mut seen = vec![];
         for k in 0..16 {
-            seen.push(shown_text(&d.resolve(at(t0, k), &Content::Blank, &l).0));
+            seen.push(shown_text(
+                &d.resolve(at(t0, k), &Content::Blank, &l, false).0,
+            ));
         }
         assert_eq!(seen[0], "n15");
         assert_eq!(seen[1], "n0");
@@ -661,7 +694,7 @@ mod tests {
         for _ in 0..15 {
             d.notify(note("a", 1, false)).unwrap();
         }
-        d.resolve(t0, &Content::Blank, &l);
+        d.resolve(t0, &Content::Blank, &l, false);
         d.notify(note("u", 1, true)).unwrap();
         assert_eq!(d.queue().len(), 16);
     }
@@ -672,11 +705,11 @@ mod tests {
         let (mut d, t0) = (Display::new(), Instant::now());
         let a = d.notify(note("a", 5, false)).unwrap();
         let b = d.notify(note("b", 5, false)).unwrap();
-        d.resolve(t0, &Content::Blank, &l);
+        d.resolve(t0, &Content::Blank, &l, false);
         assert!(d.dismiss(a));
         assert!(!d.dismiss(a));
         assert_eq!(
-            shown_text(&d.resolve(at(t0, 1), &Content::Blank, &l).0),
+            shown_text(&d.resolve(at(t0, 1), &Content::Blank, &l, false).0),
             "b"
         );
         assert!(d.dismiss(b));
@@ -696,5 +729,33 @@ mod tests {
         assert!(note("a", 0, false).validate().is_err());
         assert!(note("a", 3601, false).validate().is_err());
         assert!(note(&"x".repeat(201), 5, false).validate().is_err());
+    }
+
+    #[test]
+    fn lw_playlists_resolve_only_when_enabled() {
+        let l = lib(&[("a", None)], &[("a", 10)]);
+        let t0 = Instant::now();
+        for (id, want) in [
+            ("lw-auto", LwPlaylist::Auto),
+            ("lw-home", LwPlaylist::Home),
+            ("lw-night", LwPlaylist::Night),
+        ] {
+            let base = Content::Playlist { id: id.into() };
+            let mut d = Display::new();
+            let r = d.resolve(t0, &base, &l, true);
+            assert_eq!(r.0, Drawable::Lw(LwMode::Playlist(want)));
+            assert_eq!(r.2.playlist.as_deref(), Some(id));
+            let mut d = Display::new();
+            let r = d.resolve(t0, &base, &l, false);
+            assert_eq!(r.0, Drawable::Content(Content::Blank));
+        }
+        // Notifications still preempt.
+        let mut d = Display::new();
+        d.notify(note("hi", 5, false)).unwrap();
+        let base = Content::Playlist {
+            id: "lw-auto".into(),
+        };
+        let r = d.resolve(t0, &base, &l, true);
+        assert!(matches!(r.0, Drawable::Notification(_)));
     }
 }

@@ -4,7 +4,8 @@ use crate::display::Drawable;
 use crate::hw::PanelOutput;
 use crate::hw::{Panel, Strip};
 use crate::library::PageKind;
-use crate::models::{PanelSettings, PowerSettings, StripSettings};
+use crate::lw::{Director, LwInputs, LwOut, LwStatus, Wall};
+use crate::models::{PanelSettings, PowerSettings, StripEffect, StripSettings};
 use crate::pages::{draw_media, render_page, LocalTime, MediaSource, RenderCtx};
 use crate::power::{assess_out, PowerStatus};
 use crate::render::{render_content, strip_pixels, Frame, PANEL_H, PANEL_W, STRIP_LEDS};
@@ -17,6 +18,8 @@ use std::time::{Duration, Instant};
 pub trait EngineInputs: Send + Sync {
     fn frame_inputs(&self) -> FrameInputs;
     fn publish_power(&self, p: PowerStatus);
+    /// Living Window status, about once a second while the Director runs.
+    fn publish_lw(&self, _s: &LwStatus) {}
     /// Called at most 10 times a second with the frame as drawn (before white balance).
     fn publish_frame(&self, f: &Frame);
     /// Decoded media for pages and notifications; memory only.
@@ -40,6 +43,8 @@ pub struct FrameInputs {
     pub t0: Instant,
     pub strip: StripSettings,
     pub power: PowerSettings,
+    /// Set only while Living Window is enabled or a test card is active.
+    pub lw: Option<Arc<LwInputs>>,
 }
 
 /// Draws `d` into `out`; media not yet decoded draws nothing.
@@ -47,6 +52,8 @@ pub fn render_drawable(d: &Drawable, t_ms: u64, ctx: &RenderCtx, out: &mut Frame
     match d {
         Drawable::Content(c) => render_content(c, t_ms, out),
         Drawable::Page(k) => render_page(k, ctx, t_ms, out),
+        // Drawn by the engine-owned Director; without inputs there is nothing to show.
+        Drawable::Lw(_) => out.px.fill([0; 3]),
         Drawable::Notification(n) => match (&n.image, &n.text) {
             (Some(img), _) => {
                 out.px.fill([0; 3]);
@@ -87,6 +94,17 @@ fn scaled(b: u8, scale: f32) -> u8 {
 struct Buffers {
     frame: Frame,
     strip: [[u8; 3]; STRIP_LEDS],
+    /// Living Window renderer; exists only while an lw drawable is shown.
+    lw: Option<Director>,
+}
+
+/// Strip brightness for the Living Window strip, relative to the panel (before the limiter).
+const LW_STRIP_K: f32 = 0.6;
+
+fn utc_now_s() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -100,20 +118,49 @@ fn tick(
     panel: &mut dyn Panel,
     strip: &mut dyn Strip,
 ) -> (PowerStatus, Option<Frame>) {
-    let Buffers { frame, strip: spx } = bufs;
+    let Buffers {
+        frame,
+        strip: spx,
+        lw,
+    } = bufs;
     let (ps, ss, pw) = (&fi.panel, &fi.strip, &fi.power);
     let t_ms = now.saturating_duration_since(fi.t0).as_millis() as u64;
+    let mut lw_out: Option<LwOut> = None;
+    if !matches!(fi.shown, Drawable::Lw(_)) {
+        *lw = None;
+    }
     if ps.on {
         let ctx = RenderCtx {
             media,
             now: LocalTime::now(),
         };
-        render_drawable(&fi.shown, t_ms, &ctx, frame);
+        match (&fi.shown, &fi.lw) {
+            (Drawable::Lw(mode), Some(inp)) => {
+                let wall = Wall {
+                    utc_s: utc_now_s(),
+                    local: ctx.now,
+                };
+                lw_out = Some(
+                    lw.get_or_insert_with(Director::new)
+                        .render(now, wall, inp, mode, frame),
+                );
+            }
+            _ => render_drawable(&fi.shown, t_ms, &ctx, frame),
+        }
     } else {
         frame.px.fill([0; 3]);
     }
     let preview = want_preview.then(|| frame.clone());
-    if ss.on {
+    // Strip effect `scene` follows the Director only while Living Window is drawing.
+    let lw_strip = lw_out
+        .as_ref()
+        .filter(|_| ss.on && ss.effect == StripEffect::Scene)
+        .and_then(|o| o.strip.map(|s| (s, o.brightness_scale)));
+    let mut strip_b = ss.brightness;
+    if let Some((cells, k)) = lw_strip {
+        *spx = cells;
+        strip_b = (f32::from(ss.brightness) * LW_STRIP_K * k.clamp(0.0, 1.0)).floor() as u8;
+    } else if ss.on {
         strip_pixels(
             ss,
             now.saturating_duration_since(start).as_millis() as u64,
@@ -124,12 +171,20 @@ fn tick(
     }
     // White balance is folded into the panel's output table, so `frame` stays unbalanced.
     let mut out = PanelOutput {
-        brightness: if ps.on { ps.hw_brightness_f() } else { 0.0 },
+        // The Living Window scale only dims, and is applied before the limiter.
+        brightness: if ps.on {
+            ps.hw_brightness_f()
+                * lw_out
+                    .as_ref()
+                    .map_or(1.0, |o| o.brightness_scale.clamp(0.0, 1.0))
+        } else {
+            0.0
+        },
         curve: ps.output_curve,
         gamma: ps.gamma,
         wb: ps.white_balance,
     };
-    let status = assess_out(frame, &out, spx, ss.brightness, pw);
+    let status = assess_out(frame, &out, spx, strip_b, pw);
     let scale = status.scale;
     note_limiter(pw.limiter_enabled);
     out.brightness *= scale;
@@ -138,7 +193,7 @@ fn tick(
     } else {
         panel.off();
     }
-    let sb = scaled(ss.brightness, scale);
+    let sb = scaled(strip_b, scale);
     if ss.on && sb > 0 {
         strip.show(spx, sb);
     } else {
@@ -187,7 +242,9 @@ impl Engine {
             let mut bufs = Buffers {
                 frame: Frame::blank(),
                 strip: [[0; 3]; STRIP_LEDS],
+                lw: None,
             };
+            let mut last_lw_pub: Option<Instant> = None;
             let mut next_reinit = start;
             while !flag.load(Relaxed) {
                 let now = Instant::now();
@@ -221,6 +278,12 @@ impl Engine {
                 if last_pub.is_none_or(|p| now.duration_since(p) >= PUBLISH_EVERY) {
                     inputs.publish_power(status);
                     last_pub = Some(now);
+                }
+                if let Some(d) = &bufs.lw {
+                    if last_lw_pub.is_none_or(|p| now.duration_since(p) >= PUBLISH_EVERY) {
+                        inputs.publish_lw(&d.status());
+                        last_lw_pub = Some(now);
+                    }
                 }
                 next += period;
                 match next.checked_duration_since(Instant::now()) {
@@ -309,6 +372,7 @@ mod tests {
                 t0: self.t0,
                 strip,
                 power,
+                lw: None,
             }
         }
         fn publish_frame(&self, f: &Frame) {
@@ -652,10 +716,12 @@ mod tests {
                 t0,
                 strip: ss.clone(),
                 power: PowerSettings::default(),
+                lw: None,
             };
             let mut bufs = Buffers {
                 frame: Frame::blank(),
                 strip: [[0; 3]; STRIP_LEDS],
+                lw: None,
             };
             tick(
                 &fi,
@@ -673,5 +739,115 @@ mod tests {
         let mut want = [[0u8; 3]; STRIP_LEDS];
         strip_pixels(&ss, 1500, &mut want);
         assert_eq!(got[0], want);
+    }
+
+    fn lw_inputs(pct: u8) -> Arc<LwInputs> {
+        let mut settings = crate::models::LwSettings::default();
+        settings.night.brightness_pct = pct;
+        Arc::new(LwInputs {
+            settings,
+            data: Arc::default(),
+            rev: 1,
+            time: crate::lw::TimeStatus {
+                synced: true,
+                ..Default::default()
+            },
+            control: None,
+        })
+    }
+
+    fn tick_once(fi: &FrameInputs) -> (FakePanel, FakeStrip, PowerStatus, Frame) {
+        let (mut p, mut s) = (FakePanel::new(), FakeStrip::new());
+        let mut bufs = Buffers {
+            frame: Frame::blank(),
+            strip: [[0; 3]; STRIP_LEDS],
+            lw: None,
+        };
+        let now = Instant::now();
+        let (st, _) = tick(fi, now, now, &NoMedia, false, &mut bufs, &mut p, &mut s);
+        (p, s, st, bufs.frame)
+    }
+
+    fn lw_fi(shown: Drawable, lw: Option<Arc<LwInputs>>, strip: StripSettings) -> FrameInputs {
+        FrameInputs {
+            panel: PanelSettings {
+                brightness: 100,
+                brightness_cap: 100,
+                output_curve: crate::curve::OutputCurve::Linear,
+                ..Default::default()
+            },
+            shown,
+            t0: Instant::now(),
+            strip,
+            power: PowerSettings {
+                limiter_enabled: false,
+                ..PowerSettings::default()
+            },
+            lw,
+        }
+    }
+
+    #[test]
+    fn lw_none_output_is_unchanged() {
+        let ss = StripSettings {
+            on: true,
+            brightness: 100,
+            effect: StripEffect::Scene,
+            ..Default::default()
+        };
+        let solid = StripSettings {
+            effect: StripEffect::Solid,
+            ..ss.clone()
+        };
+        let d = Drawable::Content(white());
+        let (p0, s0, ..) = tick_once(&lw_fi(d.clone(), None, solid.clone()));
+        // Scene strip without Living Window falls back to Solid; inputs on a non-lw drawable change nothing.
+        let (p1, s1, ..) = tick_once(&lw_fi(d.clone(), None, ss.clone()));
+        let (p2, s2, ..) = tick_once(&lw_fi(d, Some(lw_inputs(15)), ss));
+        for (p, s) in [(&p1, &s1), (&p2, &s2)] {
+            assert_eq!(p.last(), p0.last());
+            assert_eq!(s.last(), s0.last());
+        }
+    }
+
+    #[test]
+    fn night_scale_reaches_panel_and_strip_follows() {
+        let ss = StripSettings {
+            on: true,
+            brightness: 200,
+            effect: StripEffect::Scene,
+            ..Default::default()
+        };
+        let mode = Drawable::Lw(crate::lw::LwMode::Playlist(crate::lw::LwPlaylist::Night));
+        let (p, s, ..) = tick_once(&lw_fi(mode, Some(lw_inputs(20)), ss));
+        let Some(PanelCall::Show(_, o)) = p.last() else {
+            panic!("no show")
+        };
+        assert!((o.brightness - 20.0).abs() < 1e-3, "{}", o.brightness);
+        // Night keeps the strip dark.
+        assert!(matches!(s.last(), Some(StripCall::Show(c, _)) if c.iter().all(|x| *x == [0; 3])));
+    }
+
+    #[test]
+    fn lw_scale_is_before_limiter_and_never_boosts() {
+        let mode = Drawable::Lw(crate::lw::LwMode::Playlist(crate::lw::LwPlaylist::Home));
+        let mut fi = lw_fi(mode, Some(lw_inputs(15)), StripSettings::default());
+        fi.power = PowerSettings {
+            j1_budget_a: 2.0,
+            ..PowerSettings::default()
+        };
+        let (p, _, st, _) = tick_once(&fi);
+        assert!(st.scale < 1.0, "limiter should bind");
+        let Some(PanelCall::Show(_, o)) = p.last() else {
+            panic!("no show")
+        };
+        assert!(o.brightness <= 100.0 * st.scale + 1e-3);
+        // Night at 100% still never exceeds the user's brightness.
+        let mode = Drawable::Lw(crate::lw::LwMode::Playlist(crate::lw::LwPlaylist::Night));
+        let (p, ..) = tick_once(&lw_fi(mode, Some(lw_inputs(100)), StripSettings::default()));
+        let Some(PanelCall::Show(_, o)) = p.last() else {
+            panic!("no show")
+        };
+        assert!(o.brightness <= 100.0);
     }
 }

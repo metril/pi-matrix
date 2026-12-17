@@ -1,0 +1,196 @@
+//! Living Window API routes (/lw/*).
+
+use super::{ApiError, Body, ErrorBody, Shared};
+use crate::lw::data::{LwAges, LwSnapshot, LwWeather, WxDerived};
+use crate::lw::{LwStatus, TimeStatus};
+use crate::models::{FieldError, LwSettings, LwSite};
+use crate::state::{LwControlAck, LwControlReq, LwCtlError, LW_CARDS, LW_PLAYLISTS, LW_SCENES};
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::Json;
+use serde::{Deserialize, Serialize};
+use std::time::Instant;
+use utoipa::ToSchema;
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+pub struct LwRev {
+    pub rev: u64,
+}
+
+/// `GET /lw/state`: the stored blocks plus what the unit derived from them.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+pub struct LwStateView {
+    pub rev: u64,
+    pub site: Option<LwSite>,
+    pub lights_on: Option<bool>,
+    pub night_force: Option<bool>,
+    pub weather: Option<LwWeather>,
+    /// Null when the weather block is absent or expired (3 h).
+    pub derived: Option<WxDerived>,
+    /// Seconds since each block was received.
+    pub ages: LwAges,
+    pub status: Option<LwStatus>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+pub struct LwCardInfo {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+pub struct LwPlaylistInfo {
+    pub id: String,
+    pub name: String,
+    pub builtin: bool,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+pub struct LwCatalog {
+    pub scenes: Vec<String>,
+    pub test_cards: Vec<LwCardInfo>,
+    pub playlists: Vec<LwPlaylistInfo>,
+}
+
+fn card_title(id: &str) -> &'static str {
+    match id {
+        "seam" => "Panel seam",
+        "floor" => "Black floor",
+        "palette" => "Palette",
+        "sky" => "Sky ramps",
+        "fonts" => "Fonts",
+        "clock" => "Clock formats",
+        "night" => "Night (15%)",
+        _ => "Strip map",
+    }
+}
+
+fn plain(s: &str) -> String {
+    s.to_string()
+}
+
+pub(crate) fn catalog() -> LwCatalog {
+    LwCatalog {
+        scenes: LW_SCENES.map(plain).into(),
+        test_cards: LW_CARDS
+            .iter()
+            .map(|id| LwCardInfo {
+                id: plain(id),
+                title: card_title(id).into(),
+            })
+            .collect(),
+        playlists: LW_PLAYLISTS
+            .iter()
+            .map(|id| LwPlaylistInfo {
+                id: plain(id),
+                name: match *id {
+                    "lw-auto" => "Living Window: auto",
+                    "lw-home" => "Living Window: home",
+                    _ => "Living Window: night",
+                }
+                .into(),
+                builtin: true,
+            })
+            .collect(),
+    }
+}
+
+fn view(c: &Shared) -> LwStateView {
+    let (data, rev) = c.state.lw_data();
+    let now = Instant::now();
+    let raw = data.raw();
+    LwStateView {
+        rev,
+        site: raw.site.flatten(),
+        lights_on: raw.lights_on.flatten(),
+        night_force: raw.night_force.flatten(),
+        weather: raw.weather.flatten(),
+        derived: data.derived(now, crate::state::utc_now_s()),
+        ages: data.ages(now),
+        status: c.state.snapshot().lw,
+    }
+}
+
+#[utoipa::path(get, path = "/lw/state", tag = "living-window", security(("bearer" = [])),
+    responses((status = 200, body = LwStateView), (status = 401, body = ErrorBody)))]
+pub async fn get_state(State(c): State<Shared>) -> Json<LwStateView> {
+    Json(view(&c))
+}
+
+#[utoipa::path(put, path = "/lw/state", tag = "living-window", security(("bearer" = [])),
+    request_body = LwSnapshot,
+    responses((status = 200, body = LwRev), (status = 401, body = ErrorBody),
+        (status = 422, body = FieldError)))]
+pub async fn put_state(
+    State(c): State<Shared>,
+    Body(s): Body<LwSnapshot>,
+) -> Result<Json<LwRev>, ApiError> {
+    Ok(Json(LwRev {
+        rev: c.state.lw_push(&s, true).map_err(ApiError::Field)?,
+    }))
+}
+
+#[utoipa::path(patch, path = "/lw/state", tag = "living-window", security(("bearer" = [])),
+    request_body = LwSnapshot,
+    responses((status = 200, body = LwRev), (status = 401, body = ErrorBody),
+        (status = 422, body = FieldError)))]
+pub async fn patch_state(
+    State(c): State<Shared>,
+    Body(s): Body<LwSnapshot>,
+) -> Result<Json<LwRev>, ApiError> {
+    Ok(Json(LwRev {
+        rev: c.state.lw_push(&s, false).map_err(ApiError::Field)?,
+    }))
+}
+
+#[utoipa::path(get, path = "/lw/settings", tag = "living-window", security(("bearer" = [])),
+    responses((status = 200, body = LwSettings), (status = 401, body = ErrorBody)))]
+pub async fn get_settings(State(c): State<Shared>) -> Json<LwSettings> {
+    Json(c.state.settings.get().living_window)
+}
+
+#[utoipa::path(put, path = "/lw/settings", tag = "living-window", security(("bearer" = [])),
+    request_body = LwSettings,
+    responses((status = 200, body = LwSettings), (status = 401, body = ErrorBody),
+        (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
+pub async fn put_settings(
+    State(c): State<Shared>,
+    Body(s): Body<LwSettings>,
+) -> Result<Json<LwSettings>, ApiError> {
+    tokio::task::spawn_blocking(move || c.state.set_lw_settings(s))
+        .await
+        .map_err(|e| ApiError::Server(e.to_string()))?
+        .map(Json)
+        .map_err(Into::into)
+}
+
+#[utoipa::path(get, path = "/lw/catalog", tag = "living-window", security(("bearer" = [])),
+    responses((status = 200, body = LwCatalog), (status = 401, body = ErrorBody)))]
+pub async fn get_catalog() -> Json<LwCatalog> {
+    Json(catalog())
+}
+
+#[utoipa::path(get, path = "/lw/time", tag = "living-window", security(("bearer" = [])),
+    responses((status = 200, body = TimeStatus), (status = 401, body = ErrorBody)))]
+pub async fn get_time(State(c): State<Shared>) -> Json<TimeStatus> {
+    Json(c.state.snapshot().time)
+}
+
+#[utoipa::path(post, path = "/lw/control", tag = "living-window", security(("bearer" = [])),
+    request_body = LwControlReq,
+    responses((status = 200, body = LwControlAck), (status = 401, body = ErrorBody),
+        (status = 409, body = ErrorBody, description = "Living Window is disabled"),
+        (status = 422, body = FieldError)))]
+pub async fn post_control(
+    State(c): State<Shared>,
+    Body(r): Body<LwControlReq>,
+) -> Result<Json<LwControlAck>, ApiError> {
+    match c.state.lw_control(r) {
+        Ok(a) => Ok(Json(a)),
+        Err(LwCtlError::Disabled) => Err(ApiError::StatusMsg(
+            StatusCode::CONFLICT,
+            "living window is disabled".into(),
+        )),
+        Err(LwCtlError::Invalid(f)) => Err(ApiError::Field(f)),
+    }
+}
