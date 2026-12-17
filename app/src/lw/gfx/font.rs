@@ -25,6 +25,29 @@ struct Font {
     up: bool,
     bevel: bool,
     g: HashMap<char, Glyph>,
+    /// Resolved glyph per ASCII char (fallback chain applied); index into `list`, 0 = blank.
+    asc: [u16; 128],
+    /// `list[0]` is the blank 3-wide glyph.
+    list: Vec<Glyph>,
+}
+
+fn resolve(g: &HashMap<char, Glyph>, up: bool, ch: char) -> Option<char> {
+    let upper = || {
+        if !up {
+            return None;
+        }
+        let mut u = ch.to_uppercase();
+        match (u.next(), u.next()) {
+            (Some(c), None) if g.contains_key(&c) => Some(c),
+            _ => None,
+        }
+    };
+    if g.contains_key(&ch) {
+        return Some(ch);
+    }
+    upper()
+        .or_else(|| g.contains_key(&' ').then_some(' '))
+        .or_else(|| g.contains_key(&'?').then_some('?'))
 }
 
 fn build(defs: &[GlyphDef], h: usize, up: bool, bevel: bool) -> Font {
@@ -40,12 +63,28 @@ fn build(defs: &[GlyphDef], h: usize, up: bool, bevel: bool) -> Font {
             )
         })
         .collect();
+    let mut asc = [0u16; 128];
+    let mut list = vec![Glyph {
+        w: 3,
+        d: vec![0; 3 * h],
+    }];
+    for (i, a) in asc.iter_mut().enumerate() {
+        if let Some(gl) = resolve(&g, up, i as u8 as char).and_then(|c| g.get(&c)) {
+            list.push(Glyph {
+                w: gl.w,
+                d: gl.d.clone(),
+            });
+            *a = (list.len() - 1) as u16;
+        }
+    }
     Font {
         h,
         tr: 1,
         up,
         bevel,
         g,
+        asc,
+        list,
     }
 }
 
@@ -69,36 +108,24 @@ struct Grid {
 }
 
 fn grid(f: &Font, s: &str, sc: usize) -> Grid {
-    let zero = Glyph {
-        w: 3,
-        d: vec![0; 3 * f.h],
+    let glyph = |ch: char| -> &Glyph {
+        if (ch as u32) < 128 {
+            &f.list[f.asc[ch as usize] as usize]
+        } else {
+            resolve(&f.g, f.up, ch)
+                .and_then(|c| f.g.get(&c))
+                .unwrap_or(&f.list[0])
+        }
     };
-    let mut gl: Vec<&Glyph> = Vec::new();
     let mut w = 0;
     for (i, ch) in s.chars().enumerate() {
-        let up = || {
-            if !f.up {
-                return None;
-            }
-            let mut u = ch.to_uppercase();
-            match (u.next(), u.next()) {
-                (Some(c), None) => f.g.get(&c),
-                _ => None,
-            }
-        };
-        let g =
-            f.g.get(&ch)
-                .or_else(up)
-                .or_else(|| f.g.get(&' '))
-                .or_else(|| f.g.get(&'?'))
-                .unwrap_or(&zero);
-        w += g.w + if i > 0 { f.tr } else { 0 };
-        gl.push(g);
+        w += glyph(ch).w + if i > 0 { f.tr } else { 0 };
     }
     let h = f.h;
     let mut d = vec![0u8; (w * h).max(1)];
     let mut x = 0;
-    for g in &gl {
+    for ch in s.chars() {
+        let g = glyph(ch);
         for j in 0..h {
             for k in 0..g.w {
                 if g.d[j * g.w + k] != 0 {
