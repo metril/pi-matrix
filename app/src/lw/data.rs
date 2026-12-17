@@ -21,6 +21,7 @@ const TTL_WEATHER: Duration = Duration::from_secs(3 * 3600);
 const TTL_OTHER: Duration = Duration::from_secs(24 * 3600);
 const TTL_AIR: Duration = Duration::from_secs(30 * 60);
 const TTL_ENERGY: Duration = Duration::from_secs(5 * 60);
+const TTL_AMBIENT: Duration = Duration::from_secs(600);
 /// Forecast hour must be this close to now+3 h to count as the "future".
 const FUTURE_TOL_S: i64 = 90 * 60;
 const CAPTION_WINDOW_S: i64 = 12 * 3600;
@@ -196,6 +197,12 @@ pub struct LwSnapshot {
     )]
     #[schema(value_type = Option<LwCalendar>)]
     pub calendar: Option<Option<LwCalendar>>,
+    #[serde(
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<LwAmbient>)]
+    pub ambient: Option<Option<LwAmbient>>,
 }
 
 /// Units pushed by Home Assistant.
@@ -273,6 +280,14 @@ pub struct LwUps {
     #[serde(deserialize_with = "lenient_bool")]
     #[schema(value_type = Option<bool>)]
     pub on_battery: Option<bool>,
+}
+
+/// Ambient light from an illuminance sensor.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwAmbient {
+    #[serde(deserialize_with = "lenient_f64")]
+    pub lux: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
@@ -368,6 +383,7 @@ pub struct LwData {
     energy: Stamped<LwEnergy>,
     house: Stamped<LwHouse>,
     calendar: Stamped<LwCalendar>,
+    ambient: Stamped<LwAmbient>,
 }
 
 /// Seconds since each block was received; `None` when absent.
@@ -383,6 +399,7 @@ pub struct LwAges {
     pub energy: Option<u64>,
     pub house: Option<u64>,
     pub calendar: Option<u64>,
+    pub ambient: Option<u64>,
 }
 
 /// Weather reduced to what the scenes draw (all temperatures in Celsius).
@@ -738,6 +755,9 @@ impl LwSnapshot {
                 check_num(&format!("energy.history_48[{i}]"), Some(*v))?;
             }
         }
+        if let Some(Some(a)) = &self.ambient {
+            check_num("ambient.lux", a.lux)?;
+        }
         if let Some(Some(h)) = &self.house {
             check_str("house.alarm", h.alarm.as_deref().unwrap_or(""))?;
             check_len("house.leaks", h.leaks.len(), MAX_LIST)?;
@@ -813,6 +833,7 @@ impl LwData {
         put(&mut self.energy, &s.energy, now, replace);
         put(&mut self.house, &s.house, now, replace);
         put(&mut self.calendar, &s.calendar, now, replace);
+        put(&mut self.ambient, &s.ambient, now, replace);
         self.sanitize();
     }
 
@@ -826,6 +847,9 @@ impl LwData {
         if let Some((a, _)) = &mut self.air {
             cl(&mut a.fan_pct, 100.0);
             cl(&mut a.filter_pct, 100.0);
+        }
+        if let Some((a, _)) = &mut self.ambient {
+            cl(&mut a.lux, 200_000.0);
         }
         if let Some((e, _)) = &mut self.energy {
             cl(&mut e.house_w, 100_000.0);
@@ -902,6 +926,11 @@ impl LwData {
         fresh(&self.energy, TTL_ENERGY, now)
     }
 
+    /// Fresh ambient illuminance in lux.
+    pub fn ambient_lux(&self, now: Instant) -> Option<f64> {
+        fresh(&self.ambient, TTL_AMBIENT, now).and_then(|a| a.lux)
+    }
+
     /// Unexpired `house` block.
     pub fn house(&self, now: Instant) -> Option<&LwHouse> {
         fresh(&self.house, TTL_OTHER, now)
@@ -924,6 +953,7 @@ impl LwData {
             energy: age(&self.energy, now),
             house: age(&self.house, now),
             calendar: age(&self.calendar, now),
+            ambient: age(&self.ambient, now),
         }
     }
 
@@ -941,6 +971,7 @@ impl LwData {
             energy: self.energy.clone().map(|(v, _)| Some(v)),
             house: self.house.clone().map(|(v, _)| Some(v)),
             calendar: self.calendar.clone().map(|(v, _)| Some(v)),
+            ambient: self.ambient.clone().map(|(v, _)| Some(v)),
         }
     }
 
@@ -1357,6 +1388,25 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(s.validate().unwrap_err().field, "site.lat");
+    }
+
+    #[test]
+    fn ambient_ttl_and_validation() {
+        let s: LwSnapshot = serde_json::from_str(r#"{"ambient":{"lux":"120.5"}}"#).unwrap();
+        assert!(s.validate().is_ok());
+        let t = Instant::now();
+        let mut d = LwData::default();
+        d.apply(&s, t, true);
+        let at = |m: u64| t + Duration::from_secs(m * 60);
+        assert_eq!(d.ambient_lux(at(9)), Some(120.5));
+        assert_eq!(d.ambient_lux(at(11)), None);
+        let bad = LwSnapshot {
+            ambient: Some(Some(LwAmbient {
+                lux: Some(f64::NAN),
+            })),
+            ..Default::default()
+        };
+        assert!(bad.validate().is_err());
     }
 
     #[test]
