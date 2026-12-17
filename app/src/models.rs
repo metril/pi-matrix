@@ -564,9 +564,23 @@ fn valid_hhmm(s: &str) -> bool {
 #[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum LwTempUnit {
+    /// Follow the unit system Home Assistant pushes (`units.temp`); Celsius until it does.
     #[default]
+    Auto,
     C,
     F,
+}
+
+impl LwTempUnit {
+    /// `auto` takes the pushed unit (never `auto` itself), falling back to Celsius.
+    pub fn resolve(self, pushed: Option<LwTempUnit>) -> LwTempUnit {
+        match self {
+            LwTempUnit::Auto => pushed
+                .filter(|u| *u != LwTempUnit::Auto)
+                .unwrap_or(LwTempUnit::C),
+            u => u,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
@@ -752,7 +766,7 @@ impl Default for LwSettings {
             site: None,
             clock: LwClock::default(),
             night: LwNight::default(),
-            temp_unit: LwTempUnit::C,
+            temp_unit: LwTempUnit::Auto,
             time: LwTime::default(),
             rotation: LwRotation::default(),
         }

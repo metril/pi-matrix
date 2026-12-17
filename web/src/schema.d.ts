@@ -1109,7 +1109,7 @@ export interface components {
             rotation: components["schemas"]["LwRotation"];
             /** @default null */
             site: components["schemas"]["LwSite"] | null;
-            /** @default c */
+            /** @default auto */
             temp_unit: components["schemas"]["LwTempUnit"];
             /**
              * @default {
@@ -1150,6 +1150,8 @@ export interface components {
             /** @default null */
             site: components["schemas"]["LwSite"] | null;
             /** @default null */
+            units: components["schemas"]["LwUnits"] | null;
+            /** @default null */
             weather: components["schemas"]["LwWeather"] | null;
         };
         /** @description `GET /lw/state`: the stored blocks plus what the unit derived from them. */
@@ -1180,7 +1182,7 @@ export interface components {
             world?: string | null;
         };
         /** @enum {string} */
-        LwTempUnit: "c" | "f";
+        LwTempUnit: "auto" | "c" | "f";
         /**
          * @description NTP servers handed to chrony. The default equals the OS boot-script seed, so an
          *     untouched settings file behaves the same as one with these values stored.
@@ -1228,6 +1230,11 @@ export interface components {
              * @default null
              */
             hi_c: number | null;
+        };
+        /** @description Units pushed by Home Assistant. */
+        LwUnits: {
+            /** @description `c` or `f` (not `auto`). */
+            temp: components["schemas"]["LwTempUnit"];
         };
         LwWeather: {
             /**
@@ -1644,7 +1651,7 @@ export interface components {
              *         "start": "21:30"
              *       },
              *       "site": null,
-             *       "temp_unit": "c",
+             *       "temp_unit": "auto",
              *       "time": {
              *         "backup": [
              *           "time2.google.com",
