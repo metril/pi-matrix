@@ -73,6 +73,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/lw/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_catalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/lw/control": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["post_control"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/lw/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_settings"];
+        put: operations["put_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/lw/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_state"];
+        put: operations["put_state"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["patch_state"];
+        trace?: never;
+    };
+    "/lw/time": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_time"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/media": {
         parameters: {
             query?: never;
@@ -497,6 +577,8 @@ export interface components {
             /** Format: int32 */
             fans: number;
             limits: components["schemas"]["Limits"];
+            /** @description Living Window is built in (see `/lw/settings` for whether it is enabled). */
+            living_window: boolean;
             media_used: components["schemas"]["MediaUsage"];
             page_types: string[];
             panel: components["schemas"]["PanelSize"];
@@ -657,15 +739,19 @@ export interface components {
             message: string;
         };
         FullState: {
+            /** @description Changes on every boot; lets clients notice a restart. */
+            boot_id: string;
             display: components["schemas"]["DisplayStatus"];
             fans?: components["schemas"]["FanStatus"] | null;
             /** Format: int64 */
             library_revision: number;
+            lw?: components["schemas"]["LwStatus"] | null;
             panel: components["schemas"]["PanelSettings"];
             power: components["schemas"]["PowerStatus"];
             power_settings: components["schemas"]["PowerSettings"];
             stats: components["schemas"]["Stats"];
             strip: components["schemas"]["StripSettings"];
+            time: components["schemas"]["TimeStatus"];
             update: components["schemas"]["UpdateStatus"];
         };
         Health: {
@@ -704,6 +790,26 @@ export interface components {
             /** Format: int64 */
             upload_bytes: number;
         };
+        /** @description Seconds since each block was received; `None` when absent. */
+        LwAges: {
+            /** Format: int64 */
+            lights_on?: number | null;
+            /** Format: int64 */
+            night_force?: number | null;
+            /** Format: int64 */
+            site?: number | null;
+            /** Format: int64 */
+            weather?: number | null;
+        };
+        LwCardInfo: {
+            id: string;
+            title: string;
+        };
+        LwCatalog: {
+            playlists: components["schemas"]["LwPlaylistInfo"][];
+            scenes: string[];
+            test_cards: components["schemas"]["LwCardInfo"][];
+        };
         LwClock: {
             /** @default steady */
             colon: components["schemas"]["LwColon"];
@@ -716,6 +822,60 @@ export interface components {
         };
         /** @enum {string} */
         LwColon: "steady" | "blink";
+        LwControlAck: {
+            /** Format: int64 */
+            seq: number;
+        };
+        /** @description One-shot Living Window control. */
+        LwControlReq: {
+            /** @enum {string} */
+            action: "next_scene";
+        } | {
+            /** @enum {string} */
+            action: "show";
+            /**
+             * Format: int32
+             * @description 1-3600, default 20
+             */
+            hold_s?: number | null;
+            scene: string;
+        } | {
+            /** @enum {string} */
+            action: "test_card";
+            /**
+             * Format: int32
+             * @description 1-3600, default 60
+             */
+            hold_s?: number | null;
+            id: string;
+        } | {
+            /** @enum {string} */
+            action: "release";
+        };
+        LwHourly: {
+            /** @default null */
+            condition: string | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            precip_prob: number | null;
+            /**
+             * @description RFC 3339 start of the hour.
+             * @default
+             */
+            t: string;
+            /**
+             * Format: double
+             * @default null
+             */
+            temp_c: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            wind_mph: number | null;
+        };
         LwNight: {
             /**
              * Format: int32
@@ -733,6 +893,15 @@ export interface components {
              * @default 21:30
              */
             start: string;
+        };
+        LwPlaylistInfo: {
+            builtin: boolean;
+            id: string;
+            name: string;
+        };
+        LwRev: {
+            /** Format: int64 */
+            rev: number;
         };
         LwSettings: {
             /**
@@ -771,8 +940,96 @@ export interface components {
              */
             lon: number;
         };
+        /**
+         * @description Wire snapshot. Other blocks are accepted and ignored.
+         *     PUT: absent blocks are cleared. PATCH: absent blocks are kept, `null` clears.
+         */
+        LwSnapshot: {
+            /** @default null */
+            lights_on: boolean | null;
+            /** @default null */
+            night_force: boolean | null;
+            /** @default null */
+            site: components["schemas"]["LwSite"] | null;
+            /** @default null */
+            weather: components["schemas"]["LwWeather"] | null;
+        };
+        /** @description `GET /lw/state`: the stored blocks plus what the unit derived from them. */
+        LwStateView: {
+            /** @description Seconds since each block was received. */
+            ages: components["schemas"]["LwAges"];
+            derived?: components["schemas"]["WxDerived"] | null;
+            lights_on?: boolean | null;
+            night_force?: boolean | null;
+            /** Format: int64 */
+            rev: number;
+            site?: components["schemas"]["LwSite"] | null;
+            status?: components["schemas"]["LwStatus"] | null;
+            weather?: components["schemas"]["LwWeather"] | null;
+        };
+        /** @description Published at 1 Hz; shown in `/state`. */
+        LwStatus: {
+            /** Format: float */
+            brightness_scale: number;
+            playlist: string;
+            /** Format: int32 */
+            render_us_p50: number;
+            /** Format: int32 */
+            render_us_p99: number;
+            scene: string;
+            world?: string | null;
+        };
         /** @enum {string} */
         LwTempUnit: "c" | "f";
+        LwToday: {
+            /**
+             * Format: double
+             * @default null
+             */
+            hi_c: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            lo_c: number | null;
+        };
+        LwTomorrow: {
+            /** @default null */
+            condition: string | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            hi_c: number | null;
+        };
+        LwWeather: {
+            /**
+             * @description Home Assistant condition (`sunny`, `rainy`, ...).
+             * @default null
+             */
+            condition: string | null;
+            /** @default [] */
+            hourly: components["schemas"]["LwHourly"][];
+            /**
+             * Format: double
+             * @default null
+             */
+            temp_c: number | null;
+            /** @default null */
+            today: components["schemas"]["LwToday"] | null;
+            /** @default null */
+            tomorrow: components["schemas"]["LwTomorrow"] | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            wind_bearing: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            wind_mph: number | null;
+        };
         MediaInfo: {
             animated: boolean;
             /** Format: int64 */
@@ -1307,6 +1564,20 @@ export interface components {
             /** @default false */
             on: boolean;
         };
+        /** @enum {string} */
+        TimeSource: "ntp" | "none";
+        /** @enum {string} */
+        TimeState: "ok" | "unsynced" | "unconfigured";
+        TimeStatus: {
+            /** Format: int64 */
+            last_update_s?: number | null;
+            /** Format: double */
+            offset_ms?: number | null;
+            server?: string | null;
+            source: components["schemas"]["TimeSource"];
+            state: components["schemas"]["TimeState"];
+            synced: boolean;
+        };
         /** @description Firmware under-voltage alarm from the `rpi_volt` hwmon. */
         UnderVoltage: {
             active: boolean;
@@ -1337,6 +1608,27 @@ export interface components {
         WifiCreds: {
             psk: string;
             ssid: string;
+        };
+        /** @description Weather reduced to what the scenes draw (all temperatures in Celsius). */
+        WxDerived: {
+            /** @description `RAIN 3PM` or the condition word. */
+            caption?: string | null;
+            /** @description Forecast hour nearest now+3 h; null when none is within 90 minutes. */
+            future?: string | null;
+            /** Format: double */
+            future_wind_mph?: number | null;
+            /**
+             * Format: double
+             * @description 0..1 from fog (PM2.5 is not pushed yet).
+             */
+            haze: number;
+            hi_lo_c?: number[] | null;
+            /** Format: double */
+            temp_c?: number | null;
+            /** Format: double */
+            wind_mph?: number | null;
+            /** @description `clear|cloudy|rain|snow|storm`; null when the condition is missing or unknown. */
+            wx?: string | null;
         };
     };
     responses: never;
@@ -1522,6 +1814,287 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Health"];
+                };
+            };
+        };
+    };
+    get_catalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LwCatalog"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    post_control: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LwControlReq"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LwControlAck"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Living Window is disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldError"];
+                };
+            };
+        };
+    };
+    get_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LwSettings"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LwSettings"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LwSettings"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldError"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_state: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LwStateView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_state: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LwSnapshot"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LwRev"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldError"];
+                };
+            };
+        };
+    };
+    patch_state: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LwSnapshot"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LwRev"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldError"];
+                };
+            };
+        };
+    };
+    get_time: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimeStatus"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
