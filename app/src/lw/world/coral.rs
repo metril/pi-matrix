@@ -8,6 +8,7 @@ use crate::lw::gfx::color::{clamp, hex, mix, p, scl, Rgb};
 use crate::lw::m;
 use crate::lw::rng::{r_i, Rand};
 use std::f64::consts::PI;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const GW: usize = 64;
 const GH: usize = 32;
@@ -137,6 +138,17 @@ pub struct Coral {
     wk: Wk,
     st: Option<Box<St>>,
     pending: Option<std::sync::mpsc::Receiver<St>>,
+    failed: bool,
+}
+
+static BUILDING: AtomicBool = AtomicBool::new(false);
+
+/// Frees the process-wide build slot when the build thread ends (or panics).
+struct BuildSlot;
+impl Drop for BuildSlot {
+    fn drop(&mut self) {
+        BUILDING.store(false, Ordering::Release);
+    }
 }
 
 impl Coral {
@@ -182,15 +194,22 @@ impl World for Coral {
 
     fn draw(&mut self, cv: &mut Canvas, f: &mut Fx, o: &WorldOpts) {
         let k = wk(&mut self.wk, f, o);
-        if self.st.is_none() && self.pending.is_none() {
+        if self.st.is_none() && self.pending.is_none() && !self.failed {
             let pts = coral_pts(o.wx, f.ev);
-            if super::ASYNC_INIT.load(std::sync::atomic::Ordering::Relaxed) {
-                let (tx, rx) = std::sync::mpsc::channel();
-                let wx = o.wx;
-                std::thread::spawn(move || {
-                    let _ = tx.send(coral_build(wx, &pts));
-                });
-                self.pending = Some(rx);
+            if super::ASYNC_INIT.load(Ordering::Relaxed) {
+                // at most one background build process-wide; others retry next frame
+                if BUILDING
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let wx = o.wx;
+                    std::thread::spawn(move || {
+                        let _free = BuildSlot;
+                        let _ = tx.send(coral_build(wx, &pts));
+                    });
+                    self.pending = Some(rx);
+                }
             } else {
                 self.st = Some(Box::new(coral_build(o.wx, &pts)));
             }
@@ -201,21 +220,23 @@ impl World for Coral {
                     self.st = Some(Box::new(s));
                     self.pending = None;
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    // seeding in progress: plain empty-field placeholder
-                    let cols = coral_colors(&k, o.haze);
-                    for y in 0..GH {
-                        let band = f64::min(7.0, m::floor(y as f64 / GH as f64 * 8.0)) as usize;
-                        for x in 0..GW {
-                            cv.rect((x * 2) as f64, (y * 2) as f64, 2, 2, cols[band][0], 1.0);
-                        }
-                    }
-                    return;
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => {
+                    // build thread died: keep the placeholder, never respawn
+                    self.pending = None;
+                    self.failed = true;
                 }
-                Err(_) => self.pending = None,
             }
         }
         if self.st.is_none() {
+            // seeding in progress: plain empty-field placeholder
+            let cols = coral_colors(&k, o.haze);
+            for y in 0..GH {
+                let band = f64::min(7.0, m::floor(y as f64 / GH as f64 * 8.0)) as usize;
+                for x in 0..GW {
+                    cv.rect((x * 2) as f64, (y * 2) as f64, 2, 2, cols[band][0], 1.0);
+                }
+            }
             return;
         }
         let pu = f.ev_of("pulse").map(|a| a.p);

@@ -342,3 +342,22 @@ async fn time_endpoint_matches_state() {
     assert_eq!(c, 200);
     assert!(tm["synced"].is_boolean() && tm["state"].is_string());
 }
+
+#[tokio::test]
+async fn get_settings_always_includes_rotation() {
+    let s = start().await;
+    let t = s.token().await;
+    let (c, v) = call(&s, &t, Method::GET, "/lw/settings", None).await;
+    assert_eq!(c, 200);
+    assert_eq!(v["rotation"]["mode"], "fixed");
+    assert_eq!(v["rotation"]["fixed_world"], "skyline");
+    let (_, v) = call(
+        &s,
+        &t,
+        Method::PUT,
+        "/lw/settings",
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(v["rotation"]["mode"], "fixed");
+}
