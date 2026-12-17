@@ -258,7 +258,19 @@ impl Default for WState {
     }
 }
 
+/// REF `drawWorld` extras (`o.body`, `o.clouds`, `o.lit`). `None` keeps the weather-world behaviour.
+#[derive(Clone, Copy, Debug)]
+pub struct DrawOpts {
+    /// Draw the sun and moon.
+    pub body: bool,
+    /// Number of clouds; `None` derives it from the weather.
+    pub clouds: Option<usize>,
+    /// Window lit probability; `None` derives it from `lights`.
+    pub lit: Option<f64>,
+}
+
 /// REF `drawWorld` as called by `worlds.skyline.draw` (storm is rendered as rain + storm flag).
+#[allow(clippy::too_many_arguments)]
 pub fn draw_world(
     cv: &mut Canvas,
     s: &mut WState,
@@ -266,6 +278,7 @@ pub fn draw_world(
     t: f64,
     dt: f64,
     amb: &mut dyn Rand,
+    d: Option<&DrawOpts>,
 ) {
     let storm = o.wx == Wx::Storm;
     let wx = if storm { Wx::Rain } else { o.wx };
@@ -343,7 +356,8 @@ pub fn draw_world(
     let sun_a = clamp((el + 0.12) / 0.15, 0.0, 1.0);
     let bx = m::round(s.bx);
     let by = m::round(s.by);
-    if sun_a > 0.02 {
+    let body = d.is_none_or(|d| d.body);
+    if body && sun_a > 0.02 {
         let br = 1.0 + 0.08 * m::sin(t * TAU / 6.0);
         cv.disc(bx, by, 8.0, p::SUN, 0.12 * sun_a * br);
         cv.disc(bx, by, 6.0, p::SUN, 0.22 * sun_a * br);
@@ -356,7 +370,7 @@ pub fn draw_world(
         );
         cv.px(bx - 1.0, by - 1.0, hex("#fff6c0"), sun_a);
     }
-    if sun_a < 0.98 {
+    if body && sun_a < 0.98 {
         cv.moon_disc(
             bx - 4.0,
             by - 4.0,
@@ -368,14 +382,14 @@ pub fn draw_world(
         );
     }
     // clouds
-    let n_c = if storm {
-        5
-    } else {
-        match wx {
+    let n_c = match d.and_then(|d| d.clouds) {
+        Some(n) => n,
+        None if storm => 5,
+        None => match wx {
             Wx::Rain => 4,
             Wx::Snow | Wx::Cloudy => 3,
             _ => 1,
-        }
+        },
     };
     let night_f = clamp(-el / 0.25, 0.0, 1.0);
     let dusk_f = clamp(1.0 - f64::abs(el - 0.12) / 0.2, 0.0, 1.0);
@@ -451,7 +465,11 @@ pub fn draw_world(
         s.p.clear();
     }
     // skyline with window glow
-    let lit_p = if o.lights { 0.9 } else { 0.04 };
+    let lit_p = match d.and_then(|d| d.lit) {
+        Some(l) => l,
+        None if o.lights => 0.9,
+        None => 0.04,
+    };
     draw_skyline(cv, lit_p, t, wf);
     if o.haze > 0.04 {
         let hc2 = mix(
