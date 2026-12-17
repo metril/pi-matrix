@@ -123,6 +123,7 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
                 ))
             }
         }
+        "almanac" => SceneInput::Almanac(super::scenes::almanac::AlmanacView::reference()),
         _ => return Err(format!("unknown scene {scene}")),
     })
 }
@@ -156,6 +157,20 @@ impl Run {
             synced,
             bright,
         })
+    }
+
+    /// Runner for an already built scene (test cards).
+    pub fn from_scene(scene: Box<dyn Scene>, synced: bool, seeds: (u32, u32)) -> Run {
+        let bright = scene.flags().bright;
+        Run {
+            scene,
+            cv: Canvas::new(),
+            memo: FloorMemo::new(),
+            ev: Seq::new(seeds.0),
+            amb: Seq::new(seeds.1),
+            synced,
+            bright,
+        }
     }
 
     /// Renders one frame at `t` (after lint and floor, before `bright`); returns the framebuffer.
@@ -442,4 +457,110 @@ pub fn sheet(
         image::imageops::overlay(&mut sheet, &label(&cap, cw, zoom), ox + 2, oy);
     }
     Ok((sheet, maxes))
+}
+
+/// Bench targets: (label, scene id, state JSON). `card:*` are test cards, `director:*` run the Director.
+pub const BENCH: &[(&str, &str, &str)] = &[
+    ("fonts", "fonts", "{}"),
+    ("night", "night", "{}"),
+    (
+        "weather:day-clear",
+        "weather",
+        r#"{"tod":"day","wx":"clear"}"#,
+    ),
+    (
+        "weather:day-rain",
+        "weather",
+        r#"{"tod":"day","wx":"rain"}"#,
+    ),
+    (
+        "weather:dusk-snow",
+        "weather",
+        r#"{"tod":"dusk","wx":"snow"}"#,
+    ),
+    (
+        "weather:night-storm",
+        "weather",
+        r#"{"tod":"night","wx":"storm","future":"rain"}"#,
+    ),
+    ("washer", "washer", "{}"),
+    ("almanac", "almanac", "{}"),
+    ("card:seam", "card:seam", "{}"),
+    ("card:floor", "card:floor", "{}"),
+    ("card:palette", "card:palette", "{}"),
+    ("card:sky", "card:sky", "{}"),
+    ("card:fonts", "card:fonts", "{}"),
+    ("card:clock", "card:clock", "{}"),
+    ("card:night", "card:night", "{}"),
+    ("card:strip-map", "card:strip-map", "{}"),
+    ("director:auto-day", "director:day", "{}"),
+    ("director:auto-night", "director:night", "{}"),
+];
+
+/// Per-frame render time in microseconds: (p50, p99). Includes lint and floor.
+pub fn bench(scene: &str, state: &str, frames: usize) -> Result<(u32, u32), String> {
+    use std::time::Instant;
+    let v: Value = serde_json::from_str(state).map_err(|e| e.to_string())?;
+    let mut us = Vec::with_capacity(frames);
+    if let Some(mode) = scene.strip_prefix("director:") {
+        use super::{Director, LwInputs, LwMode, LwPlaylist, Wall};
+        use crate::models::{LwSettings, LwSite};
+        use crate::pages::LocalTime;
+        let settings = LwSettings {
+            site: Some(LwSite {
+                lat: 40.0,
+                lon: -74.0,
+            }),
+            ..LwSettings::default()
+        };
+        let inp = LwInputs {
+            settings,
+            data: Default::default(),
+            rev: 1,
+            time: Default::default(),
+            control: None,
+        };
+        let hour = if mode == "night" { 23 } else { 12 };
+        let mut d = Director::new();
+        let mut f = crate::render::Frame::blank();
+        let t0 = Instant::now();
+        for k in 0..frames {
+            let wall = Wall {
+                utc_s: 1.8e9,
+                local: LocalTime {
+                    year: 2026,
+                    month: 12,
+                    day: 17,
+                    weekday: 4,
+                    hour,
+                    minute: 0,
+                    second: (k % 60) as u8,
+                },
+            };
+            // One real render every call: step the clock by 40 ms, walking through the rotation.
+            let now = t0 + std::time::Duration::from_millis(40 * k as u64);
+            let s = Instant::now();
+            d.render(now, wall, &inp, &LwMode::Playlist(LwPlaylist::Auto), &mut f);
+            us.push(s.elapsed().as_micros() as u32);
+        }
+    } else {
+        let t = 5.0;
+        let mut run = if let Some(card) = scene.strip_prefix("card:") {
+            let sc = super::testcards::make(card, ClockCfg::default(), NightClock::reference(t))
+                .ok_or("unknown card")?;
+            Run::from_scene(sc, true, (1, 4001))
+        } else {
+            Run::new(scene, input_from_state(scene, &v, t)?, true, (1, 4001))?
+        };
+        for k in 0..frames {
+            let s = std::time::Instant::now();
+            run.step(t + k as f64 * 0.033);
+            us.push(s.elapsed().as_micros() as u32);
+        }
+    }
+    us.sort_unstable();
+    Ok((
+        us[us.len() / 2],
+        us[(us.len() * 99 / 100).min(us.len() - 1)],
+    ))
 }
