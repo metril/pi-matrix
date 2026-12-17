@@ -80,9 +80,17 @@ impl CalendarView {
         if e.all_day {
             v.all_day = true;
             v.tail = "ALL DAY".into();
-            v.weekday = l.weekday;
-            v.day = l.day;
-            v.month = l.month;
+            // The event's own start date (today for one already running or unparsable).
+            let sd = e
+                .start
+                .get(..10)
+                .and_then(parse_event_time)
+                .map_or(today, |s| s.div_euclid(86_400));
+            let off = (sd - today).max(0);
+            let (_, mo, dy) = civil_from_days(today + off);
+            v.weekday = (i64::from(l.weekday) + off).rem_euclid(7) as u8;
+            v.month = mo as u8;
+            v.day = dy as u8;
             v.start_min = 0;
             return Some(v);
         }
@@ -378,6 +386,20 @@ mod tests {
         let v = CalendarView::from_data(&d, now, &wall()).unwrap();
         assert_eq!((v.title.as_str(), v.mins), ("Running", 0));
         assert!(CalendarView::from_data(&data(vec![], now), now, &wall()).is_none());
+    }
+
+    #[test]
+    fn future_all_day_shows_its_own_date() {
+        // Wall: Thu 17 Dec (local); the all-day event starts Sat 19 Dec.
+        let now = Instant::now();
+        let d = data(vec![ev("Trip", "2026-12-19", "2026-12-20", true)], now);
+        let v = CalendarView::from_data(&d, now, &wall()).unwrap();
+        assert!(v.all_day && v.tail == "ALL DAY");
+        assert_eq!((v.month, v.day, v.weekday), (12, 19, 6));
+        // Already running (started yesterday): today's date.
+        let d = data(vec![ev("Trip", "2026-12-16", "2026-12-20", true)], now);
+        let v = CalendarView::from_data(&d, now, &wall()).unwrap();
+        assert_eq!((v.month, v.day, v.weekday), (12, 17, 4));
     }
 
     #[test]

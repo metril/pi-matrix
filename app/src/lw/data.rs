@@ -618,13 +618,19 @@ fn check_len(field: &str, n: usize, max: usize) -> Result<(), FieldError> {
     Ok(())
 }
 
+/// Length only: an unparsable time is dropped on apply, not rejected.
 fn check_since(field: &str, v: Option<&str>) -> Result<(), FieldError> {
-    let v = v.unwrap_or("");
-    check_str(field, v)?;
-    if !v.is_empty() && parse_rfc3339(v).is_none() {
-        return Err(FieldError::new(field, "must be RFC 3339"));
+    check_str(field, v.unwrap_or(""))
+}
+
+fn check_range(field: &str, v: Option<f64>, lo: f64, hi: f64) -> Result<(), FieldError> {
+    check_num(field, v)?;
+    match v {
+        Some(x) if !(lo..=hi).contains(&x) => {
+            Err(FieldError::new(field, &format!("must be {lo} to {hi}")))
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Calendar event time: RFC 3339, or `YYYY-MM-DD` (all-day; local midnight is the caller's job,
@@ -707,7 +713,7 @@ impl LwSnapshot {
         if let Some(Some(w)) = &self.washer {
             check_str("washer.state", w.state.as_deref().unwrap_or(""))?;
             check_str("washer.program", w.program.as_deref().unwrap_or(""))?;
-            check_num("washer.elapsed_s", w.elapsed_s)?;
+            check_range("washer.elapsed_s", w.elapsed_s, 0.0, 2.0 * 86_400.0)?;
             check_num("washer.time_remaining_min", w.time_remaining_min)?;
             check_num("washer.total_min", w.total_min)?;
         }
@@ -715,18 +721,14 @@ impl LwSnapshot {
             check_since("dryer.since", d.since.as_deref())?;
         }
         if let Some(Some(a)) = &self.air {
-            for (f, v) in [
-                ("air.indoor_pm25", a.indoor_pm25),
-                ("air.outdoor_pm25", a.outdoor_pm25),
-                ("air.fan_pct", a.fan_pct),
-                ("air.filter_pct", a.filter_pct),
-            ] {
-                check_num(f, v)?;
-            }
+            check_num("air.indoor_pm25", a.indoor_pm25)?;
+            check_num("air.outdoor_pm25", a.outdoor_pm25)?;
+            check_range("air.fan_pct", a.fan_pct, 0.0, 100.0)?;
+            check_range("air.filter_pct", a.filter_pct, 0.0, 100.0)?;
             check_str("air.preset", a.preset.as_deref().unwrap_or(""))?;
         }
         if let Some(Some(e)) = &self.energy {
-            check_num("energy.house_w", e.house_w)?;
+            check_range("energy.house_w", e.house_w, 0.0, 100_000.0)?;
             check_len("energy.circuits", e.circuits.len(), MAX_LIST)?;
             check_len("energy.ups", e.ups.len(), MAX_LIST)?;
             check_len("energy.history_48", e.history_48.len(), MAX_HISTORY)?;
@@ -737,13 +739,10 @@ impl LwSnapshot {
             }
             for (i, u) in e.ups.iter().enumerate() {
                 check_str(&format!("energy.ups[{i}].name"), &u.name)?;
-                for (k, v) in [
-                    ("charge_pct", u.charge_pct),
-                    ("load_pct", u.load_pct),
-                    ("runtime_min", u.runtime_min),
-                ] {
-                    check_num(&format!("energy.ups[{i}].{k}"), v)?;
-                }
+                let f = |k: &str| format!("energy.ups[{i}].{k}");
+                check_range(&f("charge_pct"), u.charge_pct, 0.0, 100.0)?;
+                check_range(&f("load_pct"), u.load_pct, 0.0, 150.0)?;
+                check_num(&f("runtime_min"), u.runtime_min)?;
             }
             for (i, v) in e.history_48.iter().enumerate() {
                 check_num(&format!("energy.history_48[{i}]"), Some(*v))?;
@@ -764,6 +763,12 @@ impl LwSnapshot {
             for (i, w) in h.windows.iter().enumerate() {
                 check_str(&format!("house.windows[{i}].label"), &w.label)?;
                 check_str(&format!("house.windows[{i}].initial"), &w.initial)?;
+                if w.initial.chars().count() > 2 {
+                    return Err(FieldError::new(
+                        &format!("house.windows[{i}].initial"),
+                        "at most 2 characters",
+                    ));
+                }
             }
         }
         if let Some(Some(c)) = &self.calendar {
@@ -771,11 +776,7 @@ impl LwSnapshot {
             for (i, e) in c.events.iter().enumerate() {
                 check_str(&format!("calendar.events[{i}].title"), &e.title)?;
                 for (k, v) in [("start", &e.start), ("end", &e.end)] {
-                    let f = format!("calendar.events[{i}].{k}");
-                    check_str(&f, v)?;
-                    if parse_event_time(v).is_none() {
-                        return Err(FieldError::new(&f, "must be RFC 3339 or a date"));
-                    }
+                    check_str(&format!("calendar.events[{i}].{k}"), v)?;
                 }
             }
         }
@@ -822,6 +823,33 @@ impl LwData {
         put(&mut self.energy, &s.energy, now, replace);
         put(&mut self.house, &s.house, now, replace);
         put(&mut self.calendar, &s.calendar, now, replace);
+        self.drop_bad_times();
+    }
+
+    /// Unparsable `since` times become unknown and events with an unparsable time are dropped,
+    /// instead of the whole push being rejected.
+    fn drop_bad_times(&mut self) {
+        let bad = |s: &Option<String>| {
+            s.as_deref()
+                .is_some_and(|v| !v.is_empty() && parse_rfc3339(v).is_none())
+        };
+        if let Some((d, _)) = &mut self.dryer {
+            if bad(&d.since) {
+                d.since = None;
+            }
+        }
+        if let Some((h, _)) = &mut self.house {
+            for g in &mut h.garage {
+                if bad(&g.since) {
+                    g.since = None;
+                }
+            }
+        }
+        if let Some((c, _)) = &mut self.calendar {
+            c.events.retain(|e| {
+                parse_event_time(&e.start).is_some() && parse_event_time(&e.end).is_some()
+            });
+        }
     }
 
     /// Unit system last pushed by Home Assistant.
@@ -944,6 +972,7 @@ impl LwData {
                 .as_ref()
                 .and_then(|d| d.temp_c)
                 .map(|c| unit_temp(c, unit)),
+            temp_c: d.as_ref().and_then(|d| d.temp_c),
             hi_lo: d
                 .as_ref()
                 .and_then(|d| d.hi_lo_c)
@@ -1361,5 +1390,53 @@ mod tests {
             ..Default::default()
         };
         assert!(long.validate().is_err());
+    }
+
+    #[test]
+    fn ranges_rejected_and_bad_times_dropped() {
+        let snap = |j: &str| serde_json::from_str::<LwSnapshot>(j).unwrap();
+        for (j, field) in [
+            (r#"{"air":{"fan_pct":101}}"#, "air.fan_pct"),
+            (r#"{"air":{"filter_pct":-1}}"#, "air.filter_pct"),
+            (r#"{"energy":{"house_w":100001}}"#, "energy.house_w"),
+            (r#"{"energy":{"house_w":-5}}"#, "energy.house_w"),
+            (
+                r#"{"energy":{"ups":[{"name":"u","charge_pct":101}]}}"#,
+                "energy.ups[0].charge_pct",
+            ),
+            (
+                r#"{"energy":{"ups":[{"name":"u","load_pct":151}]}}"#,
+                "energy.ups[0].load_pct",
+            ),
+            (r#"{"washer":{"elapsed_s":-1}}"#, "washer.elapsed_s"),
+            (r#"{"washer":{"elapsed_s":172801}}"#, "washer.elapsed_s"),
+            (
+                r#"{"house":{"windows":[{"label":"K","initial":"KIT","open":true}]}}"#,
+                "house.windows[0].initial",
+            ),
+        ] {
+            assert_eq!(snap(j).validate().unwrap_err().field, field, "{j}");
+        }
+        let ok = snap(
+            r#"{"air":{"fan_pct":100},"energy":{"house_w":100000,"ups":[{"name":"u","charge_pct":0,"load_pct":150}]},
+                "washer":{"elapsed_s":172800}}"#,
+        );
+        assert!(ok.validate().is_ok());
+        // Unparsable times do not reject the push: they are dropped.
+        let s = snap(
+            r#"{"dryer":{"running":true,"since":"yesterday"},
+                "house":{"garage":[{"label":"G","open":true,"since":"soon"}]},
+                "calendar":{"events":[
+                  {"title":"bad","start":"tomorrow","end":"2026-01-03"},
+                  {"title":"good","start":"2026-01-02","end":"2026-01-03","all_day":true}]}}"#,
+        );
+        s.validate().unwrap();
+        let (t, mut d) = (Instant::now(), LwData::default());
+        d.apply(&s, t, true);
+        assert_eq!(d.dryer(t).unwrap().since, None);
+        assert_eq!(d.house(t).unwrap().garage[0].since, None);
+        let ev = &d.calendar(t).unwrap().events;
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].title, "good");
     }
 }

@@ -87,6 +87,18 @@ struct Trans {
     prev: Vec<u8>,
 }
 
+/// A scene built from pushed data. It is rebuilt only when the data it shows changes
+/// (`fp`), never on an unrelated PATCH, and keeps its start time `t0` across rebuilds.
+struct DataScene {
+    id: &'static str,
+    rev: u64,
+    /// Local-minute stamp the fingerprint was taken at.
+    min: i64,
+    fp: u64,
+    t0: f64,
+    scene: Box<dyn Scene>,
+}
+
 struct Cache {
     at: Instant,
     rev: u64,
@@ -109,8 +121,8 @@ pub struct Director {
     sel: Option<Sel>,
     sel_t0: f64,
     sched: Sched,
-    /// Data-built scene on screen: (id, rev, scene time at build, scene).
-    data_scene: Option<(&'static str, u64, f64, Box<dyn Scene>)>,
+    /// Data-built scene on screen.
+    data_scene: Option<DataScene>,
     /// P0 takeover scene: (takeover number, start time, scene).
     tk_scene: Option<(u64, f64, Box<dyn Scene>)>,
     /// P1 banner: (banner number, start time).
@@ -568,6 +580,33 @@ impl Director {
     }
 
     /// Scene built from the pushed data; `None` when its block is missing or stale.
+    /// Hash of everything `build_data` reads for `id` (block contents, not their stamps).
+    fn data_fp(&self, id: &str, inp: &LwInputs, wall: &Wall, now: Instant) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let d = &inp.data;
+        let s = &inp.settings;
+        let min = (wall.utc_s / 60.0).floor() as i64;
+        let wv = || format!("{:?}", self.sched.washer_view());
+        let txt = match id {
+            "washer" => format!("{:?}{}{min}", s.clock, wv()),
+            "dryer" => format!(
+                "{:?}{:?}{}{}{min}",
+                d.dryer(now),
+                s.clock,
+                s.dryer_typical_min,
+                wv()
+            ),
+            "calendar" => format!("{:?}{:?}{min}", d.calendar(now), s.clock),
+            "air" => format!("{:?}", d.air(now)),
+            "energy" => format!("{:?}{:?}", d.energy(now), self.sched.hist.buckets),
+            "digest" => format!("{:?}{min}", d.house(now)),
+            _ => String::new(),
+        };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        txt.hash(&mut h);
+        h.finish()
+    }
+
     fn build_data(
         &self,
         id: &str,
@@ -621,14 +660,31 @@ impl Director {
         nclock: NightClock,
     ) -> (Vec<Rgb>, f64) {
         if let Sel::Data(id) = sel {
-            let stale = self
+            let min = (wall.utc_s / 60.0).floor() as i64;
+            // Same selection (not a re-entry) of the same scene keeps its start time.
+            let keep = self
                 .data_scene
                 .as_ref()
-                .is_none_or(|(i, r, ..)| i != id || *r != inp.rev);
-            if stale {
-                self.data_scene = self
-                    .build_data(id, inp, wall, now)
-                    .map(|s| (*id, inp.rev, self.t, s));
+                .filter(|d| d.id == *id && d.t0 >= self.sel_t0);
+            let recheck = keep.is_none_or(|d| d.rev != inp.rev || d.min != min);
+            if recheck {
+                let fp = self.data_fp(id, inp, wall, now);
+                if keep.is_some_and(|d| d.fp == fp) {
+                    if let Some(d) = self.data_scene.as_mut() {
+                        d.rev = inp.rev;
+                        d.min = min;
+                    }
+                } else {
+                    let t0 = keep.map_or(self.t, |d| d.t0);
+                    self.data_scene = self.build_data(id, inp, wall, now).map(|scene| DataScene {
+                        id,
+                        rev: inp.rev,
+                        min,
+                        fp,
+                        t0,
+                        scene,
+                    });
+                }
             }
         }
         let t = if matches!(sel, Sel::Card(_)) {
@@ -664,8 +720,8 @@ impl Director {
             Sel::Data(id) => {
                 // The dryer counts its minutes from the scene's own start.
                 if *id == "dryer" {
-                    if let Some((_, _, t0, _)) = &self.data_scene {
-                        fc.t = self.t - *t0;
+                    if let Some(d) = &self.data_scene {
+                        fc.t = self.t - d.t0;
                     }
                 }
             }
@@ -715,7 +771,7 @@ impl Director {
         let base: &mut dyn Scene = match (sel, &mut other, &mut self.alm) {
             (Sel::Almanac, _, Some((_, a))) => a.as_mut(),
             (Sel::Data(_), _, _) if self.data_scene.is_some() => {
-                self.data_scene.as_mut().map(|d| d.3.as_mut()).unwrap()
+                self.data_scene.as_mut().map(|d| d.scene.as_mut()).unwrap()
             }
             (Sel::Alert(_), _, _) if self.tk_scene.is_some() => {
                 self.tk_scene.as_mut().map(|d| d.2.as_mut()).unwrap()
@@ -1279,5 +1335,53 @@ mod tests {
         let strip = o.strip.unwrap();
         assert_ne!(strip[0], [0; 3]);
         assert!(strip[1..].iter().all(|c| *c == [0; 3]));
+    }
+
+    #[test]
+    fn unrelated_patch_keeps_data_scene_and_t0() {
+        use crate::lw::data::{LwData, LwDryer, LwHouse, LwSnapshot};
+        let t0 = Instant::now();
+        let snap = |dryer_since: Option<&str>, alarm: &str| LwSnapshot {
+            dryer: Some(Some(LwDryer {
+                running: Some(true),
+                since: dryer_since.map(String::from),
+            })),
+            house: Some(Some(LwHouse {
+                alarm: Some(alarm.into()),
+                ..LwHouse::default()
+            })),
+            ..LwSnapshot::default()
+        };
+        let inp = |s: &LwSnapshot, rev: u64, at: Instant| {
+            let mut data = LwData::default();
+            data.apply(s, at, true);
+            let mut i = inputs(rev, true, None);
+            i.data = Arc::new(data);
+            i
+        };
+        let m = LwMode::Playlist(LwPlaylist::Laundry);
+        let ptr = |d: &Director| {
+            let s = d.data_scene.as_ref().unwrap();
+            (s.scene.as_ref() as *const dyn Scene as *const u8, s.t0)
+        };
+        let mut d = Director::new();
+        let a = snap(None, "disarmed");
+        run(&mut d, t0, wall(12, 0), &inp(&a, 1, t0), &m);
+        assert_eq!(d.data_scene.as_ref().unwrap().id, "dryer");
+        let (p1, st0) = ptr(&d);
+        // Unrelated block changed: same scene object, same start time.
+        let b = snap(None, "armed_home");
+        let t1 = t0 + Duration::from_secs(5);
+        run(&mut d, t1, wall(12, 0), &inp(&b, 2, t1), &m);
+        let (p2, t2) = ptr(&d);
+        assert_eq!((p1, st0), (p2, t2));
+        assert_eq!(d.data_scene.as_ref().unwrap().rev, 2);
+        // Its own block changed: rebuilt, but the start time is kept.
+        let c = snap(Some("2026-12-17T12:00:00Z"), "armed_home");
+        let t3 = t0 + Duration::from_secs(8);
+        run(&mut d, t3, wall(12, 0), &inp(&c, 3, t3), &m);
+        let (p3, t4) = ptr(&d);
+        assert_ne!(p2, p3);
+        assert_eq!(st0, t4);
     }
 }

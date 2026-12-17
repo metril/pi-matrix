@@ -14,9 +14,10 @@ use super::director::{clock_cfg, in_night_window};
 use super::energy_hist::EnergyHist;
 use super::gfx::canvas::{strip_color, STRIPN};
 use super::gfx::color::{p, scl, Rgb};
+use super::gfx::font::FontId;
 use super::scenes::air::AirView;
 use super::scenes::alert::{AlertKind, AlertView};
-use super::scenes::banner::{BannerKind, BannerView, SHOW_S};
+use super::scenes::banner::{fit, BannerKind, BannerView, SHOW_S};
 use super::scenes::calendar::CalendarView;
 use super::scenes::digest::DigestView;
 use super::scenes::dryer::DryerView;
@@ -265,6 +266,9 @@ pub fn p0_view(kind: P0Kind, label: &str, since_s: f64) -> AlertView {
         };
     }
     v.since_s = since_s;
+    // Cut once here; render's fit then passes in one measure.
+    v.line_a = fit(FontId::Glyph, &v.line_a, 60);
+    v.line_b = fit(FontId::Glyph, &v.line_b, 60);
     v
 }
 
@@ -276,8 +280,8 @@ pub fn p1_view(kind: P1Kind, label: &str, detail: &str) -> BannerView {
         P1Kind::Event => BannerKind::Event,
         P1Kind::LaundryDone => BannerKind::Laundry,
     };
-    v.label = label.to_string();
-    v.detail = detail.to_string();
+    v.label = fit(FontId::Glyph, label, 44);
+    v.detail = fit(FontId::Glyph, detail, 50);
     v.dur = SHOW_S;
     v
 }
@@ -356,6 +360,7 @@ enum LoopKind {
     Laundry,
 }
 
+#[derive(Clone)]
 struct Slot {
     id: &'static str,
     secs: u64,
@@ -406,7 +411,13 @@ pub struct Sched {
     takeover_gen: u64,
     p0: Vec<&'static str>,
     p1: Vec<&'static str>,
+    /// Resolved alerts, refreshed on a data rev or once a second.
+    acts: Vec<Act>,
+    acts_key: Option<(u64, u64, WasherState)>,
+    slots_cache: Option<(SlotKey, Vec<Slot>)>,
 }
+
+type SlotKey = (u64, u64, bool, bool, WasherState, bool);
 
 impl Default for Sched {
     fn default() -> Self {
@@ -446,6 +457,9 @@ impl Sched {
             takeover_gen: 0,
             p0: Vec::new(),
             p1: Vec::new(),
+            acts: Vec::new(),
+            acts_key: None,
+            slots_cache: None,
         }
     }
 
@@ -509,7 +523,11 @@ impl Sched {
         let origin = *self.origin.get_or_insert(now);
         let w = inp.data.washer(now);
         let raw = WasherRaw {
-            program: w.and_then(|w| w.program.as_deref()).unwrap_or("off"),
+            // A present block with a null program is "unknown" (keep last), not "off".
+            program: match w {
+                Some(w) => w.program.as_deref().unwrap_or("unknown"),
+                None => "off",
+            },
             state: w.and_then(|w| w.state.as_deref()).unwrap_or("off"),
             elapsed_s: w.and_then(|w| w.elapsed_s).unwrap_or(0.0),
             total_min: w.and_then(|w| w.total_min),
@@ -717,11 +735,16 @@ impl Sched {
             LwMode::TestCard { .. } => LwPlaylist::Auto,
         };
         let night_win = inp.data.night_force(now) || in_night_window(inp, wall);
-        let acts = if card {
-            Vec::new()
-        } else {
-            self.resolve(now, wall, inp)
-        };
+        // P0 preempts test cards; P1 stays suppressed while a card shows.
+        let secs = now
+            .saturating_duration_since(self.origin.unwrap_or(now))
+            .as_secs();
+        let key = (inp.rev, secs, self.wstate);
+        if self.acts_key != Some(key) {
+            self.acts = self.resolve(now, wall, inp);
+            self.acts_key = Some(key);
+        }
+        let acts = std::mem::take(&mut self.acts);
         self.p0 = acts
             .iter()
             .filter_map(|a| match &a.alert {
@@ -767,8 +790,20 @@ impl Sched {
                 } else {
                     LoopKind::Laundry
                 };
-                let slots = self.slots(kind, now, wall, inp);
-                let (id, st) = self.pick(now, kind, &slots);
+                let sk = (
+                    inp.rev,
+                    secs,
+                    matches!(kind, LoopKind::Home),
+                    self.alm_ok,
+                    self.wstate,
+                    self.wview.is_some(),
+                );
+                if self.slots_cache.as_ref().is_none_or(|c| c.0 != sk) {
+                    self.slots_cache = Some((sk, self.slots(kind, now, wall, inp)));
+                }
+                let slots = self.slots_cache.take().unwrap();
+                let (id, st) = self.pick(now, kind, &slots.1);
+                self.slots_cache = Some(slots);
                 loop_start = st;
                 id
             }
@@ -838,6 +873,7 @@ impl Sched {
         } else {
             StripOverride::None
         };
+        self.acts = acts;
         Plan {
             pause_events: takeover.is_some() || overlay.is_some(),
             bright_k: if takeover.is_some() && night {
@@ -1364,8 +1400,23 @@ mod tests {
         };
         let mut s = Sched::new();
         let p = s.tick(t0, &wall(12), &i, &m);
-        assert!(p.takeover.is_none() && p.overlay.is_none());
-        assert!(s.tick(at(t0, 11.0), &wall(12), &i, &m).takeover.is_some());
+        assert!(p.takeover.is_some(), "P0 preempts a card");
+        let i1 = inp(
+            &house(LwHouse {
+                hvac_running: Some(true),
+                windows: vec![LwWindow {
+                    open: Some(true),
+                    ..LwWindow::default()
+                }],
+                ..LwHouse::default()
+            }),
+            t0,
+        );
+        let mut s = Sched::new();
+        let p = s.tick(t0, &wall(12), &i1, &m);
+        assert!(p.takeover.is_none() && p.overlay.is_none(), "P1 suppressed");
+        let m2 = LwMode::Playlist(LwPlaylist::Auto);
+        assert!(s.tick(at(t0, 11.0), &wall(12), &i1, &m2).overlay.is_some());
     }
 
     #[test]
@@ -1381,5 +1432,26 @@ mod tests {
         s.insert_next("calendar");
         s.next();
         assert_eq!(s.tick(at(t0, 2.0), &w, &i, &AUTO).base.scene, "calendar");
+    }
+
+    #[test]
+    fn null_washer_program_is_unknown_not_off() {
+        let t0 = Instant::now();
+        let mut s = Sched::new();
+        let w = wall(12);
+        s.tick(t0, &w, &inp(&washer("running"), t0), &AUTO);
+        assert_eq!(s.washer_state(), WasherState::Running);
+        // Program null (unknown/unavailable) while the state still says running: keep going.
+        let mut snap = washer("running");
+        snap.washer.as_mut().unwrap().as_mut().unwrap().program = None;
+        let t1 = at(t0, 5.0);
+        s.tick(t1, &w, &inp(&snap, t1), &AUTO);
+        assert_eq!(s.washer_state(), WasherState::Running);
+        // An explicit "off" ends the run.
+        let mut off = washer("off");
+        off.washer.as_mut().unwrap().as_mut().unwrap().program = Some("off".into());
+        let t2 = at(t0, 10.0);
+        s.tick(t2, &w, &inp(&off, t2), &AUTO);
+        assert_eq!(s.washer_state(), WasherState::Idle);
     }
 }

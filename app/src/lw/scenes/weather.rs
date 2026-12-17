@@ -35,6 +35,8 @@ pub struct Overlay {
     pub mm: i32,
     pub ss: i32,
     pub temp: Option<i32>,
+    /// Canonical Celsius of `temp` (colour is by C whatever the display unit).
+    pub temp_c: Option<f64>,
     pub hi_lo: Option<(i32, i32)>,
     pub caption: String,
     pub future: bool,
@@ -129,20 +131,37 @@ pub fn draw_overlay(cv: &mut Canvas, o: &WorldOpts, k: &ClockCfg, t: f64, ov: Op
             )
         }
         Some(v) => match v.temp {
-            Some(tmp) => (format!("{tmp}°"), temp_color(tmp as f64), v.hi_lo, v.future),
+            Some(tmp) => (
+                format!("{tmp}°"),
+                temp_color(v.temp_c.unwrap_or(tmp as f64)),
+                v.hi_lo,
+                v.future,
+            ),
             None => ("--°".to_string(), p::TEXT2, None, v.future),
         },
     };
     text(cv, FontId::Slab, &temp_s, 124.0, 4.0, temp_c, &right);
     if let Some((hi, lo)) = hl {
+        // Real data: the larger Glyph face, no outline (legible through the diffuser).
+        let (font, opts) = if ov.is_some() {
+            (
+                FontId::Glyph,
+                TextOpts {
+                    align: Align::Right,
+                    ..TextOpts::default()
+                },
+            )
+        } else {
+            (FontId::Mote, right)
+        };
         text(
             cv,
-            FontId::Mote,
+            font,
             &format!("H{hi} L{lo}"),
             124.0,
             22.0,
             p::TEXT,
-            &right,
+            &opts,
         );
     }
     if future {
@@ -247,5 +266,73 @@ impl Scene for Weather {
     }
     fn strip(&self, cv: &Canvas) -> Vec<Rgb> {
         cv.sample_rows(38, 44)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lw::gfx::canvas::{H, W};
+
+    fn lit(cv: &Canvas, c: Rgb) -> usize {
+        let mut n = 0;
+        for y in 0..H {
+            for x in 0..W {
+                n += usize::from(cv.getpx(x as f64, y as f64) == c);
+            }
+        }
+        n
+    }
+
+    fn render(ov: Overlay) -> Canvas {
+        let mut cv = Canvas::new();
+        let o = wnorm(&WorldIn::default());
+        draw_overlay(&mut cv, &o, &ClockCfg::default(), 0.0, Some(&ov));
+        cv
+    }
+
+    #[test]
+    fn overlay_temp_colour_follows_celsius_not_display_unit() {
+        // 21 C shown as 70 F: coloured as 21 C, not as 70 degrees.
+        let ov = Overlay {
+            hh: 12,
+            mm: 0,
+            ss: 0,
+            temp: Some(70),
+            temp_c: Some(21.0),
+            hi_lo: None,
+            caption: "CLEAR".into(),
+            future: false,
+        };
+        let cv = render(ov.clone());
+        assert!(lit(&cv, temp_color(21.0)) > 0);
+        assert_eq!(lit(&cv, temp_color(70.0)), 0);
+    }
+
+    #[test]
+    fn overlay_hi_lo_uses_unoutlined_glyph_face() {
+        let ov = Overlay {
+            hh: 12,
+            mm: 0,
+            ss: 0,
+            temp: Some(20),
+            temp_c: Some(20.0),
+            hi_lo: Some((25, 15)),
+            caption: String::new(),
+            future: false,
+        };
+        let a = render(ov.clone());
+        let b = render(Overlay { hi_lo: None, ..ov });
+        // Right-aligned at 124 and clear of the seam (x 128+): text drawn, nothing past x 124.
+        let mut drawn = false;
+        for y in 20..32 {
+            for x in 0..W {
+                let (pa, pb) = (a.getpx(x as f64, y as f64), b.getpx(x as f64, y as f64));
+                drawn |= pa != pb;
+                assert!(x <= 124 || pa == pb, "pixel past the right edge at {x},{y}");
+            }
+        }
+        assert!(drawn);
+        assert!(lit(&a, p::TEXT) > lit(&b, p::TEXT));
     }
 }

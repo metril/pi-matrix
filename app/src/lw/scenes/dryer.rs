@@ -87,7 +87,7 @@ impl DryerView {
 pub struct DryerScene {
     pub view: DryerView,
     t: f64,
-    /// Dissolve buffers, allocated once (W*H*3 each).
+    /// Dissolve buffers, allocated on first use (W*H*3 each; Auto mode only).
     a: Vec<u8>,
     b: Vec<u8>,
 }
@@ -97,8 +97,8 @@ impl DryerScene {
         DryerScene {
             view,
             t: 0.0,
-            a: vec![0; W * H * 3],
-            b: vec![0; W * H * 3],
+            a: Vec::new(),
+            b: Vec::new(),
         }
     }
 }
@@ -353,6 +353,8 @@ pub fn render(cv: &mut Canvas, t: f64, v: &DryerView, a: &mut Vec<u8>, b: &mut V
         return draw_view(cv, t, v, ph >= 8.0);
     }
     let first_split = ph >= 8.0;
+    a.resize(W * H * 3, 0);
+    b.resize(W * H * 3, 0);
     cv.render_to(a, |cv| {
         cv.clr();
         draw_view(cv, t, v, first_split);
