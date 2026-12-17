@@ -1,0 +1,381 @@
+{
+ "scenarios": [
+  {
+   "id": "fonts-t1",
+   "scene": "fonts",
+   "world": null,
+   "t": 1,
+   "warmup": 0,
+   "seeds": {
+    "ev": 1001,
+    "amb": 5001
+   },
+   "state": {},
+   "opts": {}
+  },
+  {
+   "id": "fonts-t4",
+   "scene": "fonts",
+   "world": null,
+   "t": 4,
+   "warmup": 0,
+   "seeds": {
+    "ev": 1002,
+    "amb": 5002
+   },
+   "state": {},
+   "opts": {}
+  },
+  {
+   "id": "night-t0",
+   "scene": "night",
+   "world": null,
+   "t": 0,
+   "warmup": 0,
+   "seeds": {
+    "ev": 1003,
+    "amb": 5003
+   },
+   "state": {},
+   "opts": {}
+  },
+  {
+   "id": "night-t5",
+   "scene": "night",
+   "world": null,
+   "t": 5,
+   "warmup": 0,
+   "seeds": {
+    "ev": 1004,
+    "amb": 5004
+   },
+   "state": {},
+   "opts": {}
+  },
+  {
+   "id": "night-t12",
+   "scene": "night",
+   "world": null,
+   "t": 12,
+   "warmup": 0,
+   "seeds": {
+    "ev": 1005,
+    "amb": 5005
+   },
+   "state": {},
+   "opts": {}
+  },
+  {
+   "id": "washer-known",
+   "scene": "washer",
+   "world": null,
+   "t": 6.25,
+   "warmup": 0,
+   "seeds": {
+    "ev": 1006,
+    "amb": 5006
+   },
+   "state": {
+    "program": "autosoak30",
+    "elapsed": 20,
+    "known": true,
+    "done": false
+   },
+   "opts": {}
+  },
+  {
+   "id": "washer-unknown",
+   "scene": "washer",
+   "world": null,
+   "t": 6.25,
+   "warmup": 0,
+   "seeds": {
+    "ev": 1007,
+    "amb": 5007
+   },
+   "state": {
+    "program": "autosoak30",
+    "elapsed": 20,
+    "known": false,
+    "done": false
+   },
+   "opts": {}
+  },
+  {
+   "id": "washer-done",
+   "scene": "washer",
+   "world": null,
+   "t": 6.25,
+   "warmup": 20,
+   "seeds": {
+    "ev": 1008,
+    "amb": 5008
+   },
+   "state": {
+    "program": "autosoak30",
+    "elapsed": 20,
+    "known": true,
+    "done": true
+   },
+   "opts": {}
+  },
+  {
+   "id": "washer-cottonsMed",
+   "scene": "washer",
+   "world": null,
+   "t": 6.25,
+   "warmup": 0,
+   "seeds": {
+    "ev": 1009,
+    "amb": 5009
+   },
+   "state": {
+    "program": "cottonsMed",
+    "elapsed": 10,
+    "known": true,
+    "done": false
+   },
+   "opts": {}
+  },
+  {
+   "id": "washer-elapsed0",
+   "scene": "washer",
+   "world": null,
+   "t": 6.25,
+   "warmup": 0,
+   "seeds": {
+    "ev": 1010,
+    "amb": 5010
+   },
+   "state": {
+    "program": "autosoak30",
+    "elapsed": 0,
+    "known": true,
+    "done": false
+   },
+   "opts": {}
+  },
+  {
+   "id": "weather-day-clear",
+   "scene": "weather",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 0,
+   "seeds": {
+    "ev": 1011,
+    "amb": 5011
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "day",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "weather-day-rain",
+   "scene": "weather",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 1012,
+    "amb": 5012
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "day",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "weather-day-snow",
+   "scene": "weather",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 1013,
+    "amb": 5013
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "day",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "weather-day-storm",
+   "scene": "weather",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 1014,
+    "amb": 5014
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "day",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "weather-dusk-clear",
+   "scene": "weather",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 0,
+   "seeds": {
+    "ev": 1015,
+    "amb": 5015
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "dusk",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "weather-dusk-rain",
+   "scene": "weather",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 1016,
+    "amb": 5016
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "dusk",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "weather-dusk-snow",
+   "scene": "weather",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 1017,
+    "amb": 5017
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "dusk",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "weather-dusk-storm",
+   "scene": "weather",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 1018,
+    "amb": 5018
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "dusk",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "weather-night-clear",
+   "scene": "weather",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 0,
+   "seeds": {
+    "ev": 1019,
+    "amb": 5019
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "night",
+    "wx": "clear"
+   },
+   "opts": {}
+  },
+  {
+   "id": "weather-night-rain",
+   "scene": "weather",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 1020,
+    "amb": 5020
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "night",
+    "wx": "rain"
+   },
+   "opts": {}
+  },
+  {
+   "id": "weather-night-snow",
+   "scene": "weather",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 1021,
+    "amb": 5021
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "night",
+    "wx": "snow"
+   },
+   "opts": {}
+  },
+  {
+   "id": "weather-night-storm",
+   "scene": "weather",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 40,
+   "seeds": {
+    "ev": 1022,
+    "amb": 5022
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "night",
+    "wx": "storm"
+   },
+   "opts": {}
+  },
+  {
+   "id": "weather-unsynced",
+   "scene": "weather",
+   "world": "skyline",
+   "t": 12.35,
+   "warmup": 0,
+   "seeds": {
+    "ev": 1023,
+    "amb": 5023
+   },
+   "state": {
+    "world": "skyline",
+    "tod": "day",
+    "wx": "clear",
+    "synced": false
+   },
+   "opts": {}
+  }
+ ]
+}
