@@ -1,7 +1,7 @@
 //! Display resolver: notification queue, playlist rotation and content priority. Pure; no I/O.
 
 use crate::library::{Library, PageKind, PlaylistItem};
-use crate::lw::LwMode;
+use crate::lw::{LwMode, LwPlaylist};
 use crate::models::{Content, FieldError, Rgb};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -75,6 +75,16 @@ pub enum NotifyError {
     Invalid(FieldError),
     #[error(transparent)]
     Full(#[from] QueueFull),
+}
+
+/// Built-in Living Window playlist ids.
+fn lw_playlist(id: &str) -> Option<LwPlaylist> {
+    match id {
+        "lw-auto" => Some(LwPlaylist::Auto),
+        "lw-home" => Some(LwPlaylist::Home),
+        "lw-night" => Some(LwPlaylist::Night),
+        _ => None,
+    }
 }
 
 /// What the engine draws.
@@ -253,7 +263,7 @@ impl Display {
         now: Instant,
         base: &Content,
         lib: &Library,
-        _lw_enabled: bool,
+        lw_enabled: bool,
     ) -> (Drawable, Instant, DisplayStatus) {
         if let Some(s) = &self.showing {
             if now >= s.start + Duration::from_secs(u64::from(s.n.duration_s)) {
@@ -284,7 +294,7 @@ impl Display {
                 },
             );
         }
-        let (d, t0, mut st) = self.resolve_base(now, base, lib);
+        let (d, t0, mut st) = self.resolve_base(now, base, lib, lw_enabled);
         st.queued = queued;
         (d, t0, st)
     }
@@ -304,6 +314,7 @@ impl Display {
         now: Instant,
         base: &Content,
         lib: &Library,
+        lw_enabled: bool,
     ) -> (Drawable, Instant, DisplayStatus) {
         let t0 = self.base_start(now, base);
         if !matches!(base, Content::Playlist { .. }) {
@@ -334,7 +345,18 @@ impl Display {
                 ),
                 None => blank(Source::Page, Some(id.clone()), None),
             },
-            Content::Playlist { id } => self.resolve_playlist(now, id, lib),
+            Content::Playlist { id } => match lw_playlist(id).filter(|_| lw_enabled) {
+                Some(p) => (
+                    Drawable::Lw(LwMode::Playlist(p)),
+                    t0,
+                    DisplayStatus {
+                        source: Source::Playlist,
+                        playlist: Some(id.clone()),
+                        ..DisplayStatus::idle()
+                    },
+                ),
+                None => self.resolve_playlist(now, id, lib),
+            },
             c => (Drawable::Content(c.clone()), t0, DisplayStatus::idle()),
         }
     }
@@ -707,5 +729,33 @@ mod tests {
         assert!(note("a", 0, false).validate().is_err());
         assert!(note("a", 3601, false).validate().is_err());
         assert!(note(&"x".repeat(201), 5, false).validate().is_err());
+    }
+
+    #[test]
+    fn lw_playlists_resolve_only_when_enabled() {
+        let l = lib(&[("a", None)], &[("a", 10)]);
+        let t0 = Instant::now();
+        for (id, want) in [
+            ("lw-auto", LwPlaylist::Auto),
+            ("lw-home", LwPlaylist::Home),
+            ("lw-night", LwPlaylist::Night),
+        ] {
+            let base = Content::Playlist { id: id.into() };
+            let mut d = Display::new();
+            let r = d.resolve(t0, &base, &l, true);
+            assert_eq!(r.0, Drawable::Lw(LwMode::Playlist(want)));
+            assert_eq!(r.2.playlist.as_deref(), Some(id));
+            let mut d = Display::new();
+            let r = d.resolve(t0, &base, &l, false);
+            assert_eq!(r.0, Drawable::Content(Content::Blank));
+        }
+        // Notifications still preempt.
+        let mut d = Display::new();
+        d.notify(note("hi", 5, false)).unwrap();
+        let base = Content::Playlist {
+            id: "lw-auto".into(),
+        };
+        let r = d.resolve(t0, &base, &l, true);
+        assert!(matches!(r.0, Drawable::Notification(_)));
     }
 }

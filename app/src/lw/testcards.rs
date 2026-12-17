@@ -1,1 +1,336 @@
-//! Test cards (seam, floor, palette, sky, fonts, clock, night, strip-map).
+//! Test cards (seam, floor, palette, sky, fonts, clock, night, strip-map), shown on request only.
+
+use super::gfx::canvas::{strip_fill, Canvas, H, STRIPN, W};
+use super::gfx::color::{from_lab, hex, p, Rgb};
+use super::gfx::font::{
+    draw_clock, marquee, text, Align, ClockCfg, ClockOpts, Colon, FontId, TextOpts,
+};
+use super::m;
+use super::scenes::night::{self, NightClock};
+use super::scenes::{fonts, FrameCtx, Scene, SceneFlags};
+use super::world::skyline::sky_at;
+
+pub const IDS: [&str; 8] = [
+    "seam",
+    "floor",
+    "palette",
+    "sky",
+    "fonts",
+    "clock",
+    "night",
+    "strip-map",
+];
+
+/// Panel brightness the night card forces (fraction of the user's brightness).
+pub const NIGHT_CARD_SCALE: f64 = 0.15;
+/// Seconds each clock format is held.
+const CLOCK_HOLD: f64 = 3.0;
+
+pub fn is_card(id: &str) -> bool {
+    IDS.contains(&id)
+}
+
+struct Card {
+    id: &'static str,
+    clock: ClockCfg,
+    now: NightClock,
+    t: f64,
+}
+
+/// Builds a card scene; `clock` is the user's clock format, `now` the real time.
+pub fn make(id: &str, clock: ClockCfg, now: NightClock) -> Option<Box<dyn Scene>> {
+    let id = IDS.iter().find(|i| **i == id)?;
+    Some(Box::new(Card {
+        id,
+        clock,
+        now,
+        t: 0.0,
+    }))
+}
+
+impl Scene for Card {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+    fn flags(&self) -> SceneFlags {
+        match self.id {
+            "night" => SceneFlags {
+                bright: NIGHT_CARD_SCALE,
+                lint: night::LINT,
+                nofloor: night::NOFLOOR,
+            },
+            // The floor card must show the floor pass; the rest keep REF defaults.
+            _ => SceneFlags::default(),
+        }
+    }
+    fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
+        self.t = c.t;
+        match self.id {
+            "seam" => seam(cv, c.t),
+            "floor" => floor(cv),
+            "palette" => palette(cv),
+            "sky" => sky(cv),
+            "fonts" => fonts::render(cv, c.t),
+            "clock" => clock(cv, c.t, &self.clock, &self.now),
+            "night" => night::render(cv, c.t, &self.now),
+            _ => strip_map(cv, c.t),
+        }
+    }
+    fn strip(&self, _cv: &Canvas) -> Vec<Rgb> {
+        match self.id {
+            "strip-map" => {
+                let x = sweep_x(self.t);
+                strip_fill(|i, _| {
+                    let (xa, xb) = (
+                        i * W / STRIPN,
+                        ((i + 1) * W / STRIPN).max(i * W / STRIPN + 1),
+                    );
+                    if (xa as f64) < x + SWEEP_W && (xb as f64) > x {
+                        hex("#ffffff")
+                    } else {
+                        hex("#000000")
+                    }
+                })
+            }
+            _ => vec![[0; 3]; STRIPN],
+        }
+    }
+}
+
+fn seam(cv: &mut Canvas, t: f64) {
+    let gap = p::STRUCTURE;
+    cv.vl(63.0, 0.0, H as i32, gap, 0.5);
+    cv.vl(64.0, 0.0, H as i32, gap, 0.5);
+    let left = TextOpts {
+        align: Align::Right,
+        ..TextOpts::default()
+    };
+    let right = TextOpts::default();
+    // Text hugs the gap from both sides; nothing may cross x=63/64.
+    for (font, s, y) in [
+        (FontId::Mote, "NEAR GAP", 3.0),
+        (FontId::Glyph, "0123456789", 13.0),
+        (FontId::Mote, "MWMWMW", 24.0),
+    ] {
+        text(cv, font, s, 62.0, y, p::TEXT, &left);
+        text(cv, font, s, 66.0, y, p::TEXT, &right);
+    }
+    let long = "THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG 0123456789";
+    // Each marquee stays inside one panel.
+    for (x, font) in [(4.0, FontId::Mote), (68.0, FontId::Glyph)] {
+        marquee(cv, font, long, x, 36.0, 56.0, p::TEXT, t, &right);
+        marquee(cv, font, long, x, 50.0, 56.0, p::TEXT2, t + 2.0, &right);
+    }
+}
+
+/// OKLab lightness rows 0.18..0.30 and a black row; labels sit right of the swatches.
+fn floor(cv: &mut Canvas) {
+    let o = TextOpts::default();
+    for k in 0..7 {
+        let l = 0.18 + 0.02 * k as f64;
+        let c = from_lab([l, 0.0, 0.0]);
+        let y = (k * 8) as f64;
+        cv.rect(0.0, y, 100, 8, c, 1.0);
+        let lbl = format!("L{:02}", m::round(l * 100.0) as i32);
+        text(cv, FontId::Mote, &lbl, 106.0, y + 1.0, p::TEXT2, &o);
+    }
+    text(cv, FontId::Mote, "BLK", 106.0, 57.0, p::TEXT2, &o);
+}
+
+fn palette(cv: &mut Canvas) {
+    let sw: [Rgb; 24] = [
+        p::VOID,
+        p::STRUCTURE,
+        p::SKYLINE,
+        p::TEXT,
+        p::TEXT2,
+        p::ACCENT,
+        p::OK,
+        p::WARN,
+        p::DANGER,
+        p::SUN,
+        p::DUSK1,
+        p::DUSK2,
+        p::DAY1,
+        p::DAY2,
+        p::NIGHT1,
+        p::NIGHT2,
+        p::CLOUD,
+        p::SHADE,
+        p::RAIN,
+        p::MOON,
+        p::GLOW,
+        p::STRUCTURE,
+        p::SKYLINE,
+        p::TEXT,
+    ];
+    for (i, c) in sw.iter().enumerate() {
+        let (cx, cy) = ((i % 8) * 16, (i / 8) * 21);
+        cv.rect(cx as f64, cy as f64, 16, 21, *c, 1.0);
+    }
+}
+
+fn sky(cv: &mut Canvas) {
+    let o = TextOpts::default();
+    for (k, (el, lbl)) in [(0.72, "DAY"), (0.14, "DUSK"), (-0.3, "NIGHT")]
+        .into_iter()
+        .enumerate()
+    {
+        let s = sky_at(el);
+        let x = (k * 43) as f64;
+        cv.vgrad(
+            x,
+            0.0,
+            42,
+            64,
+            &[(0.0, s[0]), (0.5, s[1]), (1.0, s[2])],
+            24,
+            1.0,
+        );
+        text(cv, FontId::Mote, lbl, x + 2.0, 2.0, p::TEXT, &o);
+    }
+}
+
+fn clock(cv: &mut Canvas, t: f64, user: &ClockCfg, now: &NightClock) {
+    let steady = ClockCfg {
+        colon: Colon::Steady,
+        ..*user
+    };
+    let blink = ClockCfg {
+        colon: Colon::Blink,
+        ..*user
+    };
+    let variants: [(ClockCfg, &str); 7] = [
+        (*user, "SETTINGS"),
+        (
+            ClockCfg {
+                h12: true,
+                ..steady
+            },
+            "12H",
+        ),
+        (
+            ClockCfg {
+                h12: false,
+                ..steady
+            },
+            "24H",
+        ),
+        (
+            ClockCfg {
+                lead0: true,
+                ..steady
+            },
+            "LEAD 0",
+        ),
+        (
+            ClockCfg {
+                seconds: true,
+                ..steady
+            },
+            "SECONDS",
+        ),
+        (blink, "BLINK"),
+        (steady, "SYNC DOT"),
+    ];
+    let ph = (m::floor(t / CLOCK_HOLD).max(0.0) as usize) % variants.len();
+    let (cfg, lbl) = &variants[ph];
+    let o = ClockOpts {
+        center: true,
+        scale: 2,
+        steady: false,
+        fx: TextOpts::default(),
+    };
+    draw_clock(cv, 64.0, 15.0, now.hh, now.mm, now.ss, cfg, t, p::TEXT, &o);
+    text(
+        cv,
+        FontId::Mote,
+        lbl,
+        4.0,
+        50.0,
+        p::TEXT2,
+        &TextOpts::default(),
+    );
+    if ph == variants.len() - 1 {
+        cv.rect(1.0, 1.0, 2, 2, hex("#8a5a00"), 1.0);
+    }
+}
+
+const SWEEP_W: f64 = 4.0;
+
+fn sweep_x(t: f64) -> f64 {
+    m::floor((t * 24.0) % W as f64)
+}
+
+fn strip_map(cv: &mut Canvas, t: f64) {
+    let x = sweep_x(t);
+    cv.rect(x, 0.0, SWEEP_W as i32, H as i32, hex("#ffffff"), 1.0);
+    // Ticks at each strip cell boundary along the bottom.
+    for i in 0..=STRIPN {
+        cv.px((i * W / STRIPN) as f64, 63.0, p::TEXT2, 1.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lw::gfx::color::FloorMemo;
+    use crate::lw::gfx::font::{seamlog_start, seamlog_take};
+    use crate::lw::rng::Seq;
+    use crate::lw::scenes::render_frame;
+
+    #[test]
+    fn every_card_renders_without_seam_violations() {
+        let mut memo = FloorMemo::new();
+        let (mut ev, mut amb) = (Seq::new(1), Seq::new(2));
+        for id in IDS {
+            for t in [0.0, 2.5, 7.0, 20.0] {
+                let mut cv = Canvas::new();
+                let mut sc = make(id, ClockCfg::default(), NightClock::reference(t)).unwrap();
+                seamlog_start();
+                let mut c = FrameCtx {
+                    t,
+                    dt: 0.033,
+                    synced: true,
+                    ev: &mut ev,
+                    amb: &mut amb,
+                };
+                let strip = render_frame(sc.as_mut(), &mut cv, &mut c, 0.22, &mut memo);
+                assert_eq!(strip.len(), STRIPN);
+                // The fonts specimen is REF's own and spans the gap by design.
+                assert!(id == "fonts" || seamlog_take().is_empty(), "{id} t={t}");
+                assert!(cv.fb.iter().any(|v| *v != 0), "{id} blank");
+            }
+        }
+        assert!(make("nope", ClockCfg::default(), NightClock::reference(0.0)).is_none());
+    }
+
+    #[test]
+    fn strip_map_lights_cells_under_column() {
+        let mut cv = Canvas::new();
+        let mut sc = make("strip-map", ClockCfg::default(), NightClock::reference(0.0)).unwrap();
+        let (mut ev, mut amb) = (Seq::new(1), Seq::new(2));
+        let mut c = FrameCtx {
+            t: 5.0,
+            dt: 0.03,
+            synced: true,
+            ev: &mut ev,
+            amb: &mut amb,
+        };
+        sc.draw(&mut cv, &mut c);
+        let x = sweep_x(5.0) as usize;
+        let s = sc.strip(&cv);
+        let lit: Vec<usize> = (0..STRIPN).filter(|i| s[*i][0] > 0).collect();
+        assert!(!lit.is_empty());
+        for i in lit {
+            let (xa, xb) = (i * W / STRIPN, (i + 1) * W / STRIPN);
+            assert!(xa < x + 4 && xb > x, "cell {i}");
+        }
+    }
+
+    #[test]
+    fn night_card_scale_is_a_reduction() {
+        let sc = make("night", ClockCfg::default(), NightClock::reference(0.0)).unwrap();
+        assert!((sc.flags().bright - 0.15).abs() < 1e-9);
+    }
+}
