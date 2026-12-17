@@ -1,28 +1,19 @@
 //! Skyline world: sky, sun/moon, clouds, rain/snow, buildings. Port of REF L387-518.
 
-use super::{WorldOpts, Wx};
+use super::common::Mb;
+use super::evfx::{
+    dir_of, ebird, ehalo, eline, ep, er, esp, mk_flock, step_flock, win_blink, Boid,
+};
+use super::{Act, EvDef, EvQ, Fx, World, WorldOpts, Wx};
 use crate::lw::gfx::canvas::{bayer, Canvas, H, W};
 use crate::lw::gfx::color::{clamp, hex, mix, mix_lab, p, Rgb};
 use crate::lw::gfx::particles::Particles;
 use crate::lw::m;
-use crate::lw::rng::Rand;
+use crate::lw::rng::{r_i, r_p, r_r, Rand};
 use std::sync::OnceLock;
 
 const TAU: f64 = std::f64::consts::PI * 2.0;
 const GY: f64 = 56.0;
-
-/// REF `rng(seed)`: mulberry32 as f64 in [0,1) (not gated, unlike `rng::Seq`).
-struct Mb(u32);
-
-impl Mb {
-    fn frac(&mut self) -> f64 {
-        self.0 = self.0.wrapping_add(0x6D2B79F5);
-        let s = self.0;
-        let mut t = (s ^ (s >> 15)).wrapping_mul(1 | s);
-        t = t.wrapping_add((t ^ (t >> 7)).wrapping_mul(61 | t)) ^ t;
-        (t ^ (t >> 14)) as f64 / 4294967296.0
-    }
-}
 
 /// (elevation, [top, mid, bottom]).
 const SKY_KEYS: [(f64, [Rgb; 3]); 4] = [
@@ -69,7 +60,7 @@ const CL_L: [&str; 8] = [
     "...sssssssssssssssssss...",
 ];
 /// (rows, y, x0, speed)
-const CLOUDS: [(&[&str], f64, f64, f64); 5] = [
+pub const CLOUDS: [(&[&str], f64, f64, f64); 5] = [
     (&CL_M, 6.0, 10.0, 1.0),
     (&CL_S, 22.0, 80.0, 0.8),
     (&CL_L, 12.0, 52.0, 1.2),
@@ -492,6 +483,147 @@ pub fn draw_world(
     }
 }
 
+/// `worlds.skyline`: the original town (REF L669) and its four events (`EVD.skyline`).
+#[derive(Default)]
+pub struct Skyline {
+    w: WState,
+}
+
+impl Skyline {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+static EVD: [EvDef; 4] = [
+    EvDef::new("plane", 480.0, 20.0).night().ok(|q| !q.storm),
+    EvDef::new("wins", 240.0, 1.0).ok(|q| q.dusk || q.night),
+    EvDef::new("pigeons", 720.0, 8.0).ok(|q| q.day),
+    EvDef::new("heli", 1800.0, 25.0).ok(|q| q.clear),
+];
+
+impl World for Skyline {
+    fn id(&self) -> &'static str {
+        "skyline"
+    }
+    fn draw(&mut self, cv: &mut Canvas, f: &mut Fx, o: &WorldOpts) {
+        draw_world(cv, &mut self.w, o, f.t, f.dt, f.amb, None);
+    }
+    fn events(&self) -> &'static [EvDef] {
+        &EVD
+    }
+    fn ev_start(&mut self, a: &mut Act, q: &EvQ, ev: &mut dyn Rand) {
+        match a.id {
+            "plane" => {
+                dir_of(a, ev);
+                a.y = r_i(ev, 21.0, 30.0);
+            }
+            "wins" => {
+                let bs: Vec<&Bldg> = skyline()
+                    .iter()
+                    .filter(|b| matches!(b, Bldg::House { x, .. } if *x > 2 && *x < 88))
+                    .collect();
+                if let Bldg::House { x, h, wins, .. } = bs[r_p(ev, bs.len())] {
+                    let w = &wins[r_p(ev, wins.len())];
+                    let lit_p = if q.lights { 0.9 } else { 0.04 };
+                    a.set_ext(((*x + w.x) as f64, GY - *h as f64 + w.y as f64, w.v >= lit_p));
+                }
+            }
+            "pigeons" => {
+                dir_of(a, ev);
+                let x = if a.dir > 0.0 { -6.0 } else { 134.0 };
+                let y = r_r(ev, 26.0, 36.0);
+                a.set_ext(mk_flock(ev, 7, x, y, a.dir * 15.0, 0.0, 5.0));
+            }
+            "heli" => {
+                dir_of(a, ev);
+                a.y = r_i(ev, 22.0, 30.0);
+            }
+            _ => {}
+        }
+    }
+    fn ev_draw(&mut self, cv: &mut Canvas, a: &mut Act, q: &EvQ, f: &mut Fx) {
+        let (p, tt, d) = (a.p, a.tt, a.dir);
+        match a.id {
+            "plane" => {
+                let x = if d > 0.0 {
+                    -6.0 + p * 138.0
+                } else {
+                    134.0 - p * 138.0
+                };
+                let y = a.y;
+                let body = if q.day {
+                    hex("#e8eef8")
+                } else if q.dusk {
+                    hex("#8a8aa8")
+                } else {
+                    hex("#2a3560")
+                };
+                let (rx, ry) = (m::round(x), m::round(y));
+                esp(
+                    cv,
+                    &["....#", "######", "..#.."],
+                    &[('#', body)],
+                    rx - 3.0,
+                    ry - 1.0,
+                    d < 0.0,
+                    0.95,
+                );
+                if m::floor(tt * 2.0) as i64 % 2 == 0 {
+                    ep(cv, rx, ry + 1.0, hex("#ff3a3a"), 1.0);
+                    ehalo(cv, rx, ry + 1.0, 2.0, hex("#ff3a3a"), 0.5);
+                }
+            }
+            "wins" => win_blink(cv, p, *a.ext::<(f64, f64, bool)>()),
+            "pigeons" => {
+                let dt = if f.dt == 0.0 { 0.05 } else { f.dt };
+                let fl = a.ext_mut::<Vec<Boid>>();
+                step_flock(fl, dt, d * 15.0, m::sin(tt) * 2.0, 20.0);
+                for b in fl.iter() {
+                    ebird(
+                        cv,
+                        b.x,
+                        b.y,
+                        m::floor(tt * 6.0 + b.ph) as i64 % 2 == 0,
+                        hex("#5a6a8a"),
+                        1.0,
+                    );
+                }
+            }
+            "heli" => {
+                let x = m::round(if d > 0.0 {
+                    -8.0 + p * 142.0
+                } else {
+                    136.0 - p * 142.0
+                });
+                let y = a.y;
+                let col = if q.day {
+                    hex("#2a3550")
+                } else {
+                    hex("#1c2448")
+                };
+                let tx = hex("#8fa0c0");
+                er(cv, x - 2.0, y, 5, 3, col, 1.0);
+                er(cv, x - 6.0 * d, y + 1.0, 4, 1, col, 1.0);
+                ep(cv, x - 7.0 * d, y, col, 1.0);
+                ep(cv, x + 2.0 * d, y + 1.0, tx, 1.0);
+                cv.vl(x, y - 1.0, 1, col, 1.0);
+                if m::floor(tt * 12.0) as i64 % 2 == 0 {
+                    eline(cv, x - 5.0, y - 2.0, x + 5.0, y - 2.0, tx, 0.7);
+                } else {
+                    ep(cv, x - 4.0, y - 2.0, tx, 0.6);
+                    ep(cv, x + 4.0, y - 2.0, tx, 0.6);
+                    ep(cv, x, y - 2.0, tx, 0.6);
+                }
+                if m::floor(tt * 2.0) as i64 % 2 == 0 {
+                    ep(cv, x - 7.0 * d, y + 1.0, hex("#ff3a3a"), 1.0);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,7 +654,7 @@ mod tests {
         let h = cv.fb.iter().fold(1469598103934665603u64, |h, b| {
             (h ^ *b as u64).wrapping_mul(1099511628211)
         });
-        (h, ev.draws(), amb.draws(), st.w.p.len())
+        (h, ev.draws(), amb.draws(), usize::from(st.ev.is_some()))
     }
 
     #[test]
@@ -539,7 +671,7 @@ mod tests {
         }
         let (_, _, amb, n) = run(Wx::Rain, Tod::Day, 40);
         assert_eq!(amb % 3, 0);
-        assert!(n > 0 && n <= 520);
+        assert_eq!(n, 1);
         assert_eq!(run(Wx::Clear, Tod::Day, 10).2, 0);
     }
 

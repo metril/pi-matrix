@@ -2,6 +2,7 @@
 
 use super::{ApiError, Body, ErrorBody, Shared};
 use crate::lw::data::{LwAges, LwSnapshot, LwWeather, WxDerived};
+use crate::lw::world::{world_events, WORLD_META};
 use crate::lw::{LwStatus, TimeStatus};
 use crate::models::{FieldError, LwSettings, LwSite};
 use crate::state::{LwControlAck, LwControlReq, LwCtlError, LW_CARDS, LW_PLAYLISTS, LW_SCENES};
@@ -46,8 +47,19 @@ pub struct LwPlaylistInfo {
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+pub struct LwWorldInfo {
+    pub id: String,
+    pub name: String,
+    /// One line on what the weather does to this world.
+    pub how: String,
+    /// Event ids of the world (empty until the world is ported).
+    pub events: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
 pub struct LwCatalog {
     pub scenes: Vec<String>,
+    pub worlds: Vec<LwWorldInfo>,
     pub test_cards: Vec<LwCardInfo>,
     pub playlists: Vec<LwPlaylistInfo>,
 }
@@ -72,6 +84,15 @@ fn plain(s: &str) -> String {
 pub(crate) fn catalog() -> LwCatalog {
     LwCatalog {
         scenes: LW_SCENES.map(plain).into(),
+        worlds: WORLD_META
+            .iter()
+            .map(|m| LwWorldInfo {
+                id: plain(m.id),
+                name: plain(m.name),
+                how: plain(m.how),
+                events: world_events(m.id).into_iter().map(plain).collect(),
+            })
+            .collect(),
         test_cards: LW_CARDS
             .iter()
             .map(|id| LwCardInfo {
@@ -145,8 +166,20 @@ pub async fn patch_state(
 
 #[utoipa::path(get, path = "/lw/settings", tag = "living-window", security(("bearer" = [])),
     responses((status = 200, body = LwSettings), (status = 401, body = ErrorBody)))]
-pub async fn get_settings(State(c): State<Shared>) -> Json<LwSettings> {
-    Json(c.state.settings.get().living_window)
+pub async fn get_settings(State(c): State<Shared>) -> Json<serde_json::Value> {
+    Json(with_rotation(&c.state.settings.get().living_window))
+}
+
+/// API view of the settings: `rotation` is always present (persistence omits it while default).
+fn with_rotation(s: &LwSettings) -> serde_json::Value {
+    let mut v = serde_json::to_value(s).unwrap_or_default();
+    if let Some(o) = v.as_object_mut() {
+        o.insert(
+            "rotation".into(),
+            serde_json::to_value(&s.rotation).unwrap_or_default(),
+        );
+    }
+    v
 }
 
 #[utoipa::path(put, path = "/lw/settings", tag = "living-window", security(("bearer" = [])),
@@ -156,11 +189,11 @@ pub async fn get_settings(State(c): State<Shared>) -> Json<LwSettings> {
 pub async fn put_settings(
     State(c): State<Shared>,
     Body(s): Body<LwSettings>,
-) -> Result<Json<LwSettings>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     tokio::task::spawn_blocking(move || c.state.set_lw_settings(s))
         .await
         .map_err(|e| ApiError::Server(e.to_string()))?
-        .map(Json)
+        .map(|s| Json(with_rotation(&s)))
         .map_err(Into::into)
 }
 

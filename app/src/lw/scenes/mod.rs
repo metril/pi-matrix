@@ -131,6 +131,7 @@ pub fn make(id: &str, input: SceneInput) -> Option<Box<dyn Scene>> {
         ("fonts", SceneInput::None) => Some(Box::new(FontsScene)),
         ("night", SceneInput::Night(n)) => Some(Box::new(NightScene { clock: n })),
         ("weather", SceneInput::Weather(w)) => Some(Box::new(weather::Weather::new(w))),
+        ("world", SceneInput::Weather(w)) => Some(Box::new(weather::WorldScene::new(w))),
         ("washer", SceneInput::Washer(v)) => Some(Box::new(WasherScene { view: v, t: 0.0 })),
         ("almanac", SceneInput::Almanac(v)) => Some(Box::new(almanac::Almanac::new(v))),
         _ => None,

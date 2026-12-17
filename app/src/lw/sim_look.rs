@@ -86,6 +86,15 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
             SceneInput::Night(n)
         }
         "weather" => SceneInput::Weather(WeatherCtx {
+            world_id: v["world"]
+                .as_str()
+                .and_then(|w| {
+                    crate::lw::world::WORLD_IDS
+                        .iter()
+                        .copied()
+                        .find(|i| *i == w)
+                })
+                .unwrap_or(""),
             world: WorldIn {
                 tod: opt(v, "tod", parse_tod)?,
                 wx: opt(v, "wx", parse_wx)?,
@@ -97,6 +106,7 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
             },
             clock: clock_cfg(v),
             ov: None,
+            ..WeatherCtx::default()
         }),
         "washer" => {
             if v["raw"].is_object() {
@@ -498,6 +508,15 @@ pub const BENCH: &[(&str, &str, &str)] = &[
 ];
 
 /// Per-frame render time in microseconds: (p50, p99). Includes lint and floor.
+/// Weather-scene bench of one world; worlds not ported yet are reported as errors.
+pub fn bench_world(id: &str, state: &str, frames: usize) -> Result<(u32, u32), String> {
+    match crate::lw::world::make_world(id) {
+        None => Err("unknown world".into()),
+        Some(w) if !w.ported() => Err("not ported".into()),
+        Some(_) => bench("weather", state, frames),
+    }
+}
+
 pub fn bench(scene: &str, state: &str, frames: usize) -> Result<(u32, u32), String> {
     use std::time::Instant;
     let v: Value = serde_json::from_str(state).map_err(|e| e.to_string())?;
