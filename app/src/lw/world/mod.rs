@@ -1,5 +1,9 @@
 //! World layer: the 20 backdrops, their shared helpers and the REF `worldFrame` pipeline.
 
+/// Set by the device engine: worlds with heavy one-off init may seed on a background thread
+/// (the ev RNG stream is consumed identically on the render thread).
+pub static ASYNC_INIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub mod alpine;
 pub mod aurora;
 pub mod coast;

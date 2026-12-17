@@ -103,7 +103,19 @@ struct St {
     chk: f64,
 }
 
-fn coral_init(wx: Wx, ev: &mut dyn Rand) -> St {
+/// Draws the seed points from the ev stream (the only RNG use of the init).
+fn coral_pts(wx: Wx, ev: &mut dyn Rand) -> Vec<(f64, f64)> {
+    let n = if wx == Wx::Storm { 44 } else { 26 };
+    (0..n)
+        .map(|_| {
+            let x = r_i(ev, 2.0, GW as f64 - 3.0);
+            let y = r_i(ev, 2.0, GH as f64 - 3.0);
+            (x, y)
+        })
+        .collect()
+}
+
+fn coral_build(wx: Wx, pts: &[(f64, f64)]) -> St {
     let (f, k) = gp(wx);
     let mut s = St {
         g: gs_mk(),
@@ -111,10 +123,7 @@ fn coral_init(wx: Wx, ev: &mut dyn Rand) -> St {
         k,
         chk: 0.0,
     };
-    let n = if wx == Wx::Storm { 44 } else { 26 };
-    for _ in 0..n {
-        let x = r_i(ev, 2.0, GW as f64 - 3.0);
-        let y = r_i(ev, 2.0, GH as f64 - 3.0);
+    for &(x, y) in pts {
         gs_seed(&mut s.g, x, y, 2);
     }
     for _ in 0..4200 {
@@ -127,6 +136,7 @@ fn coral_init(wx: Wx, ev: &mut dyn Rand) -> St {
 pub struct Coral {
     wk: Wk,
     st: Option<Box<St>>,
+    pending: Option<std::sync::mpsc::Receiver<St>>,
 }
 
 impl Coral {
@@ -172,8 +182,41 @@ impl World for Coral {
 
     fn draw(&mut self, cv: &mut Canvas, f: &mut Fx, o: &WorldOpts) {
         let k = wk(&mut self.wk, f, o);
+        if self.st.is_none() && self.pending.is_none() {
+            let pts = coral_pts(o.wx, f.ev);
+            if super::ASYNC_INIT.load(std::sync::atomic::Ordering::Relaxed) {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let wx = o.wx;
+                std::thread::spawn(move || {
+                    let _ = tx.send(coral_build(wx, &pts));
+                });
+                self.pending = Some(rx);
+            } else {
+                self.st = Some(Box::new(coral_build(o.wx, &pts)));
+            }
+        }
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(s) => {
+                    self.st = Some(Box::new(s));
+                    self.pending = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    // seeding in progress: plain empty-field placeholder
+                    let cols = coral_colors(&k, o.haze);
+                    for y in 0..GH {
+                        let band = f64::min(7.0, m::floor(y as f64 / GH as f64 * 8.0)) as usize;
+                        for x in 0..GW {
+                            cv.rect((x * 2) as f64, (y * 2) as f64, 2, 2, cols[band][0], 1.0);
+                        }
+                    }
+                    return;
+                }
+                Err(_) => self.pending = None,
+            }
+        }
         if self.st.is_none() {
-            self.st = Some(Box::new(coral_init(o.wx, f.ev)));
+            return;
         }
         let pu = f.ev_of("pulse").map(|a| a.p);
         let st = self.st.as_mut().unwrap();
