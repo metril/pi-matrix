@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck bats parallel u-boot-tools device-tree-compiler
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck bats jq parallel u-boot-tools device-tree-compiler
       - name: shellcheck
         run: |
           git ls-files os | grep -v '^os/tests/stubs/' | while read -r f; do

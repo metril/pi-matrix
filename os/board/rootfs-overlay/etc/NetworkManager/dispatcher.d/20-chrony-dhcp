@@ -1,0 +1,28 @@
+#!/bin/sh
+# Offer DHCP-provided NTP servers to chrony as backups (unless disabled in settings.json).
+# NetworkManager calls: <iface> <action>, with DHCP4_NTP_SERVERS / CONNECTION_ID in the environment.
+# shellcheck source=/dev/null
+. "${PIM_LIB:-/usr/libexec/pi-matrix/lib.sh}"
+
+iface=$1 action=$2
+f=$PIM_ROOT/run/chrony.d/dhcp-$iface.sources
+[ "$CONNECTION_ID" = setup-ap ] && exit 0
+
+case $action in
+  up | dhcp4-change) ;;
+  down) rm -f "$f"; chronyc reload sources || true; exit 0 ;;
+  *) exit 0 ;;
+esac
+
+s=$PIM_ROOT/var/lib/pi-matrix/settings.json
+if [ -f "$s" ] && [ "$(jq -r '.living_window.time.dhcp_backups' "$s" 2>/dev/null)" = false ]; then
+  rm -f "$f"
+else
+  mkdir -p "$PIM_ROOT/run/chrony.d"
+  for h in $DHCP4_NTP_SERVERS; do
+    printf '%s\n' "$h" | grep -Eq '^[A-Za-z0-9.:-]{1,253}$' && echo "server $h iburst"
+  done >"$f.tmp"
+  if [ -s "$f.tmp" ]; then mv "$f.tmp" "$f"; else rm -f "$f.tmp" "$f"; fi
+fi
+chronyc reload sources || true
+exit 0
