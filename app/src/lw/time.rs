@@ -50,6 +50,9 @@ struct Slow {
     offset_ms: Option<f64>,
     /// chronyc answered but lists no sources.
     chrony_no_sources: bool,
+    /// chronyc answered: its tracking leap status decides sync (chrony leaves the kernel
+    /// STA_UNSYNC flag set unless `rtcsync` is configured).
+    chrony: bool,
 }
 
 /// Role of `server` against the configured lists; anything else came from DHCP.
@@ -123,6 +126,16 @@ fn parse_server(out: &str) -> Option<String> {
         .map(|s| s.chars().take(64).collect())
 }
 
+/// chrony: synchronised iff tracking parsed (leap status not "Not synchronised"); else the
+/// kernel flag.
+fn synced_of(slow: &Slow, kernel: impl FnOnce() -> bool) -> bool {
+    if slow.chrony {
+        slow.offset_ms.is_some()
+    } else {
+        kernel()
+    }
+}
+
 /// Combine the kernel flag and timesyncd details.
 fn classify(synced: bool, slow: &Slow, cfg: &LwTime) -> TimeStatus {
     let has_server = slow.server.is_some();
@@ -181,17 +194,19 @@ pub(crate) fn run_timeout(cmd: &str, args: &[&str]) -> Option<String> {
 
 /// chrony view; `None` when chronyc is unavailable.
 fn query_chrony() -> Option<Slow> {
-    let src = run_timeout("chronyc", &["-c", "sources"])?;
+    let src = run_timeout("chronyc", &["-c", "-N", "sources"])?;
     let (any, server) = parse_sources(&src);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64());
-    let tr = run_timeout("chronyc", &["-c", "tracking"]).and_then(|o| parse_tracking(&o, now));
+    let tr =
+        run_timeout("chronyc", &["-c", "-N", "tracking"]).and_then(|o| parse_tracking(&o, now));
     Some(Slow {
         server,
         last_update_s: tr.map(|t| t.1),
         offset_ms: tr.map(|t| t.0),
         chrony_no_sources: !any,
+        chrony: true,
     })
 }
 
@@ -272,7 +287,7 @@ impl TimePoller {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        self.status = classify(kernel_synced(), &slow, cfg);
+        self.status = classify(synced_of(&slow, kernel_synced), &slow, cfg);
         &self.status
     }
 }
@@ -328,6 +343,25 @@ mod tests {
             &cfg,
         );
         assert_eq!(c.state, TimeState::Unconfigured);
+    }
+
+    #[test]
+    fn chrony_sync_ignores_kernel_flag() {
+        let on = Slow {
+            chrony: true,
+            offset_ms: Some(0.02),
+            ..Slow::default()
+        };
+        assert!(synced_of(&on, || false));
+        let off = Slow {
+            chrony: true,
+            ..Slow::default()
+        };
+        assert!(!synced_of(&off, || true));
+        assert!(synced_of(&Slow::default(), || true));
+        let cfg = LwTime::default();
+        let (_, sel) = parse_sources("^,*,time1.google.com,1,10,377,303,-0.0017,-0.0017,0.0057\n");
+        assert_eq!(role_of(sel.as_deref().unwrap(), &cfg), "primary");
     }
 
     #[test]
