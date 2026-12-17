@@ -1,5 +1,6 @@
 //! Scenes: the `Scene` trait, the registry and the shared frame pipeline.
 
+pub mod almanac;
 pub mod fonts;
 pub mod night;
 pub mod washer;
@@ -54,6 +55,7 @@ pub enum SceneInput {
     Weather(weather::WeatherCtx),
     Night(night::NightClock),
     Washer(washer::WasherView),
+    Almanac(almanac::AlmanacView),
 }
 
 /// Registry ids.

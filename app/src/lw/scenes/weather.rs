@@ -10,10 +10,24 @@ use crate::lw::m;
 use crate::lw::world::{wnorm, world_frame, Tod, WorldCtx, WorldIn, WorldOpts, WorldState, Wx};
 
 /// Inputs of the weather scene (REF `c.s`, world id fixed to skyline for now).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct WeatherCtx {
     pub world: WorldIn,
     pub clock: ClockCfg,
+    /// Real clock/temperature overlay; `None` draws the REF mock.
+    pub ov: Option<Overlay>,
+}
+
+/// Real-data overlay replacing the REF mock text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overlay {
+    pub hh: i32,
+    pub mm: i32,
+    pub ss: i32,
+    pub temp: Option<i32>,
+    pub hi_lo: Option<(i32, i32)>,
+    pub caption: String,
+    pub future: bool,
 }
 
 /// (temp, high/low) per condition (REF `WX`).
