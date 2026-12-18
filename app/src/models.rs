@@ -739,9 +739,9 @@ impl LwMosaic {
 #[serde(rename_all = "snake_case")]
 pub enum LwPalette {
     /// The shared 32-colour palette.
-    #[default]
     Fixed,
-    /// A palette of 24 colours taken from each photo.
+    /// A palette of 24 colours taken from each photo (keeps hues that the shared palette shifts).
+    #[default]
     Adaptive,
 }
 
@@ -754,17 +754,82 @@ pub enum LwDither {
     Fs,
 }
 
-/// Gallery treatment (captions are never drawn).
+/// What the Gallery does with a portrait photo (aspect below 1.2).
 #[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LwPortrait {
+    /// Crop to `portrait_crop_aspect`, show it crisp and centred over a blurred, dimmed copy.
+    #[default]
+    CropFit,
+    /// Keep the previous landscape photo.
+    Skip,
+    /// Pillarbox the whole photo.
+    Fit,
+    /// Crop a 2:1 band.
+    Crop,
+}
+
+/// Gallery treatment (captions are never drawn).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Debug)]
 #[serde(default)]
 pub struct LwGallery {
     pub palette: LwPalette,
     pub dither: LwDither,
+    /// What to do with portrait photos.
+    pub portrait: LwPortrait,
+    /// Width over height of the `crop_fit` crop (0.75-1.5, default 1.0).
+    pub portrait_crop_aspect: f64,
+    /// Stretch each photo's contrast (1st to 99th percentile of lightness, gain at most 3x).
+    pub auto_levels: bool,
+    /// Shadow-lift exponent (0.4-1.0, default 0.85; lower lifts shadows more).
+    pub shadow_gamma: f64,
+    /// Lightness floor by day (OKLab L, 0-0.6, default 0.40).
+    pub floor_day: f64,
+    /// Lightness floor by night (OKLab L, 0-0.6, default 0.20).
+    pub floor_night: f64,
+}
+
+impl Default for LwGallery {
+    fn default() -> Self {
+        Self {
+            palette: LwPalette::default(),
+            dither: LwDither::default(),
+            portrait: LwPortrait::default(),
+            portrait_crop_aspect: 1.0,
+            auto_levels: true,
+            shadow_gamma: 0.85,
+            floor_day: 0.40,
+            floor_night: 0.20,
+        }
+    }
 }
 
 impl LwGallery {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    fn validate(&self) -> Result<(), FieldError> {
+        if !(self.shadow_gamma.is_finite() && (0.4..=1.0).contains(&self.shadow_gamma)) {
+            return Err(FieldError::new("shadow_gamma", "must be 0.4 to 1"));
+        }
+        if !(self.portrait_crop_aspect.is_finite()
+            && (0.75..=1.5).contains(&self.portrait_crop_aspect))
+        {
+            return Err(FieldError::new(
+                "portrait_crop_aspect",
+                "must be 0.75 to 1.5",
+            ));
+        }
+        for (f, v) in [
+            ("floor_day", self.floor_day),
+            ("floor_night", self.floor_night),
+        ] {
+            if !(v.is_finite() && (0.0..=0.6).contains(&v)) {
+                return Err(FieldError::new(f, "must be 0 to 0.6"));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1093,6 +1158,7 @@ impl Validate for LwSettings {
         self.rotation.validate().map_err(|e| e.under("rotation"))?;
         self.floor.validate().map_err(|e| e.under("floor"))?;
         self.mosaic.validate().map_err(|e| e.under("mosaic"))?;
+        self.gallery.validate().map_err(|e| e.under("gallery"))?;
         self.images.validate().map_err(|e| e.under("images"))?;
         Ok(())
     }
@@ -1121,6 +1187,42 @@ impl Validate for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gallery_photo_settings_default_omitted_and_validated() {
+        let mut s = LwSettings::default();
+        assert_eq!(s.gallery.portrait, LwPortrait::CropFit);
+        assert_eq!(s.gallery.palette, LwPalette::Adaptive);
+        assert!(!serde_json::to_string(&s).unwrap().contains("shadow_gamma"));
+        s.gallery.portrait = LwPortrait::Skip;
+        s.gallery.shadow_gamma = 0.5;
+        s.gallery.auto_levels = false;
+        let j = serde_json::to_string(&s).unwrap();
+        assert!(j.contains("\"portrait\":\"skip\"") && j.contains("shadow_gamma"));
+        assert!(j.contains("\"auto_levels\":false"));
+        assert!(LwGallery::default().auto_levels);
+        let back: LwSettings = serde_json::from_str(&j).unwrap();
+        assert_eq!(back.gallery, s.gallery);
+        for (f, set) in [
+            (
+                "gallery.shadow_gamma",
+                (|g: &mut LwGallery| g.shadow_gamma = 0.3) as fn(&mut LwGallery),
+            ),
+            ("gallery.shadow_gamma", |g| g.shadow_gamma = f64::NAN),
+            ("gallery.floor_day", |g| g.floor_day = 0.7),
+            ("gallery.floor_night", |g| g.floor_night = -0.1),
+            ("gallery.portrait_crop_aspect", |g| {
+                g.portrait_crop_aspect = 0.5
+            }),
+            ("gallery.portrait_crop_aspect", |g| {
+                g.portrait_crop_aspect = 1.6
+            }),
+        ] {
+            let mut s = LwSettings::default();
+            set(&mut s.gallery);
+            assert_eq!(s.validate().unwrap_err().field, f);
+        }
+    }
 
     #[test]
     fn mosaic_defaults_omitted_and_key_never_shown() {

@@ -1049,10 +1049,44 @@ export interface components {
         };
         /** @description Gallery treatment (captions are never drawn). */
         LwGallery: {
+            /**
+             * @description Stretch each photo's contrast (1st to 99th percentile of lightness, gain at most 3x).
+             * @default true
+             */
+            auto_levels: boolean;
             /** @default bayer */
             dither: components["schemas"]["LwDither"];
-            /** @default fixed */
+            /**
+             * Format: double
+             * @description Lightness floor by day (OKLab L, 0-0.6, default 0.40).
+             * @default 0.4
+             */
+            floor_day: number;
+            /**
+             * Format: double
+             * @description Lightness floor by night (OKLab L, 0-0.6, default 0.20).
+             * @default 0.2
+             */
+            floor_night: number;
+            /** @default adaptive */
             palette: components["schemas"]["LwPalette"];
+            /**
+             * @description What to do with portrait photos.
+             * @default crop_fit
+             */
+            portrait: components["schemas"]["LwPortrait"];
+            /**
+             * Format: double
+             * @description Width over height of the `crop_fit` crop (0.75-1.5, default 1.0).
+             * @default 1
+             */
+            portrait_crop_aspect: number;
+            /**
+             * Format: double
+             * @description Shadow-lift exponent (0.4-1.0, default 0.85; lower lifts shadows more).
+             * @default 0.85
+             */
+            shadow_gamma: number;
         };
         LwGarage: {
             /** @default  */
@@ -1254,6 +1288,11 @@ export interface components {
             id: string;
             name: string;
         };
+        /**
+         * @description What the Gallery does with a portrait photo (aspect below 1.2).
+         * @enum {string}
+         */
+        LwPortrait: "crop_fit" | "skip" | "fit" | "crop";
         LwRev: {
             /** Format: int64 */
             rev: number;
@@ -1406,8 +1445,14 @@ export interface components {
             /**
              * @description Gallery treatment. Omitted from settings.json while default.
              * @default {
+             *       "auto_levels": true,
              *       "dither": "bayer",
-             *       "palette": "fixed"
+             *       "floor_day": 0.4,
+             *       "floor_night": 0.2,
+             *       "palette": "adaptive",
+             *       "portrait": "crop_fit",
+             *       "portrait_crop_aspect": 1,
+             *       "shadow_gamma": 0.85
              *     }
              */
             gallery: components["schemas"]["LwGallery"];

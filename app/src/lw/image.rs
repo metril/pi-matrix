@@ -8,12 +8,12 @@
 use super::gfx::canvas::bayer;
 use super::gfx::color::{lerp, mix, p, Rgb, MASTER};
 use super::m;
-use crate::models::{LwDither, LwGallery, LwPalette};
+use crate::models::{LwDither, LwGallery, LwPalette, LwPortrait};
 use image::{ImageFormat, ImageReader};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::Cursor;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -476,11 +476,229 @@ pub fn treat_art(s: &Rgb8) -> Indexed {
     treat_art_src(&src)
 }
 
-/// Centre crop to 2:1, area downscale to 136x68 and the dark lift (the REF `photoData` result).
-pub fn gallery_src(s: &Rgb8) -> Vec<f32> {
-    let mut f = area(s, centre(s, 2, 1), GAL_W, GAL_H);
-    lift_dark(&mut f);
+/// Photos with width/height below this are portraits.
+pub const PORTRAIT_BELOW: f64 = 1.2;
+
+/// Whether `s` counts as a portrait.
+pub fn is_portrait(s: &Rgb8) -> bool {
+    (s.w as f64) < PORTRAIT_BELOW * s.h as f64
+}
+
+/// The `aspect` (w/h) window of `s`, full width where it fits, at the vertical offset with the
+/// most detail, biased toward the upper third.
+fn salient_window(s: &Rgb8, aspect: f64) -> (usize, usize, usize, usize) {
+    let (cw, ch) = if s.w as f64 / aspect <= s.h as f64 {
+        (s.w, ((s.w as f64 / aspect) as usize).clamp(1, s.h))
+    } else {
+        (((s.h as f64 * aspect) as usize).clamp(1, s.w), s.h)
+    };
+    let x0 = (s.w - cw) / 2;
+    let lum = |x: usize, y: usize| {
+        let o = (y * s.w + x) * 3;
+        0.3 * f64::from(s.px[o]) + 0.59 * f64::from(s.px[o + 1]) + 0.11 * f64::from(s.px[o + 2])
+    };
+    let mut pre = vec![0.0f64; s.h + 1];
+    for y in 0..s.h {
+        let mut e = 0.0;
+        for x in (x0..x0 + cw.saturating_sub(1)).step_by(2) {
+            e += (lum(x, y) - lum(x + 1, y)).abs();
+            if y + 1 < s.h {
+                e += (lum(x, y) - lum(x, y + 1)).abs();
+            }
+        }
+        pre[y + 1] = pre[y] + e;
+    }
+    let slack = s.h - ch;
+    let want = slack as f64 / 3.0;
+    let mut best = (slack / 3, f64::MIN);
+    for y0 in 0..=slack {
+        let d = (y0 as f64 - want).abs() / (slack.max(1) as f64);
+        let v = (pre[y0 + ch] - pre[y0]) * (1.0 - 0.4 * d);
+        if v > best.1 {
+            best = (y0, v);
+        }
+    }
+    (x0, best.0, cw, ch)
+}
+
+fn srgb_to_lin(v: f32) -> f32 {
+    let v = v / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn lin_to_srgb(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    255.0
+        * if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        }
+}
+
+/// OKLab lightness of an sRGB (0..255) pixel.
+fn oklab_l(c: &[f32]) -> f32 {
+    let (r, g, b) = (srgb_to_lin(c[0]), srgb_to_lin(c[1]), srgb_to_lin(c[2]));
+    let l = (0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_99 * b).cbrt();
+    let mm = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_397 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_84 * g + 0.629_978_7 * b).cbrt();
+    0.210_454_26 * l + 0.793_617_8 * mm - 0.004_072_047 * s
+}
+
+/// Scales OKLab lightness of every pixel by `k` (chroma kept).
+fn dim_oklab(f: &mut [f32], k: f32) {
+    remap_l(f, |l| l * k);
+}
+
+/// Largest contrast gain auto-levels may apply.
+const MAX_GAIN: f32 = 3.0;
+
+/// Per-photo contrast stretch: OKLab L between its 1st and 99th percentile goes to 0..1 with the
+/// gain capped at 3x (a flat photo is left alone). Chroma is kept.
+pub fn auto_levels(f: &mut [f32]) {
+    let n = f.len() / 3;
+    if n == 0 {
+        return;
+    }
+    let mut h = [0u32; 256];
+    for c in f.chunks(3) {
+        h[(oklab_l(c).clamp(0.0, 1.0) * 255.0) as usize] += 1;
+    }
+    let pct = |p: f32| {
+        let want = (n as f32 * p) as u32;
+        let mut acc = 0;
+        for (i, k) in h.iter().enumerate() {
+            acc += k;
+            if acc > want {
+                return i as f32 / 255.0;
+            }
+        }
+        1.0
+    };
+    let (lo, hi) = (pct(0.01), pct(0.99));
+    if hi - lo < 0.02 {
+        return;
+    }
+    let span = (hi - lo).max(1.0 / MAX_GAIN);
+    remap_l(f, |l| ((l - lo) / span).clamp(0.0, 1.0));
+}
+
+/// The stored float source to its treated image: optional auto-levels, quantisation, and no
+/// pure-black palette entry (the photo tone pass leaves exact black alone).
+pub fn treat_src(src: &[f32], o: LwGallery) -> Indexed {
+    let mut st;
+    let f = if o.auto_levels {
+        st = src.to_vec();
+        auto_levels(&mut st);
+        &st[..]
+    } else {
+        src
+    };
+    let mut q = quant_gallery(f, o);
+    for c in &mut q.pal {
+        if *c == [0, 0, 0] {
+            *c = [1, 1, 1];
+        }
+    }
+    q
+}
+
+/// Maps the OKLab lightness of every pixel through `map` (chroma kept).
+#[allow(clippy::excessive_precision)]
+fn remap_l(f: &mut [f32], map: impl Fn(f32) -> f32) {
+    for c in f.chunks_mut(3) {
+        let (r, g, b) = (srgb_to_lin(c[0]), srgb_to_lin(c[1]), srgb_to_lin(c[2]));
+        let l = (0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_99 * b).cbrt();
+        let mm = (0.211_903_5 * r + 0.680_699_55 * g + 0.107_396_96 * b).cbrt();
+        let s = (0.088_302_46 * r + 0.281_718_84 * g + 0.629_978_7 * b).cbrt();
+        let ll = 0.210_454_26 * l + 0.793_617_8 * mm - 0.004_072_047 * s;
+        let a = 1.977_998_5 * l - 2.428_592_2 * mm + 0.450_593_7 * s;
+        let bb = 0.025_904_037 * l + 0.782_771_77 * mm - 0.808_675_77 * s;
+        let lp = map(ll);
+        let l_ = (lp + 0.396_337_78 * a + 0.215_803_76 * bb).powi(3);
+        let m_ = (lp - 0.105_561_346 * a - 0.063_854_17 * bb).powi(3);
+        let s_ = (lp - 0.089_484_18 * a - 1.291_485_5 * bb).powi(3);
+        c[0] = lin_to_srgb(4.076_741_7 * l_ - 3.307_711_6 * m_ + 0.230_969_94 * s_);
+        c[1] = lin_to_srgb(-1.268_438 * l_ + 2.609_757_4 * m_ - 0.341_319_4 * s_);
+        c[2] = lin_to_srgb(-0.004_196_086 * l_ - 0.703_418_6 * m_ + 1.707_614_7 * s_);
+    }
+}
+
+/// Bilinear stretch of a `w x h` float image to the gallery frame.
+fn stretch(f: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let mut o = vec![0.0f32; GAL_W * GAL_H * 3];
+    for y in 0..GAL_H {
+        let fy = ((y as f32 + 0.5) * h as f32 / GAL_H as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+        let (y0, ty) = (fy as usize, fy.fract());
+        let y1 = (y0 + 1).min(h - 1);
+        for x in 0..GAL_W {
+            let fx = ((x as f32 + 0.5) * w as f32 / GAL_W as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+            let (x0, tx) = (fx as usize, fx.fract());
+            let x1 = (x0 + 1).min(w - 1);
+            for k in 0..3 {
+                let p = |xx: usize, yy: usize| f[(yy * w + xx) * 3 + k];
+                let top = p(x0, y0) * (1.0 - tx) + p(x1, y0) * tx;
+                let bot = p(x0, y1) * (1.0 - tx) + p(x1, y1) * tx;
+                o[(y * GAL_W + x) * 3 + k] = top * (1.0 - ty) + bot * ty;
+            }
+        }
+    }
+    o
+}
+
+/// The crop shown crisp and centred, over a blurred, dimmed (OKLab L x0.6) stretch of itself.
+fn crop_fit(s: &Rgb8, aspect: f64) -> Vec<f32> {
+    let win = salient_window(s, aspect);
+    let nw = ((GAL_H as f64 * win.2 as f64 / win.3 as f64).round() as usize).clamp(1, GAL_W);
+    let mut f = {
+        let tiny = area(s, win, 8, 4);
+        let mut bg = stretch(&tiny, 8, 4);
+        dim_oklab(&mut bg, 0.6);
+        bg
+    };
+    let part = area(s, win, nw, GAL_H);
+    let x0 = (GAL_W - nw) / 2;
+    for y in 0..GAL_H {
+        let (d, o) = ((y * GAL_W + x0) * 3, y * nw * 3);
+        f[d..d + nw * 3].copy_from_slice(&part[o..o + nw * 3]);
+    }
     f
+}
+
+/// The photo as 136x68 floats: centre 2:1 crop; portraits follow `o.portrait` (`None` = skipped).
+pub fn gallery_src_for(s: &Rgb8, o: &LwGallery) -> Option<Vec<f32>> {
+    if !is_portrait(s) {
+        return Some(area(s, centre(s, 2, 1), GAL_W, GAL_H));
+    }
+    match o.portrait {
+        LwPortrait::Skip => None,
+        LwPortrait::Crop => Some(area(s, salient_window(s, 2.0), GAL_W, GAL_H)),
+        LwPortrait::CropFit => Some(crop_fit(s, o.portrait_crop_aspect)),
+        LwPortrait::Fit => {
+            let nw = ((s.w * GAL_H + s.h / 2) / s.h).clamp(1, GAL_W);
+            let part = area(s, (0, 0, s.w, s.h), nw, GAL_H);
+            let mut f = vec![0.0f32; GAL_W * GAL_H * 3];
+            let x0 = (GAL_W - nw) / 2;
+            for y in 0..GAL_H {
+                let (d, o) = ((y * GAL_W + x0) * 3, y * nw * 3);
+                f[d..d + nw * 3].copy_from_slice(&part[o..o + nw * 3]);
+            }
+            Some(f)
+        }
+    }
+}
+
+/// 2:1 crop and area downscale to 136x68 (portraits cropped too).
+pub fn gallery_src(s: &Rgb8) -> Vec<f32> {
+    let o = LwGallery {
+        portrait: LwPortrait::Crop,
+        ..LwGallery::default()
+    };
+    gallery_src_for(s, &o).unwrap_or_default()
 }
 
 pub fn treat_gallery(s: &Rgb8) -> Indexed {
@@ -499,32 +717,57 @@ pub fn process(bytes: &[u8], t: Treat) -> Result<Indexed, String> {
 /// A treated gallery photo and the float source it came from (kept to re-treat on a settings change).
 pub type Photo = (Arc<Indexed>, Arc<Vec<f32>>);
 
-/// Decode and treat `bytes` as a gallery photo under `o`.
-pub fn process_gallery(bytes: &[u8], o: LwGallery) -> Result<Photo, String> {
-    let src = gallery_src(&decode(bytes)?);
-    Ok((Arc::new(quant_gallery(&src, o)), Arc::new(src)))
+/// Decode and treat `bytes` as a gallery photo under `o`; `None` for a portrait that is skipped.
+/// No pixel is pure black: the photo tone pass leaves exact black alone (transitions).
+pub fn process_gallery(bytes: &[u8], o: LwGallery) -> Result<Option<Photo>, String> {
+    let s = decode(bytes)?;
+    let Some(src) = gallery_src_for(&s, &o) else {
+        return Ok(None);
+    };
+    Ok(Some((Arc::new(treat_src(&src, o)), Arc::new(src))))
 }
 
-fn opts_byte(o: LwGallery) -> u8 {
-    u8::from(o.palette == LwPalette::Adaptive) | (u8::from(o.dither == LwDither::Fs) << 1)
+/// Options packed so the default (adaptive, Bayer, crop_fit, aspect 1.0) is 0.
+fn opts_byte(o: LwGallery) -> u16 {
+    let port: u16 = match o.portrait {
+        LwPortrait::CropFit => 0,
+        LwPortrait::Fit => 1,
+        LwPortrait::Crop => 2,
+        LwPortrait::Skip => 3,
+    };
+    let ar = (m::round(o.portrait_crop_aspect * 100.0).clamp(0.0, 255.0) as u16) ^ 100;
+    u16::from(o.palette == LwPalette::Fixed)
+        | (u16::from(o.dither == LwDither::Fs) << 1)
+        | (port << 2)
+        | (u16::from(!o.auto_levels) << 4)
+        | (ar << 8)
 }
 
-fn opts_of(b: u8) -> LwGallery {
+fn opts_of(b: u16) -> LwGallery {
     LwGallery {
         palette: if b & 1 != 0 {
-            LwPalette::Adaptive
-        } else {
             LwPalette::Fixed
+        } else {
+            LwPalette::Adaptive
         },
         dither: if b & 2 != 0 {
             LwDither::Fs
         } else {
             LwDither::Bayer
         },
+        portrait: match b >> 2 & 3 {
+            1 => LwPortrait::Fit,
+            2 => LwPortrait::Crop,
+            3 => LwPortrait::Skip,
+            _ => LwPortrait::CropFit,
+        },
+        auto_levels: b & 16 == 0,
+        portrait_crop_aspect: f64::from((b >> 8) ^ 100) / 100.0,
+        ..LwGallery::default()
     }
 }
 
-type Key = ([u8; 32], Treat, u8);
+type Key = ([u8; 32], Treat, u16);
 
 /// What `GET /lw/state` shows about a slot.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -561,7 +804,7 @@ pub struct ImageStore {
     /// Bumped by `clear`; a result computed before it is dropped.
     epoch: AtomicU64,
     /// Gallery treatment (`opts_byte`).
-    gal: AtomicU8,
+    gal: AtomicU16,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -670,7 +913,12 @@ impl ImageStore {
                 let (i, src) = match slot.treat() {
                     Treat::Art => (Arc::new(process(bytes, Treat::Art)?), None),
                     Treat::Gallery => {
-                        let (i, s) = process_gallery(bytes, opts_of(o))?;
+                        // An upload is shown whatever its shape.
+                        let mut g = opts_of(o);
+                        if g.portrait == LwPortrait::Skip {
+                            g.portrait = LwPortrait::CropFit;
+                        }
+                        let (i, s) = process_gallery(bytes, g)?.ok_or("skipped")?;
                         (i, Some(s))
                     }
                 };
@@ -706,7 +954,7 @@ impl ImageStore {
             };
             (self.epoch.load(Ordering::Relaxed), src, self.gallery_opts())
         };
-        let img = Arc::new(quant_gallery(&src, o));
+        let img = Arc::new(treat_src(&src, o));
         let mut g = lock(&self.inner);
         if epoch != self.epoch.load(Ordering::Relaxed) {
             return;
@@ -869,9 +1117,17 @@ mod tests {
     }
 
     #[test]
-    fn gallery_uses_master_palette() {
+    fn gallery_default_is_adaptive_and_fixed_uses_master() {
         let g = process(&gradient_png(500, 300), Treat::Gallery).unwrap();
-        assert_eq!((g.w, g.h, g.pal.len()), (GAL_W, GAL_H, MASTER.len()));
+        assert_eq!((g.w, g.h, g.pal.len()), (GAL_W, GAL_H, 24));
+        let f = quant_gallery(
+            &gallery_src(&decode(&gradient_png(500, 300)).unwrap()),
+            LwGallery {
+                palette: LwPalette::Fixed,
+                ..LwGallery::default()
+            },
+        );
+        assert_eq!(f.pal.len(), MASTER.len());
     }
 
     #[test]
@@ -948,31 +1204,239 @@ mod tests {
         let st = ImageStore::default();
         let b = gradient_png(400, 300);
         st.ingest(Slot::Gallery, 4, &b).unwrap();
-        let fixed = st.get(Slot::Gallery).unwrap().1;
-        assert_eq!(fixed.pal.len(), 32);
+        let adaptive = st.get(Slot::Gallery).unwrap().1;
+        assert_eq!(adaptive.pal.len(), 24);
         assert!(st.set_gallery_opts(LwGallery {
-            palette: LwPalette::Adaptive,
-            dither: LwDither::Fs
+            palette: LwPalette::Fixed,
+            dither: LwDither::Fs,
+            ..LwGallery::default()
         }));
         assert!(!st.set_gallery_opts(st.gallery_opts()));
         st.retreat_gallery();
-        let (rev, ad) = st.get(Slot::Gallery).unwrap();
-        assert_eq!((rev, ad.pal.len()), (4, 24));
-        assert_ne!(ad.px, fixed.px);
+        let (rev, fx) = st.get(Slot::Gallery).unwrap();
+        assert_eq!((rev, fx.pal.len()), (4, 32));
+        assert_ne!(fx.px, adaptive.px);
         // A new upload uses the current options (the cache key includes them).
         st.ingest(Slot::Gallery, 5, &b).unwrap();
-        assert_eq!(st.get(Slot::Gallery).unwrap().1.pal.len(), 24);
-        // Back: the fixed treatment comes from the cache and equals the first one.
+        assert_eq!(st.get(Slot::Gallery).unwrap().1.pal.len(), 32);
+        // Back: the adaptive treatment comes from the cache and equals the first one.
         st.set_gallery_opts(LwGallery::default());
         st.ingest(Slot::Gallery, 6, &b).unwrap();
-        assert_eq!(*st.get(Slot::Gallery).unwrap().1, *fixed);
+        assert_eq!(*st.get(Slot::Gallery).unwrap().1, *adaptive);
         // Floyd-Steinberg is deterministic.
         let f = vec![100f32; GAL_W * GAL_H * 3];
         let o = LwGallery {
             palette: LwPalette::Fixed,
             dither: LwDither::Fs,
+            ..LwGallery::default()
         };
         assert_eq!(quant_gallery(&f, o), quant_gallery(&f, o));
+    }
+
+    #[test]
+    fn options_pack_round_trip_and_default_is_zero() {
+        assert_eq!(opts_byte(LwGallery::default()), 0);
+        for p in [
+            LwPortrait::Skip,
+            LwPortrait::Fit,
+            LwPortrait::Crop,
+            LwPortrait::CropFit,
+        ] {
+            let o = LwGallery {
+                palette: LwPalette::Fixed,
+                dither: LwDither::Fs,
+                portrait: p,
+                portrait_crop_aspect: 0.8,
+                ..LwGallery::default()
+            };
+            assert_eq!(opts_of(opts_byte(o)), o);
+        }
+    }
+
+    /// A `w x h` image: bright block in the upper third, flat mid-grey elsewhere.
+    fn portrait_img(w: usize, h: usize) -> Rgb8 {
+        let mut px = vec![90u8; w * h * 3];
+        for y in h / 6..h / 3 {
+            for x in w / 4..w * 3 / 4 {
+                let o = (y * w + x) * 3;
+                px[o..o + 3].copy_from_slice(&[250, 40, 40]);
+            }
+        }
+        Rgb8 { w, h, px }
+    }
+
+    fn opt(p: LwPortrait) -> LwGallery {
+        LwGallery {
+            portrait: p,
+            ..LwGallery::default()
+        }
+    }
+
+    fn grey(vals: &[f32]) -> Vec<f32> {
+        vals.iter().flat_map(|v| [*v, *v, *v]).collect()
+    }
+
+    #[test]
+    fn auto_levels_stretches_with_capped_gain_and_spares_flat_images() {
+        let l = |f: &[f32], i: usize| oklab_l(&f[i * 3..i * 3 + 3]);
+        // A dull photo (greys 40..200 across 100 pixels) is stretched wide.
+        let dull: Vec<f32> = (0..100).map(|i| 40.0 + i as f32 * 1.6).collect();
+        let mut f = grey(&dull);
+        let (l0, l1) = (l(&f, 0), l(&f, 99));
+        auto_levels(&mut f);
+        assert!(
+            l(&f, 0) < 0.05 && l(&f, 99) > 0.95,
+            "{} {}",
+            l(&f, 0),
+            l(&f, 99)
+        );
+        assert!(l(&f, 50) > l(&f, 10));
+        // Gain is capped at 3x: a very narrow (but not flat) band spans only a third of 0..1.
+        let narrow: Vec<f32> = (0..100).map(|i| 120.0 + i as f32 * 0.1).collect();
+        let mut g = grey(&narrow);
+        let span0 = l(&g, 99) - l(&g, 0);
+        auto_levels(&mut g);
+        let span1 = l(&g, 99) - l(&g, 0);
+        assert!(
+            span1 <= span0 * 3.2 + 0.02 && span1 > span0,
+            "{span0} {span1}"
+        );
+        // Flat: untouched.
+        let flat = grey(&[90.0; 64]);
+        let mut h = flat.clone();
+        auto_levels(&mut h);
+        assert_eq!(h, flat);
+        assert!(l0 < l1);
+    }
+
+    #[test]
+    fn auto_levels_option_changes_treatment_and_is_toggled_live() {
+        let st = ImageStore::default();
+        st.ingest(Slot::Gallery, 1, &gradient_png(400, 300))
+            .unwrap();
+        let on = st.get(Slot::Gallery).unwrap().1;
+        assert!(st.set_gallery_opts(LwGallery {
+            auto_levels: false,
+            ..LwGallery::default()
+        }));
+        st.retreat_gallery();
+        let off = st.get(Slot::Gallery).unwrap().1;
+        assert_ne!(on.px, off.px);
+        assert_eq!(opts_byte(LwGallery::default()), 0);
+        assert!(
+            !opts_of(opts_byte(LwGallery {
+                auto_levels: false,
+                ..LwGallery::default()
+            }))
+            .auto_levels
+        );
+    }
+
+    #[test]
+    fn no_exact_black_palette_entry_after_a_retreat() {
+        let img = image::RgbImage::from_fn(300, 200, |x, _| {
+            if x < 150 {
+                image::Rgb([0, 0, 0])
+            } else {
+                image::Rgb([200, 120, 40])
+            }
+        });
+        let mut b = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png)
+            .unwrap();
+        let st = ImageStore::default();
+        for (pal, al) in [
+            (LwPalette::Adaptive, true),
+            (LwPalette::Fixed, true),
+            (LwPalette::Adaptive, false),
+        ] {
+            st.set_gallery_opts(LwGallery {
+                palette: pal,
+                auto_levels: al,
+                ..LwGallery::default()
+            });
+            st.ingest(Slot::Gallery, 1, &b).unwrap();
+            assert!(!st.get(Slot::Gallery).unwrap().1.pal.contains(&[0, 0, 0]));
+            st.set_gallery_opts(LwGallery {
+                palette: LwPalette::Fixed,
+                auto_levels: !al,
+                ..LwGallery::default()
+            });
+            st.retreat_gallery();
+            assert!(
+                !st.get(Slot::Gallery).unwrap().1.pal.contains(&[0, 0, 0]),
+                "{pal:?} {al}"
+            );
+        }
+    }
+
+    #[test]
+    fn portrait_detection_and_modes() {
+        let land = portrait_img(300, 200);
+        let por = portrait_img(200, 300);
+        assert!(!is_portrait(&land) && is_portrait(&por));
+        assert!(is_portrait(&portrait_img(119, 100)) && !is_portrait(&portrait_img(120, 100)));
+        // A landscape photo is never skipped.
+        assert!(gallery_src_for(&land, &opt(LwPortrait::Skip)).is_some());
+        assert!(gallery_src_for(&por, &opt(LwPortrait::Skip)).is_none());
+        let px = |f: &[f32], x: usize, y: usize| f[(y * GAL_W + x) * 3];
+        // Fit: black pillarbox bars, photo in the middle.
+        let fit = gallery_src_for(&por, &opt(LwPortrait::Fit)).unwrap();
+        assert_eq!((px(&fit, 2, 30), px(&fit, GAL_W - 3, 30)), (0.0, 0.0));
+        assert!(px(&fit, GAL_W / 2, 30) > 50.0);
+        // Crop: the whole width carries photo, none of it black.
+        let crop = gallery_src_for(&por, &opt(LwPortrait::Crop)).unwrap();
+        assert!(px(&crop, 2, 30) > 50.0 && px(&crop, GAL_W - 3, 30) > 50.0);
+    }
+
+    #[test]
+    fn crop_fit_centres_crisp_crop_over_dimmed_blur() {
+        let por = portrait_img(200, 300);
+        let f = gallery_src_for(&por, &opt(LwPortrait::CropFit)).unwrap();
+        let lum = |x: usize, y: usize| {
+            let o = (y * GAL_W + x) * 3;
+            0.3 * f[o] + 0.59 * f[o + 1] + 0.11 * f[o + 2]
+        };
+        // Bars are not flat black and are darker than the same row in the middle.
+        let (bar, mid) = (lum(3, 34), lum(GAL_W / 2, 34));
+        assert!(bar > 5.0, "bars carry the image: {bar}");
+        assert!(bar < mid, "{bar} < {mid}");
+        // Crisp middle: the grey around the block stays 90, the bars dimmed below it.
+        assert!((lum(GAL_W / 2, 60) - 90.0).abs() < 2.0);
+        assert!(bar < 90.0 * 0.85);
+        // The crop window sits on the detail, not the centre: block rows come out bright.
+        assert!(f.iter().any(|v| *v > 200.0));
+        // A wider crop aspect widens the crisp part.
+        let wide = gallery_src_for(
+            &por,
+            &LwGallery {
+                portrait_crop_aspect: 1.5,
+                ..LwGallery::default()
+            },
+        )
+        .unwrap();
+        let edge = |f: &[f32]| {
+            (0..GAL_W)
+                .filter(|x| (f[(60 * GAL_W + x) * 3] - 90.0).abs() < 2.0)
+                .count()
+        };
+        assert!(edge(&wide) > edge(&f));
+    }
+
+    #[test]
+    fn process_gallery_reports_skipped_portraits() {
+        let b = gradient_png(100, 200);
+        assert!(process_gallery(&b, opt(LwPortrait::Skip))
+            .unwrap()
+            .is_none());
+        for p in [LwPortrait::Fit, LwPortrait::Crop, LwPortrait::CropFit] {
+            assert!(process_gallery(&b, opt(p)).unwrap().is_some());
+        }
+        // An upload is shown whatever the setting.
+        let st = ImageStore::default();
+        st.set_gallery_opts(opt(LwPortrait::Skip));
+        st.ingest(Slot::Gallery, 1, &b).unwrap();
+        assert!(st.get(Slot::Gallery).is_some());
     }
 
     #[test]

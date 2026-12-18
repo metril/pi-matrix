@@ -7,7 +7,7 @@ use pi_matrix::lw::sim_look::{
 };
 use std::path::PathBuf;
 
-const USAGE: &str = "usage:\n  lw-sim render --scene <id> [--world skyline] [--state s.json] [--t 5] [--zoom 8] [--look raw|led] [--gif --frames N] [--seed N] --out x.png\n  lw-sim sheet [--diff] [--zoom 3] --out sheet.png\n  lw-sim bench [--scene <label>] [--frames 3000]\n  lw-sim bench --world <id|all> [--tod day|dusk|night] [--wx clear|cloudy|rain|snow|storm] [--future] [--frames 3000]";
+const USAGE: &str = "usage:\n  lw-sim render --scene <id> [--world skyline] [--state s.json] [--t 5] [--zoom 8] [--look raw|led] [--gif --frames N] [--seed N] [--floor L --boost B --spread S] [--tone-f F --gamma G] --out x.png\n  lw-sim sheet [--diff] [--zoom 3] --out sheet.png\n  lw-sim bench [--scene <label>] [--frames 3000]\n  lw-sim bench --world <id|all> [--tod day|dusk|night] [--wx clear|cloudy|rain|snow|storm] [--future] [--frames 3000]";
 
 struct Args(Vec<String>);
 
@@ -116,6 +116,15 @@ fn run() -> Result<(), String> {
                     st["synced"].as_bool().unwrap_or(true),
                     (seed, seed.wrapping_add(4000)),
                 )?
+            };
+            run.floor = (
+                a.num("--floor", run.floor.0)?,
+                a.num("--boost", run.floor.1)?,
+                a.num("--spread", run.floor.2)?,
+            );
+            run.tone = pi_matrix::lw::gfx::color::PhotoTone {
+                f: a.num("--tone-f", run.tone.f)?,
+                gamma: a.num("--gamma", run.tone.gamma)?,
             };
             let look = |fb: &[u8], b: f64| {
                 if led {

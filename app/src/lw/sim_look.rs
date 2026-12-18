@@ -1,6 +1,7 @@
 //! Offline simulator helpers (feature `sim`): state JSON to scene input, frame runner, LED look and sheets.
 
 use super::gfx::canvas::Canvas;
+use super::gfx::color::PhotoTone;
 use super::gfx::color::{to_lab, FloorMemo};
 use super::gfx::font::{text, ClockCfg, Colon, FontId, TextOpts};
 use super::rng::Seq;
@@ -14,7 +15,7 @@ use super::scenes::energy::EnergyView;
 use super::scenes::night::NightClock;
 use super::scenes::washer::{WasherRaw, WasherSm, WasherView};
 use super::scenes::weather::WeatherCtx;
-use super::scenes::{make, render_frame, FrameCtx, Scene, SceneInput};
+use super::scenes::{make, render_frame_tone, FrameCtx, Scene, SceneInput};
 use super::world::{Tod, WorldIn, Wx};
 use image::RgbImage;
 use serde_json::Value;
@@ -171,6 +172,39 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
             v["preset"].as_str().unwrap_or("Manual"),
             v["filter"].as_f64().unwrap_or(23.0),
         )),
+        "gallery" => {
+            use crate::lw::image::{decode, gallery_src_for, lift_dark, quant_gallery};
+            use crate::models::{LwGallery, LwPalette, LwPortrait};
+            let path = v["image"].as_str().ok_or("gallery needs state.image")?;
+            let s = decode(&std::fs::read(path).map_err(|e| e.to_string())?)?;
+            let photo = v["photo"].as_bool().unwrap_or(true);
+            let o = LwGallery {
+                palette: if v["palette"].as_str() == Some("adaptive") {
+                    LwPalette::Adaptive
+                } else {
+                    LwPalette::Fixed
+                },
+                auto_levels: v["auto_levels"].as_bool().unwrap_or(true),
+                portrait: match v["portrait"].as_str() {
+                    Some("fit") => LwPortrait::Fit,
+                    Some("crop") => LwPortrait::Crop,
+                    _ => LwPortrait::CropFit,
+                },
+                ..LwGallery::default()
+            };
+            let mut f = gallery_src_for(&s, &o).ok_or("skipped")?;
+            if !photo {
+                lift_dark(&mut f);
+            }
+            SceneInput::Gallery(crate::lw::scenes::gallery::GalleryView {
+                img: std::sync::Arc::new(if photo {
+                    crate::lw::image::treat_src(&f, o)
+                } else {
+                    quant_gallery(&f, o)
+                }),
+                photo,
+            })
+        }
         "energy" => {
             SceneInput::Energy(EnergyView::from_ref(v["mode"].as_str().unwrap_or("normal")))
         }
@@ -213,6 +247,9 @@ pub struct Run {
     amb: Seq,
     synced: bool,
     pub bright: f64,
+    /// Floor, chroma boost and spread (default: the sim's fixed 0.22 floor).
+    pub floor: (f64, f64, f64),
+    pub tone: PhotoTone,
 }
 
 impl Run {
@@ -232,6 +269,8 @@ impl Run {
             amb: Seq::new(seeds.1),
             synced,
             bright,
+            floor: (FLOOR, 1.0, 0.0),
+            tone: PhotoTone::default(),
         })
     }
 
@@ -246,6 +285,8 @@ impl Run {
             amb: Seq::new(seeds.1),
             synced,
             bright,
+            floor: (FLOOR, 1.0, 0.0),
+            tone: PhotoTone::default(),
         }
     }
 
@@ -258,13 +299,12 @@ impl Run {
             ev: &mut self.ev,
             amb: &mut self.amb,
         };
-        render_frame(
+        render_frame_tone(
             self.scene.as_mut(),
             &mut self.cv,
             &mut c,
-            FLOOR,
-            1.0,
-            0.0,
+            self.floor,
+            self.tone,
             &mut self.memo,
         );
         &self.cv.fb

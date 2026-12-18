@@ -151,6 +151,7 @@ fn gal_opts(adaptive: bool) -> crate::models::LwGallery {
             crate::models::LwPalette::Fixed
         },
         dither: crate::models::LwDither::Bayer,
+        ..Default::default()
     }
 }
 
@@ -244,6 +245,7 @@ fn render(sc: &Value) -> Out {
                 &gal_photo(st["photo"].as_u64().unwrap() as usize),
                 gal_opts(st["palette"].as_str() == Some("adaptive")),
             )),
+            photo: false,
         }),
         "nowplaying" => SceneInput::NowPlaying(NowPlayingView::from_ref(Some(Arc::new(np_art())))),
         // REF sentinel cycles 18 s: banner 0-6, alert 6-12 (kind n % 3), digest 12-18.
@@ -737,6 +739,7 @@ fn seam_guard() {
                 }
                 SceneInput::Gallery(GalleryView {
                     img: Arc::new(super::image::quant_gallery(&gal_photo(1), o)),
+                    photo: false,
                 })
             }),
         ));
