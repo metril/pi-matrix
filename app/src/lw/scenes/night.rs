@@ -64,6 +64,7 @@ pub fn render(cv: &mut Canvas, t: f64, clk: &NightClock) {
         center: true,
         scale: 2,
         steady: true,
+        since: f64::INFINITY,
         fx,
     };
     draw_clock(
