@@ -124,6 +124,7 @@ pub struct Director {
     amb: OsPool,
     cv: Canvas,
     memo: FloorMemo,
+    lux_smooth: LuxSmooth,
     weather: Weather,
     alm: Option<(u64, Box<dyn Scene>)>,
     alm_supported: bool,
@@ -218,29 +219,82 @@ fn tod_of(inp: &LwInputs, wall: &Wall, now: Instant) -> Tod {
 }
 
 fn lux_weight(lux: f64, low: f64, high: f64) -> f64 {
-    ((lux.max(f64::MIN_POSITIVE).ln() - low.ln()) / (high.ln() - low.ln())).clamp(0.0, 1.0)
+    if lux.is_nan() || lux <= 0.0 {
+        return 0.0;
+    }
+    ((lux.ln() - low.ln()) / (high.ln() - low.ln())).clamp(0.0, 1.0)
+}
+
+/// Time-of-day floor weight: night 0, dusk 0.5, day 1.
+fn tod_weight(tod: Tod) -> f64 {
+    match tod {
+        Tod::Night => 0.0,
+        Tod::Dusk => 0.5,
+        Tod::Day => 1.0,
+    }
+}
+
+/// Time constant of the adaptive-floor smoothing, seconds.
+const LUX_TAU_S: f64 = 120.0;
+
+/// Smoothed adaptive-floor weight. Inactive (`None`) unless adaptive is on and lux is fresh.
+/// A render gap longer than this restarts the smoothing at the target.
+const LUX_GAP_S: f64 = 30.0;
+
+#[derive(Default)]
+struct LuxSmooth {
+    ws: Option<f64>,
+    last: Option<Instant>,
+}
+
+impl LuxSmooth {
+    /// Advance to `now` and return the weight to use, or `None` for time-of-day behaviour.
+    fn step(
+        &mut self,
+        f: &crate::models::LwFloor,
+        lux: Option<f64>,
+        tod: Tod,
+        now: Instant,
+    ) -> Option<f64> {
+        let Some(l) = lux.filter(|_| f.adaptive) else {
+            self.ws = None;
+            self.last = None;
+            return None;
+        };
+        let w = lux_weight(l, f.lux_low, f.lux_high);
+        let ws = match (self.ws, self.last) {
+            (Some(ws), Some(t)) => {
+                let gap = now.saturating_duration_since(t).as_secs_f64();
+                if gap > LUX_GAP_S {
+                    // Not rendered for a while (panel off): nothing on screen to keep
+                    // continuous, so start at the current target.
+                    w
+                } else {
+                    let dt = gap.clamp(0.0, 5.0);
+                    ws + (w - ws) * (1.0 - (-dt / LUX_TAU_S).exp())
+                }
+            }
+            _ => tod_weight(tod),
+        };
+        self.ws = Some(ws);
+        self.last = Some(now);
+        Some(ws)
+    }
 }
 
 /// Floor (L, chroma boost, spread) for this frame: the day values by day, the night values
 /// (boost 1.0) by night, halfway at dusk. The Night scene uses the night values.
-/// With `adaptive` and a fresh `lux`, the weight follows log-lux between `lux_low` and `lux_high`
-/// instead of the time of day.
+/// With `adaptive_w` (the smoothed log-lux weight, see `LuxSmooth`) the weight replaces the
+/// time of day.
 fn floor_params(
     f: &crate::models::LwFloor,
     tod: Tod,
     night_scene: bool,
-    lux: Option<f64>,
+    adaptive_w: Option<f64>,
 ) -> (f64, f64, f64) {
     let w = match (night_scene, tod) {
         (true, _) => 0.0,
-        _ => match lux.filter(|_| f.adaptive) {
-            Some(l) => lux_weight(l, f.lux_low, f.lux_high),
-            None => match tod {
-                Tod::Night => 0.0,
-                Tod::Dusk => 0.5,
-                Tod::Day => 1.0,
-            },
-        },
+        _ => adaptive_w.unwrap_or_else(|| tod_weight(tod)),
     };
     let mix = |n: f64, d: f64| n + (d - n) * w;
     (mix(f.night, f.day), mix(1.0, f.chroma_boost), f.spread)
@@ -319,6 +373,7 @@ impl Director {
             amb: OsPool::new(),
             cv: Canvas::new(),
             memo: FloorMemo::new(),
+            lux_smooth: LuxSmooth::default(),
             weather: Weather::new(WeatherCtx::default()),
             alm: None,
             alm_supported: scenes::make("almanac", SceneInput::Almanac(AlmanacView::reference()))
@@ -848,12 +903,11 @@ impl Director {
             corner,
         };
         let bright = sc.flags().bright;
-        let (floor, boost, spread) = floor_params(
-            &inp.settings.floor,
-            tod_of(inp, wall, now),
-            *sel == Sel::Night,
-            inp.data.ambient_lux(now),
-        );
+        let tod = tod_of(inp, wall, now);
+        let aw = self
+            .lux_smooth
+            .step(&inp.settings.floor, inp.data.ambient_lux(now), tod, now);
+        let (floor, boost, spread) = floor_params(&inp.settings.floor, tod, *sel == Sel::Night, aw);
         let mut strip = render_frame(
             &mut sc,
             &mut self.cv,
@@ -1070,10 +1124,7 @@ mod tests {
         let (l, b, _) = floor_params(&f, Tod::Dusk, false, None);
         assert!((l - 0.36).abs() < 1e-9 && (b - 1.3).abs() < 1e-9);
         // Adaptive off: lux is ignored.
-        assert_eq!(
-            floor_params(&f, Tod::Day, false, Some(1.0)),
-            (0.5, 1.6, 0.1)
-        );
+        assert_eq!(floor_params(&f, Tod::Day, false, None), (0.5, 1.6, 0.1));
     }
 
     #[test]
@@ -1083,29 +1134,123 @@ mod tests {
             adaptive: true,
             ..Default::default()
         };
-        let (lo, hi) = (f.lux_low, f.lux_high);
         assert_eq!(
-            floor_params(&f, Tod::Day, false, Some(lo)),
+            floor_params(&f, Tod::Day, false, Some(0.0)),
             (0.22, 1.0, 0.1)
         );
         assert_eq!(
-            floor_params(&f, Tod::Day, false, Some(1.0)),
+            floor_params(&f, Tod::Day, false, Some(0.0)),
             (0.22, 1.0, 0.1)
         );
         assert_eq!(
-            floor_params(&f, Tod::Night, false, Some(hi)),
+            floor_params(&f, Tod::Night, false, Some(1.0)),
             (0.5, 1.6, 0.1)
         );
         assert_eq!(
-            floor_params(&f, Tod::Night, false, Some(1e5)),
+            floor_params(&f, Tod::Night, false, Some(1.0)),
             (0.5, 1.6, 0.1)
         );
-        let (l, b, _) = floor_params(&f, Tod::Night, false, Some((lo * hi).sqrt()));
+        let (l, b, _) = floor_params(&f, Tod::Night, false, Some(0.5));
         assert!((l - 0.36).abs() < 1e-9 && (b - 1.3).abs() < 1e-9);
         // Night scene forces night; stale/missing lux falls back to time of day.
-        assert_eq!(floor_params(&f, Tod::Day, true, Some(hi)), (0.22, 1.0, 0.1));
+        assert_eq!(
+            floor_params(&f, Tod::Day, true, Some(1.0)),
+            (0.22, 1.0, 0.1)
+        );
         assert_eq!(floor_params(&f, Tod::Day, false, None), (0.5, 1.6, 0.1));
         assert_eq!(floor_params(&f, Tod::Night, false, None), (0.22, 1.0, 0.1));
+    }
+
+    fn adaptive_floor() -> crate::models::LwFloor {
+        crate::models::LwFloor {
+            adaptive: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn lux_weight_guards_nonpositive() {
+        let f = adaptive_floor();
+        for l in [0.0, -3.0, f64::NAN] {
+            assert_eq!(lux_weight(l, f.lux_low, f.lux_high), 0.0);
+        }
+        assert_eq!(lux_weight(1e5, f.lux_low, f.lux_high), 1.0);
+    }
+
+    #[test]
+    fn lux_smooth_init_no_jump_and_off_is_tod() {
+        let f = adaptive_floor();
+        let t0 = Instant::now();
+        let mut s = LuxSmooth::default();
+        // Dusk init = 0.5 even though lux says 0.
+        assert_eq!(s.step(&f, Some(0.0), Tod::Dusk, t0), Some(0.5));
+        let w = s
+            .step(&f, Some(0.0), Tod::Dusk, t0 + Duration::from_secs(1))
+            .unwrap();
+        assert!(w < 0.5 && w > 0.49);
+        // Stale resets; becoming fresh re-inits from time of day.
+        assert_eq!(
+            s.step(&f, None, Tod::Day, t0 + Duration::from_secs(2)),
+            None
+        );
+        assert_eq!(
+            s.step(&f, Some(0.0), Tod::Day, t0 + Duration::from_secs(3)),
+            Some(1.0)
+        );
+        // Adaptive off: always None.
+        let off = crate::models::LwFloor::default();
+        assert_eq!(
+            s.step(&off, Some(100.0), Tod::Day, t0 + Duration::from_secs(4)),
+            None
+        );
+        assert_eq!(s.ws, None);
+    }
+
+    #[test]
+    fn lux_smooth_step_response_63pct() {
+        let f = adaptive_floor();
+        let t0 = Instant::now();
+        let mut s = LuxSmooth::default();
+        s.step(&f, Some(1e5), Tod::Night, t0); // init 0
+        let mut w = 0.0;
+        for i in 1..=120 {
+            w = s
+                .step(&f, Some(1e5), Tod::Night, t0 + Duration::from_secs(i))
+                .unwrap();
+        }
+        assert!((w - 0.632).abs() < 0.02, "{w}");
+    }
+
+    #[test]
+    fn lux_smooth_long_gap_restarts_at_target() {
+        let f = adaptive_floor();
+        let t0 = Instant::now();
+        let mut s = LuxSmooth::default();
+        s.step(&f, Some(0.0), Tod::Night, t0); // init 0
+        let w = s
+            .step(&f, Some(1e5), Tod::Day, t0 + Duration::from_secs(8 * 3600))
+            .unwrap();
+        assert_eq!(w, 1.0);
+    }
+
+    #[test]
+    fn lux_smooth_flapping_is_small_ripple() {
+        let f = adaptive_floor();
+        let t0 = Instant::now();
+        let mut s = LuxSmooth::default();
+        s.step(&f, Some(0.0), Tod::Night, t0);
+        let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+        for i in 1..=1800u64 {
+            let lux = if (i / 4) % 2 == 0 { 0.0 } else { 5.0 };
+            let w = s
+                .step(&f, Some(lux), Tod::Night, t0 + Duration::from_secs(i))
+                .unwrap();
+            if i > 600 {
+                lo = lo.min(w);
+                hi = hi.max(w);
+            }
+        }
+        assert!(hi - lo < 0.05, "{}", hi - lo);
     }
 
     #[test]
