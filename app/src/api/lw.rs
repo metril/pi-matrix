@@ -325,15 +325,21 @@ fn with_defaults(s: &LwSettings) -> serde_json::Value {
     v
 }
 
+/// Update the Living Window settings.
+///
+/// Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+/// recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+/// result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
+/// The Mosaic `api_key` is write-only and kept unless `api_key` or `clear_api_key` is sent.
 #[utoipa::path(put, path = "/lw/settings", tag = "living-window", security(("bearer" = [])),
     request_body = LwSettings,
     responses((status = 200, body = LwSettings), (status = 401, body = ErrorBody),
         (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
 pub async fn put_settings(
     State(c): State<Shared>,
-    Body(s): Body<LwSettings>,
+    Body(s): Body<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    tokio::task::spawn_blocking(move || c.state.set_lw_settings(s))
+    tokio::task::spawn_blocking(move || c.state.patch_lw_settings(s))
         .await
         .map_err(|e| ApiError::Server(e.to_string()))?
         .map(|s| Json(with_defaults(&s)))

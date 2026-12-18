@@ -49,6 +49,12 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_fan"];
+        /**
+         * Update one fan's settings.
+         * @description Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+         *     recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+         *     result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
+         */
         put: operations["put_fan"];
         post?: never;
         delete?: never;
@@ -145,6 +151,13 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_settings"];
+        /**
+         * Update the Living Window settings.
+         * @description Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+         *     recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+         *     result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
+         *     The Mosaic `api_key` is write-only and kept unless `api_key` or `clear_api_key` is sent.
+         */
         put: operations["put_settings"];
         post?: never;
         delete?: never;
@@ -345,6 +358,12 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
+        /**
+         * Update the panel settings.
+         * @description Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+         *     recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+         *     result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
+         */
         put: operations["put_panel"];
         post?: never;
         delete?: never;
@@ -393,6 +412,12 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
+        /**
+         * Update the power limiter settings.
+         * @description Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+         *     recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+         *     result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
+         */
         put: operations["put_power"];
         post?: never;
         delete?: never;
@@ -461,6 +486,12 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
+        /**
+         * Update the LED strip settings.
+         * @description Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+         *     recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+         *     result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
+         */
         put: operations["put_strip"];
         post?: never;
         delete?: never;
@@ -590,6 +621,12 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_update"];
+        /**
+         * Update the automatic-update setting.
+         * @description Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+         *     recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+         *     result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
+         */
         put: operations["put_update"];
         post: operations["post_update"];
         delete?: never;
@@ -2864,6 +2901,7 @@ export interface components {
         };
         /** @description Nightly (03:xx) automatic OS update. */
         UpdateSettings: {
+            /** @default true */
             auto: boolean;
         };
         /** @enum {string} */

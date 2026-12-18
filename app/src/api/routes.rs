@@ -124,37 +124,52 @@ async fn blocking<T: Send + 'static>(
     }
 }
 
+/// Update the panel settings.
+///
+/// Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+/// recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+/// result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
 #[utoipa::path(put, path = "/panel", tag = "settings", security(("bearer" = [])),
     request_body = PanelUpdate,
     responses((status = 200, body = PanelSettings), (status = 401, body = ErrorBody),
         (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
 pub async fn put_panel(
     State(c): State<Shared>,
-    Body(p): Body<PanelUpdate>,
+    Body(p): Body<serde_json::Value>,
 ) -> Result<Json<PanelSettings>, ApiError> {
-    blocking(move || c.state.update_panel(p)).await
+    blocking(move || c.state.patch_panel(p)).await
 }
 
+/// Update the LED strip settings.
+///
+/// Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+/// recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+/// result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
 #[utoipa::path(put, path = "/strip", tag = "settings", security(("bearer" = [])),
     request_body = StripSettings,
     responses((status = 200, body = StripSettings), (status = 401, body = ErrorBody),
         (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
 pub async fn put_strip(
     State(c): State<Shared>,
-    Body(p): Body<StripSettings>,
+    Body(p): Body<serde_json::Value>,
 ) -> Result<Json<StripSettings>, ApiError> {
-    blocking(move || c.state.set_strip(p)).await
+    blocking(move || c.state.patch_strip(p)).await
 }
 
+/// Update the power limiter settings.
+///
+/// Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+/// recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+/// result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
 #[utoipa::path(put, path = "/power", tag = "settings", security(("bearer" = [])),
     request_body = PowerSettings,
     responses((status = 200, body = PowerSettings), (status = 401, body = ErrorBody),
         (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
 pub async fn put_power(
     State(c): State<Shared>,
-    Body(p): Body<PowerSettings>,
+    Body(p): Body<serde_json::Value>,
 ) -> Result<Json<PowerSettings>, ApiError> {
-    blocking(move || c.state.set_power(p)).await
+    blocking(move || c.state.patch_power(p)).await
 }
 
 #[utoipa::path(get, path = "/fans/{n}", tag = "settings", security(("bearer" = [])),
@@ -171,6 +186,11 @@ pub async fn get_fan(
     }
 }
 
+/// Update one fan's settings.
+///
+/// Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+/// recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+/// result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
 #[utoipa::path(put, path = "/fans/{n}", tag = "settings", security(("bearer" = [])),
     params(("n" = u32, Path, description = "Fan number, 1 or 2; checked before the body")),
     request_body = FanSettings,
@@ -187,8 +207,8 @@ pub async fn put_fan(
         Ok(n @ 1..=2) => n,
         _ => return Err(ApiError::Status(StatusCode::NOT_FOUND)),
     };
-    let Body(f) = Body::<FanSettings>::from_request(req, &()).await?;
-    blocking(move || c.state.set_fan(n - 1, f)).await
+    let Body(f) = Body::<serde_json::Value>::from_request(req, &()).await?;
+    blocking(move || c.state.patch_fan(n - 1, f)).await
 }
 
 /// Third-party notices (fonts, emoji) embedded in the binary so they travel with the device.

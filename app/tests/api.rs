@@ -685,3 +685,100 @@ async fn ssh_status_roundtrip() {
     assert_eq!(r.status(), 204);
     assert_eq!(get().await["enabled"], false);
 }
+
+#[tokio::test]
+async fn settings_puts_are_merge_patches() {
+    let s = start().await;
+    let t = s.token().await;
+    let put = |m: reqwest::Method, p: &'static str, b: Value| {
+        let (s, t) = (&s, &t);
+        async move {
+            let r = s
+                .http
+                .request(m, s.url(p))
+                .bearer_auth(t)
+                .json(&b)
+                .send()
+                .await
+                .unwrap();
+            (
+                r.status().as_u16(),
+                r.json::<Value>().await.unwrap_or(Value::Null),
+            )
+        }
+    };
+    let (c, v) = put(
+        reqwest::Method::PUT,
+        "/strip",
+        json!({"on": true, "brightness": 77, "color": {"r": 1, "g": 2, "b": 3}}),
+    )
+    .await;
+    assert_eq!(c, 200, "{v}");
+    let (_, v) = put(reqwest::Method::PUT, "/strip", json!({"color": {"g": 9}})).await;
+    assert_eq!(
+        (v["on"].clone(), v["brightness"].clone()),
+        (json!(true), json!(77))
+    );
+    assert_eq!(v["color"], json!({"r": 1, "g": 9, "b": 3}));
+    let (_, v) = put(
+        reqwest::Method::PATCH,
+        "/strip",
+        json!({"brightness": null}),
+    )
+    .await;
+    assert_eq!(v["brightness"], 128);
+    let (c, _) = put(reqwest::Method::PUT, "/strip", json!({"brightness": 0})).await;
+    assert_eq!(c, 422);
+    assert_eq!(s.state.settings.get().strip.brightness, 128);
+    // Panel: other fields and the caps stay; content switches variant cleanly.
+    let (_, p0) = put(
+        reqwest::Method::PUT,
+        "/panel",
+        json!({"on": true, "brightness": 40, "brightness_cap": 30}),
+    )
+    .await;
+    let (c, v) = put(reqwest::Method::PUT, "/panel", json!({"brightness": 55})).await;
+    assert_eq!(
+        (c, v["brightness"].clone(), v["brightness_cap"].clone()),
+        (200, json!(55), p0["brightness_cap"].clone())
+    );
+    assert_eq!(v["on"], true);
+    // Fans, power, update.
+    let (_, f) = put(
+        reqwest::Method::PUT,
+        "/fans/1",
+        json!({"mode": {"mode": "auto"}}),
+    )
+    .await;
+    let (_, f2) = put(
+        reqwest::Method::PUT,
+        "/fans/1",
+        json!({"curve": f["curve"].clone()}),
+    )
+    .await;
+    assert_eq!(f2["mode"], f["mode"]);
+    let (c, _) = put(reqwest::Method::PUT, "/fans/3", json!({})).await;
+    assert_eq!(c, 404);
+    let (_, w) = put(reqwest::Method::PUT, "/power", json!({"j1_budget_a": 6.0})).await;
+    let (_, w2) = put(
+        reqwest::Method::PUT,
+        "/power",
+        json!({"limiter_enabled": false}),
+    )
+    .await;
+    assert_eq!(
+        (w2["j1_budget_a"].clone(), w2["limiter_enabled"].clone()),
+        (w["j1_budget_a"].clone(), json!(false))
+    );
+    let (c, _) = put(
+        reqwest::Method::PUT,
+        "/system/update",
+        json!({"auto": false}),
+    )
+    .await;
+    assert_eq!(c, 200);
+    assert!(!s.state.settings.get().update.auto);
+    let (c, _) = put(reqwest::Method::PUT, "/system/update", json!({})).await;
+    assert_eq!(c, 200);
+    assert!(!s.state.settings.get().update.auto);
+}

@@ -259,10 +259,15 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
     let protected = Router::new()
         .route("/state", get(routes::state))
         .route("/capabilities", get(routes::capabilities))
-        .route("/panel", put(routes::put_panel))
-        .route("/strip", put(routes::put_strip))
-        .route("/fans/{n}", get(routes::get_fan).put(routes::put_fan))
-        .route("/power", put(routes::put_power))
+        .route("/panel", put(routes::put_panel).patch(routes::put_panel))
+        .route("/strip", put(routes::put_strip).patch(routes::put_strip))
+        .route(
+            "/fans/{n}",
+            get(routes::get_fan)
+                .put(routes::put_fan)
+                .patch(routes::put_fan),
+        )
+        .route("/power", put(routes::put_power).patch(routes::put_power))
         .route("/events", get(events::events))
         .route("/pages", get(library::list_pages))
         .route(
@@ -305,7 +310,8 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
             "/system/update",
             get(update::get_update)
                 .post(update::post_update)
-                .put(update::put_update),
+                .put(update::put_update)
+                .patch(update::put_update),
         )
         .route(
             "/system/ssh-key",
@@ -318,7 +324,12 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
             "/lw/state",
             get(lw::get_state).put(lw::put_state).patch(lw::patch_state),
         )
-        .route("/lw/settings", get(lw::get_settings).put(lw::put_settings))
+        .route(
+            "/lw/settings",
+            get(lw::get_settings)
+                .put(lw::put_settings)
+                .patch(lw::put_settings),
+        )
         .route("/lw/catalog", get(lw::get_catalog))
         .route("/lw/time", get(lw::get_time))
         .route("/lw/control", post(lw::post_control))

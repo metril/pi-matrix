@@ -44,16 +44,21 @@ pub async fn post_update(
     }
 }
 
+/// Update the automatic-update setting.
+///
+/// Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+/// recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+/// result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
 #[utoipa::path(put, path = "/system/update", tag = "system", security(("bearer" = [])),
     request_body = UpdateSettings,
     responses((status = 200, body = UpdateStatus), (status = 401, body = ErrorBody),
         (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
 pub async fn put_update(
     State(c): State<Shared>,
-    Body(s): Body<UpdateSettings>,
+    Body(s): Body<serde_json::Value>,
 ) -> Result<Json<UpdateStatus>, ApiError> {
     let u = c.cfg.updater.clone();
-    tokio::task::spawn_blocking(move || u.set_settings(s))
+    tokio::task::spawn_blocking(move || u.patch_settings(s))
         .await
         .map_err(|e| ApiError::Server(e.to_string()))?
         .map(Json)
