@@ -136,6 +136,8 @@ pub struct Director {
     last_now: Option<Instant>,
     sel: Option<Sel>,
     sel_t0: f64,
+    /// Gallery revision whose resolve-in has played.
+    gal_rev: std::sync::atomic::AtomicU64,
     sched: Sched,
     /// Data-built scene on screen.
     data_scene: Option<DataScene>,
@@ -398,6 +400,7 @@ impl Director {
             last_now: None,
             sel: None,
             sel_t0: 0.0,
+            gal_rev: std::sync::atomic::AtomicU64::new(0),
             sched: Sched::new(),
             data_scene: None,
             tk_scene: None,
@@ -729,9 +732,10 @@ impl Director {
                 d.images.0.get(Slot::NowPlaying).map(|g| g.0)
             ),
             "gallery" => format!(
-                "{:?}{:?}",
+                "{:?}{:?}{}",
                 d.images.0.get(Slot::Gallery).map(|g| g.0),
-                d.images.0.gallery_opts()
+                d.images.0.gallery_opts(),
+                d.images.0.mosaic_kb()
             ),
             _ => String::new(),
         };
@@ -774,7 +778,13 @@ impl Director {
                 v.t0 = self.sel_t0;
                 SceneInput::Digest(v)
             }
-            "gallery" => SceneInput::Gallery(GalleryView::from_data(d)?),
+            "gallery" => {
+                let mut v = GalleryView::from_data(d)?;
+                // The resolve-in plays once per newly installed photo, never on a timer.
+                let rev = d.images.0.get(Slot::Gallery).map_or(0, |g| g.0);
+                v.mo.resolve = rev != self.gal_rev.swap(rev, std::sync::atomic::Ordering::Relaxed);
+                SceneInput::Gallery(v)
+            }
             "nowplaying" => {
                 SceneInput::NowPlaying(NowPlayingView::from_data(d, now, wall.utc_s, self.t)?)
             }

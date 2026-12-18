@@ -641,7 +641,7 @@ async fn mosaic_gallery_and_image_settings_are_validated() {
             v["gallery"]["dither"].as_str(),
             v["gallery"]["portrait"].as_str()
         ),
-        (200, Some("fixed"), Some("fs"), Some("skip"))
+        (200, Some("fixed"), Some("floyd_steinberg"), Some("skip"))
     );
     let (_, v) = lw_put(&s, &t, json!({"enabled": true})).await;
     assert_eq!(
@@ -656,7 +656,9 @@ async fn mosaic_gallery_and_image_settings_are_validated() {
     for bad in [
         json!({"shadow_gamma": 0.2}),
         json!({"floor_day": 0.9}),
-        json!({"portrait_crop_aspect": 3.0}),
+        json!({"portrait_crop_aspect": "2:1"}),
+        json!({"bar_darken": 90}),
+        json!({"motion_speed": 9.0}),
     ] {
         let (c, _) = lw_put(&s, &t, json!({"enabled": true, "gallery": bad})).await;
         assert_eq!(c, 422);
@@ -699,5 +701,49 @@ async fn gallery_photo_is_retreated_when_the_palette_changes() {
     assert_eq!(
         store.get(pi_matrix::lw::image::Slot::Gallery).unwrap().0,
         rev
+    );
+}
+
+#[tokio::test]
+async fn gallery_group_new_settings_validate_and_reset() {
+    let s = start().await;
+    let t = s.token().await;
+    let (c, v) = lw_put(
+        &s,
+        &t,
+        json!({"enabled": true, "gallery": {"landscape": "fit", "bar_fill": "solid_dominant", "bar_darken": 60, "focus": "upper_third", "dither": "none", "dither_strength": 0.5, "min_hold_s": 20, "motion": "follow_mosaic", "motion_speed": 2.0, "portrait_crop_aspect": 0.8, "landscape_threshold": 1.5}}),
+    )
+    .await;
+    assert_eq!(c, 200);
+    let g = &v["gallery"];
+    assert_eq!(
+        (
+            g["landscape"].as_str(),
+            g["motion"].as_str(),
+            g["portrait_crop_aspect"].as_str()
+        ),
+        (Some("fit"), Some("follow_mosaic"), Some("4:5"))
+    );
+    for bad in [
+        json!({"landscape_threshold": 3.0}),
+        json!({"dither_strength": 2.0}),
+        json!({"min_hold_s": 99999}),
+        json!({"motion": "spin"}),
+    ] {
+        let (c, _) = lw_put(&s, &t, json!({"enabled": true, "gallery": bad})).await;
+        assert_eq!(c, 422);
+    }
+    let (c, _) = lw_put(
+        &s,
+        &t,
+        json!({"enabled": true, "gallery": {"motion": "ken_burns"}}),
+    )
+    .await;
+    assert_eq!(c, 200);
+    let (c, v) = call(&s, &t, Method::POST, "/lw/gallery/reset", None).await;
+    assert_eq!(c, 200);
+    assert_eq!(
+        (v["enabled"].clone(), v["gallery"]["motion"].as_str()),
+        (json!(true), Some("off"))
     );
 }
