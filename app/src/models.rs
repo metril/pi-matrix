@@ -636,8 +636,8 @@ impl Default for LwFloor {
             chroma_boost: 1.6,
             spread: 0.0,
             adaptive: false,
-            lux_low: 5.0,
-            lux_high: 400.0,
+            lux_low: 3.0,
+            lux_high: 25.0,
         }
     }
 }

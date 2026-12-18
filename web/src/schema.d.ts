@@ -1007,13 +1007,13 @@ export interface components {
             /**
              * Format: double
              * @description Lux at or above which the day floor applies (adaptive only).
-             * @default 400
+             * @default 25
              */
             lux_high: number;
             /**
              * Format: double
              * @description Lux at or below which the night floor applies (adaptive only).
-             * @default 5
+             * @default 3
              */
             lux_low: number;
             /**
@@ -1316,8 +1316,8 @@ export interface components {
              *       "adaptive": false,
              *       "chroma_boost": 1.6,
              *       "day": 0.5,
-             *       "lux_high": 400,
-             *       "lux_low": 5,
+             *       "lux_high": 25,
+             *       "lux_low": 3,
              *       "night": 0.22,
              *       "spread": 0
              *     }
