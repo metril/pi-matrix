@@ -266,6 +266,7 @@ fn clock(cv: &mut Canvas, t: f64, user: &ClockCfg, now: &NightClock) {
         center: true,
         scale: 2,
         steady: false,
+        since: f64::INFINITY,
         fx: TextOpts::default(),
     };
     draw_clock(cv, 64.0, 15.0, now.hh, now.mm, now.ss, cfg, t, p::TEXT, &o);

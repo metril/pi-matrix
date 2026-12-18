@@ -1307,6 +1307,7 @@ impl LwData {
             hh: i32::from(local.hour),
             mm: i32::from(local.minute),
             ss: i32::from(local.second),
+            frac: utc_s.rem_euclid(1.0),
             temp: d
                 .as_ref()
                 .and_then(|d| d.temp_c)
