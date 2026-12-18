@@ -136,13 +136,13 @@ pub struct PanelUpdate {
     pub on: bool,
     /// 1-100, relative to brightness_cap
     pub brightness: u8,
-    /// Absent keeps the current cap. 1-100 % of hardware maximum.
+    /// Absent keeps the current cap; null resets it. 1-100 % of hardware maximum.
     pub brightness_cap: Option<u8>,
     /// Per-channel gain, 0.0-1.0
     pub white_balance: [f32; 3],
-    /// Absent keeps the current curve.
+    /// Absent keeps the current curve; null resets it.
     pub output_curve: Option<OutputCurve>,
-    /// Absent keeps the current gamma. 1.0-3.0.
+    /// Absent keeps the current gamma; null resets it. 1.0-3.0.
     pub gamma: Option<f32>,
     pub content: Content,
 }

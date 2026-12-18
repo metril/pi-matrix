@@ -497,8 +497,9 @@ impl AppState {
     pub fn patch_panel(&self, patch: Value) -> Result<PanelSettings, SettingsError> {
         let _o = lock(&self.order);
         let cur = self.settings.get().panel;
-        let u: PanelUpdate = apply_patch(&cur, patch)?;
-        self.set_panel_locked(u.into_settings(&cur))
+        // A null removes the key, so serde's defaults reset it (cap, curve and gamma included).
+        let p: PanelSettings = apply_patch(&cur, patch)?;
+        self.set_panel_locked(p)
     }
 
     fn set_panel_locked(&self, p: PanelSettings) -> Result<PanelSettings, SettingsError> {
@@ -1387,11 +1388,14 @@ mod tests {
     fn unchanged_stats_not_republished() {
         let d = tempfile::tempdir().unwrap();
         let s = mk(d.path());
-        s.start_pollers(Duration::from_millis(20));
         let sub = s.subscribe();
-        sub.recv_timeout(T);
-        sleep(Duration::from_millis(100));
-        // drop the settled-clock event of the first poll
+        s.start_pollers(Duration::from_millis(20));
+        // wait for the first poll's settled-clock event; the poll holds `live` while it
+        // publishes, so taking it afterwards means the poll is done
+        std::iter::from_fn(|| sub.recv_timeout(T))
+            .find(|e| matches!(e, Event::Time(_)))
+            .expect("first time event");
+        drop(lock(&s.live));
         sub.try_iter().for_each(drop);
         // uptime ticks and sub-0.5C jitter are ignored
         put(&d.path().join("root"), "proc/uptime", "99.0 5.0\n");

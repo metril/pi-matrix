@@ -63,6 +63,8 @@ pub(crate) struct Ctx {
     /// Held by a running backup export or restore (one at a time).
     pub backup: std::sync::Mutex<()>,
     pub ws_open: std::sync::atomic::AtomicUsize,
+    /// Pinged after a token is revoked so its event sockets can close.
+    pub revoked: tokio::sync::broadcast::Sender<()>,
 }
 
 pub(crate) type Shared = Arc<Ctx>;
@@ -188,7 +190,7 @@ impl Modify for Security {
 #[openapi(
     info(title = "pi-matrix", description = "Control API for the pi-matrix LED case. Malformed or invalid request bodies are answered with 422 and a FieldError."),
     paths(
-        routes::health, auth::pair_start, auth::pair, auth::revoke_token, routes::state, routes::capabilities,
+        routes::health, auth::pair_start, auth::pair, auth::revoke_token, auth::challenge, routes::state, routes::capabilities,
         routes::put_panel, routes::put_strip, routes::get_fan, routes::put_fan, routes::put_power,
         events::events, routes::licenses, routes::reboot, routes::shutdown, update::get_update, update::post_update, update::put_update,
         setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key,
@@ -205,7 +207,7 @@ impl Modify for Security {
     components(schemas(
         crate::state::Event, crate::state::FullState, FieldError, ErrorBody,
         routes::Health, routes::Capabilities, routes::PanelSize,
-        auth::PairRequest, auth::PairResponse,
+        auth::PairRequest, auth::PairResponse, auth::ChallengeResponse,
         InUse, routes::Limits, routes::MediaUsage,
         crate::library::Page, crate::library::PageKind, crate::library::PageData,
         crate::library::Playlist, crate::library::PlaylistItem, crate::media::MediaInfo,
@@ -260,6 +262,7 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         apply: Default::default(),
         backup: Default::default(),
         ws_open: Default::default(),
+        revoked: tokio::sync::broadcast::channel(16).0,
     });
     let protected = Router::new()
         .route("/state", get(routes::state))
@@ -347,6 +350,7 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         .route_layer(middleware::from_fn_with_state(ctx.clone(), auth::require));
     let open = Router::new()
         .route("/health", get(routes::health))
+        .route("/auth/challenge", get(auth::challenge))
         .route("/pair/start", post(auth::pair_start))
         .route("/pair", post(auth::pair))
         .route("/setup", post(setup::post_setup));

@@ -1,7 +1,7 @@
 use super::{ApiError, ErrorBody, Shared};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -21,13 +21,19 @@ const PONG_WITHIN: Duration = Duration::from_secs(60);
     responses((status = 101, description = "Switching protocols; text frames carry the Event schema (#/components/schemas/Event)"),
         (status = 401, body = ErrorBody),
         (status = 503, body = ErrorBody, description = "Already 8 event sockets open")))]
-pub async fn events(State(c): State<Shared>, ws: WebSocketUpgrade) -> Result<Response, ApiError> {
+pub async fn events(
+    State(c): State<Shared>,
+    headers: HeaderMap,
+    uri: Uri,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
     if c.ws_open.fetch_add(1, SeqCst) >= MAX_SOCKETS {
         c.ws_open.fetch_sub(1, SeqCst);
         return Err(ApiError::Status(StatusCode::SERVICE_UNAVAILABLE));
     }
     let slot = Slot(c.clone());
-    Ok(ws.on_upgrade(move |socket| run(socket, c, slot)))
+    let token = super::auth::token_of(&headers, &uri).unwrap_or_default();
+    Ok(ws.on_upgrade(move |socket| run(socket, c, slot, token)))
 }
 
 /// Holds one of the `MAX_SOCKETS` slots until dropped.
@@ -39,7 +45,12 @@ impl Drop for Slot {
     }
 }
 
-async fn run(mut socket: WebSocket, c: Shared, _slot: Slot) {
+async fn run(mut socket: WebSocket, c: Shared, _slot: Slot, token: String) {
+    let mut revoked = c.revoked.subscribe();
+    // A revoke between the auth check and the subscription above would be missed.
+    if !c.tokens.valid(&token) {
+        return;
+    }
     let sub = c.state.subscribe();
     let (tx, mut rx) = mpsc::channel::<String>(16);
     let stop = Arc::new(AtomicBool::new(false));
@@ -78,6 +89,11 @@ async fn run(mut socket: WebSocket, c: Shared, _slot: Slot) {
                 Some(s) => if socket.send(Message::text(s)).await.is_err() { break },
                 None => break,
             },
+            _ = revoked.recv() => {
+                if !c.tokens.valid(&token) {
+                    break;
+                }
+            }
             inc = socket.recv() => match inc {
                 None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
                 Some(Ok(Message::Pong(_))) => last_pong = Instant::now(),
