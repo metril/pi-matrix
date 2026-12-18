@@ -832,3 +832,108 @@ async fn state_has_lw_settings_and_time() {
     assert!(v["lw_settings"].is_object());
     assert!(v["time"].is_object());
 }
+
+#[tokio::test]
+async fn revoke_closes_that_tokens_event_sockets() {
+    let s = start().await;
+    let (a, b) = (s.token().await, s.token().await);
+    let open = |t: String| {
+        let url = format!("ws://{}/api/v1/events?token={t}", s.addr);
+        async move { tokio_tungstenite::connect_async(url).await.unwrap().0 }
+    };
+    let (mut wa, mut wb) = (open(a.clone()).await, open(b).await);
+    for w in [&mut wa, &mut wb] {
+        assert!(matches!(w.next().await.unwrap().unwrap(), Message::Text(_)));
+    }
+    let r = s
+        .http
+        .delete(s.url("/auth/token"))
+        .bearer_auth(&a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let end = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match wa.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                _ => {}
+            }
+        }
+    })
+    .await;
+    assert!(end.is_ok(), "revoked socket stayed open");
+    // the other token's socket survives
+    s.state.set_panel(s.state.settings.get().panel).ok();
+    let r = tokio::time::timeout(Duration::from_millis(300), wb.next()).await;
+    assert!(!matches!(r, Ok(None) | Ok(Some(Err(_)))));
+}
+
+fn hmac_hex(key: &str, msg: &str) -> String {
+    use hmac_check::*;
+    hmac(key.as_bytes(), msg.as_bytes())
+}
+
+#[tokio::test]
+async fn challenge_proves_token_possession() {
+    use sha2::{Digest, Sha256};
+    let s = start().await;
+    let t = s.token().await;
+    let nonce = "ab".repeat(16);
+    let get = |q: String| s.http.get(s.url(&format!("/auth/challenge{q}"))).send();
+    let r = get(format!("?nonce={nonce}")).await.unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["unit_id"], "unit-test");
+    let key = hex::encode(Sha256::digest(t.as_bytes()));
+    let want = hmac_hex(&key, &format!("pi-matrix-challenge:{nonce}"));
+    assert_eq!(v["proofs"], json!([want]));
+    for bad in [
+        "",
+        "?nonce=abc",
+        "?nonce=zz",
+        &format!("?nonce={}", "a".repeat(129)),
+    ] {
+        assert_eq!(get(bad.to_string()).await.unwrap().status(), 422, "{bad}");
+    }
+}
+
+mod hmac_check {
+    use sha2::{Digest, Sha256};
+    pub fn hmac(key: &[u8], msg: &[u8]) -> String {
+        let mut k = [0u8; 64];
+        k[..key.len()].copy_from_slice(key);
+        let mut i = Sha256::new();
+        i.update(k.map(|x| x ^ 0x36));
+        i.update(msg);
+        let mut o = Sha256::new();
+        o.update(k.map(|x| x ^ 0x5c));
+        o.update(i.finalize());
+        hex::encode(o.finalize())
+    }
+}
+
+#[tokio::test]
+async fn panel_null_resets_cap_curve_gamma() {
+    let s = start().await;
+    let t = s.token().await;
+    let put = |b: Value| s.http.put(s.url("/panel")).bearer_auth(&t).json(&b).send();
+    let r = put(json!({"brightness_cap": 70, "gamma": 2.5}))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(
+        (v["brightness_cap"].clone(), v["gamma"].clone()),
+        (json!(70), json!(2.5))
+    );
+    let r = put(json!({"brightness_cap": null, "gamma": null, "output_curve": null}))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    let d = serde_json::to_value(pi_matrix::models::PanelSettings::default()).unwrap();
+    assert_eq!(v["brightness_cap"], d["brightness_cap"]);
+    assert_eq!(v["output_curve"], d["output_curve"]);
+    assert!((v["gamma"].as_f64().unwrap() - d["gamma"].as_f64().unwrap()).abs() < 1e-6);
+}

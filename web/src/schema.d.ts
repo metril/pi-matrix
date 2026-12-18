@@ -4,6 +4,26 @@
  */
 
 export interface paths {
+    "/auth/challenge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Prove which tokens this unit holds, without revealing them. Lets a client that already
+         *     has a token confirm it is talking to the same unit (e.g. before following a new address).
+         */
+        get: operations["challenge"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/token": {
         parameters: {
             query?: never;
@@ -690,6 +710,15 @@ export interface components {
             strip_effects: string[];
             /** Format: int32 */
             strip_leds: number;
+            unit_id: string;
+        };
+        ChallengeResponse: {
+            /**
+             * @description One proof per stored token: hex HMAC-SHA256 over `pi-matrix-challenge:<nonce>`, keyed
+             *     with the ASCII hex SHA-256 of that token. A client that holds a token finds its proof
+             *     in the list without the token ever leaving it.
+             */
+            proofs: string[];
             unit_id: string;
         };
         /** @description One update channel. */
@@ -2540,7 +2569,7 @@ export interface components {
             brightness: number;
             /**
              * Format: int32
-             * @description Absent keeps the current cap. 1-100 % of hardware maximum.
+             * @description Absent keeps the current cap; null resets it. 1-100 % of hardware maximum.
              * @default null
              */
             brightness_cap: number | null;
@@ -2552,7 +2581,7 @@ export interface components {
             content: components["schemas"]["Content"];
             /**
              * Format: float
-             * @description Absent keeps the current gamma. 1.0-3.0.
+             * @description Absent keeps the current gamma; null resets it. 1.0-3.0.
              * @default null
              */
             gamma: number | null;
@@ -2991,6 +3020,45 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    challenge: {
+        parameters: {
+            query: {
+                /** @description 32-128 hex characters */
+                nonce: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChallengeResponse"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldError"];
+                };
+            };
+            /** @description More than 30 challenges in a minute */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     revoke_token: {
         parameters: {
             query?: never;
