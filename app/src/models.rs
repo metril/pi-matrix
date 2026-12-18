@@ -755,6 +755,41 @@ pub enum LwDither {
     Fs,
     /// Nearest colour, no dither.
     None,
+    /// Ordered dither from a precomputed 64x64 blue-noise texture.
+    BlueNoise,
+}
+
+/// How the Gallery turns a photo into pixels.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LwStyle {
+    /// A palette and dither (the look so far).
+    #[default]
+    PixelArt,
+    /// Linear-light downscale, full 8-bit colour and a display-adaptive tone curve.
+    Faithful,
+}
+
+/// Pixel-art downscale.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LwDownscale {
+    /// Box average.
+    #[default]
+    Area,
+    /// Keeps thin high-contrast features that a box average washes out.
+    Feature,
+}
+
+/// Faithful tone curve.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LwToneMap {
+    #[default]
+    MantiukSimple,
+    Reinhard,
+    Aces,
+    Hable,
 }
 
 /// What the Gallery does with a landscape photo.
@@ -930,6 +965,18 @@ pub struct LwGallery {
     pub auto_levels_strength: f64,
     /// Soft knee on the brightest tones (0-1, default 0).
     pub highlight_rolloff: f64,
+    /// Pixel art (palette, dither) or faithful (full colour, display-adaptive tone curve).
+    pub style: LwStyle,
+    /// Pixel art downscale (area or feature-preserving).
+    pub downscale: LwDownscale,
+    /// Faithful: tone curve.
+    pub tone_map: LwToneMap,
+    /// Faithful: effective black of the panel behind its diffuser (OKLab L, 0-0.4, default 0.12).
+    pub display_black_l: f64,
+    /// Faithful: ambient light reflected off the diffuser (0-0.3, default 0.05).
+    pub reflectance: f64,
+    /// Faithful: relative peak luminance (0.3-1, default 1).
+    pub peak: f64,
 }
 
 impl Default for LwGallery {
@@ -961,6 +1008,12 @@ impl Default for LwGallery {
             colors: 24,
             auto_levels_strength: 1.0,
             highlight_rolloff: 0.0,
+            style: LwStyle::default(),
+            downscale: LwDownscale::default(),
+            tone_map: LwToneMap::default(),
+            display_black_l: 0.12,
+            reflectance: 0.05,
+            peak: 1.0,
         }
     }
 }
@@ -1008,6 +1061,9 @@ impl LwGallery {
             ("sharpen", self.sharpen, 0.0, 1.0),
             ("auto_levels_strength", self.auto_levels_strength, 0.0, 1.0),
             ("highlight_rolloff", self.highlight_rolloff, 0.0, 1.0),
+            ("display_black_l", self.display_black_l, 0.0, 0.4),
+            ("reflectance", self.reflectance, 0.0, 0.3),
+            ("peak", self.peak, 0.3, 1.0),
         ] {
             if !(v.is_finite() && (lo..=hi).contains(&v)) {
                 return Err(FieldError::new(f, &format!("must be {lo} to {hi}")));
