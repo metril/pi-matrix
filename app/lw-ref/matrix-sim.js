@@ -2717,11 +2717,22 @@ scenes.dryer = {
 };
 
 /* ---------- S6 printer ---------- */
+/* c.s (all optional): { state: prepare|printing|paused|finish|failed, progress (%), eta (s), layer, layers,
+   nozzle, bed (Celsius), stage, error, unit: 'c'|'f' }; null shows a dash. */
 function vaseHW(v) { v = clamp(v, 0, 1); var h = 5 + 13.5 * Math.sin(PI * Math.pow(clamp(v * 0.9 + 0.04, 0, 1), 0.75)) * (1 - 0.12 * v); if (v < 0.06) h += 1.5; return Math.round(h); }
+function hmText(sec) { var m = Math.min(5999, Math.max(0, Math.floor(sec / 60))); return Math.floor(m / 60) + ':' + p2(m % 60); }
+function dispTemp(cv, unit) { return cv === null ? '--' : String(Math.round(unit === 'f' ? cv * 9 / 5 + 32 : cv)); }
 scenes.printer = {
   nice: 6,
   draw: function (c) {
-    var s = def(c.s, { progress: 62 }), t = c.t, pr = s.progress / 100, cx = 28, y0 = 14, y1 = 54, y, x;
+    var s = def(c.s, { state: 'printing', progress: 62 }), t = c.t, cx = 28, y0 = 14, y1 = 54, y, x;
+    var st = s.state, run = st === 'printing', fin = st === 'finish', bad = st === 'failed', hold = st === 'paused', prep = st === 'prepare';
+    var prog = clamp(s.progress === null ? 0 : s.progress, 0, 100), pr = prog / 100;
+    if (s.eta === undefined) s.eta = Math.round((1 - pr) * 238) * 60;
+    if (s.layers === undefined) s.layers = 310;
+    if (s.layer === undefined) s.layer = Math.round(pr * 310);
+    if (s.nozzle === undefined) s.nozzle = 215;
+    if (s.bed === undefined) s.bed = 60;
     for (x = 4; x < 56; x += 4) px(x, 54, '#14203a');
     var layerY = y1 - Math.round(pr * 40);
     for (y = y0; y <= y1; y++) {
@@ -2730,35 +2741,61 @@ scenes.printer = {
         var base = grad([[0, '#e0457b'], [1, '#ff7a3d']], (y - y0) / 40, 6);
         for (x = cx - hw; x <= cx + hw; x++) px(x, y, (y % 2 === 0) ? scl(base, 0.84) : base);
         px(cx - hw, y, mix(base, '#ffffff', 0.25));
-        if (y === layerY) { var pu = 0.6 + 0.4 * (0.5 + 0.5 * Math.sin(t * TAU)); for (x = cx - hw; x <= cx + hw; x++) px(x, y, mix('#ff7a3d', '#ffe0a0', pu)); }
+        if (y === layerY && run) { var pu = 0.6 + 0.4 * (0.5 + 0.5 * Math.sin(t * TAU)); for (x = cx - hw; x <= cx + hw; x++) px(x, y, mix('#ff7a3d', '#ffe0a0', pu)); }
       } else { px(cx - hw, y, '#2a3550'); px(cx + hw, y, '#2a3550'); if (y % 4 === 0) hl(cx - hw, y, 2 * hw + 1, '#2a3550', 0.35); }
     }
     rect(4, 55, 48, 2, '#2a3550'); hl(4, 55, 48, '#8fa0c0'); rect(6, 57, 3, 3, '#2a3550'); rect(47, 57, 3, 3, '#2a3550');
     vl(3, 11, 44, '#2a3550'); vl(53, 11, 44, '#2a3550');
     hl(2, 10, 52, '#8fa0c0'); hl(2, 11, 52, '#2a3550');
-    var hwL = vaseHW((layerY - y0) / 40), tq = Math.floor(t * 12) / 12, nx = Math.round(cx + hwL * (tri(tq * 0.55) * 2 - 1));
+    var hwL = vaseHW((layerY - y0) / 40), tq = run ? Math.floor(t * 12) / 12 : 0.25 / 0.55, nx = Math.round(cx + hwL * (tri(tq * 0.55) * 2 - 1));
     for (y = 13; y < layerY - 4; y += 2) px(nx, y, '#8fa0c0', 0.8);
     rect(nx - 3, 9, 7, 4, '#8fa0c0'); hl(nx - 3, 12, 7, '#6b7ca0');
     sprite(['#####', '.###.', '..#..'], { '#': '#bfc9e0' }, nx - 2, layerY - 4);
-    disc(nx, layerY - 1, 2, '#ff7a3d', 0.35); px(nx, layerY - 1, '#ffe0a0'); px(nx, layerY, '#fff1dc');
-    if (Math.floor(t * 10) % 2) px(nx + (Math.floor(t * 7) % 3) - 1, layerY + 1, '#ffd23f');
-    var rem = Math.round((1 - pr) * 238);
-    text('mote', 'ETA', 70, 4, P.text2);
-    text('slab', Math.floor(rem / 60) + ':' + (rem % 60 < 10 ? '0' : '') + rem % 60, 70, 11, P.text, { outline: '#000000' });
-    text('mote', 'L' + Math.round(pr * 310) + '/310', 70, 30, P.text);
-    text('mote', 'N215 B60', 70, 38, P.dusk1);
-    text('glyph', s.progress + '%', 70, 46, P.accent);
-    hl(70, 58, 54, P.structure); hl(70, 58, Math.round(54 * pr), P.accent);
+    disc(nx, layerY - 1, 2, '#ff7a3d', run ? 0.35 : 0.15); px(nx, layerY - 1, '#ffe0a0'); px(nx, layerY, '#fff1dc');
+    if (run && Math.floor(t * 10) % 2) px(nx + (Math.floor(t * 7) % 3) - 1, layerY + 1, '#ffd23f');
+    text('mote', fin || bad ? 'PRINT' : hold ? 'PAUSED' : prep ? 'PREPARING' : 'ETA', 70, 4, hold ? P.warn : prep ? P.accent : P.text2);
+    if (fin) text('slab', 'DONE', 70, 11, P.ok, { outline: '#000000' });
+    else if (bad) text('glyph', 'FAILED', 70, 14, P.danger);
+    else text('slab', s.eta === null ? '-:--' : hmText(s.eta), 70, 11, P.text, { outline: '#000000' });
+    text('mote', 'L' + (s.layer === null ? '--' : Math.round(s.layer)) + (s.layers === null ? '' : '/' + Math.round(s.layers)), 70, 30, P.text);
+    if (prep && s.stage) marquee('mote', s.stage, 70, 38, 54, P.dusk1, t);
+    else if (bad && s.error) marquee('mote', s.error, 70, 38, 54, P.danger, t);
+    else text('mote', 'N' + dispTemp(s.nozzle, s.unit) + ' B' + dispTemp(s.bed, s.unit), 70, 38, P.dusk1);
+    var pc = fin ? P.ok : bad ? P.danger : hold ? P.warn : P.accent;
+    text('glyph', Math.round(prog) + '%', 70, 46, pc);
+    hl(70, 58, 54, P.structure); hl(70, 58, Math.round(54 * pr), pc);
   },
-  strip: function (c) { var p = def(c.s, { progress: 62 }).progress / 100; return stripFill(function (i, u) { return u <= p ? C(P.dusk1) : scl(P.dusk1, 0.1); }); }
+  strip: function (c) {
+    var s = def(c.s, { state: 'printing', progress: 62 }), p = clamp((s.progress || 0) / 100, 0, 1);
+    if (s.state === 'finish') return stripColor(P.ok, 0.4);
+    if (s.state === 'failed') return stripColor(P.danger, 0.5);
+    var col = s.state === 'paused' ? P.warn : s.state === 'prepare' ? P.accent : P.dusk1;
+    return stripFill(function (i, u) { return u <= p ? C(col) : scl(col, 0.1); });
+  }
 };
 
 /* ---------- S7 vacuum ---------- */
+/* c.s (all optional): { state: cleaning|returning|docked|idle|paused|error, activity: charging|emptying|washing_mop|
+   going_wash|segment, battery (%), area (m2), min (clean minutes), progress (% coverage), room, error }.
+   Without `state` the demo cycle runs (clean 25 s, return to the dock 5 s). */
 var ROBOT = ['.gggg.', 'gggggg', 'gg##gg', 'gggggg', 'gggggg', '.gggg.'];
+function vacWord(state, act, err) {
+  if (state === 'error' || err) return ['ERROR', P.warn];
+  if (act === 'emptying') return ['EMPTYING', P.accent];
+  if (act === 'washing_mop' || act === 'going_wash') return ['MOP WASH', P.accent];
+  if (state === 'returning') return ['RETURNING', P.warn];
+  if (state === 'cleaning') return ['CLEANING', P.ok];
+  if (state === 'paused') return ['PAUSED', P.warn];
+  if (act === 'charging') return ['CHARGING', P.text2];
+  return [state === 'docked' ? 'DOCKED' : 'IDLE', P.text2];
+}
 scenes.vacuum = {
   nice: 12,
   draw: function (c) {
-    var t = c.t, cyc = 30, ph = t % cyc, dock = ph >= 25, p = dock ? 0.9 : 0.12 + 0.78 * (ph / 25), LN = 10, LW = 76, TOT = LN * (LW + 6);
+    var s = c.s || {}, t = c.t, cyc = 30, ph = t % cyc, adock = ph >= 25, ap = adock ? 0.9 : 0.12 + 0.78 * (ph / 25), LN = 10, LW = 76, TOT = LN * (LW + 6);
+    var legacy = s.state === undefined, state = legacy ? (adock ? 'returning' : 'cleaning') : s.state, act = s.activity || null;
+    var p = (s.progress !== undefined && s.progress !== null) ? clamp(s.progress / 100, 0, 1) : state === 'cleaning' ? ap : state === 'returning' ? 0.9 : 0;
+    var dock = state === 'returning';
     rect(0, 0, 88, 64, P.structure); rect(0, 0, 88, 1, '#8fa0c0', 0.5); vl(0, 0, 64, '#8fa0c0', 0.5); vl(87, 0, 64, '#8fa0c0', 0.5); hl(0, 63, 88, '#8fa0c0', 0.5);
     var len = p * TOT, i, rx = 6, ry = 5;
     for (i = 0; i < LN; i++) {
@@ -2771,6 +2808,7 @@ scenes.vacuum = {
     }
     rect(60, 1, 26, 7, '#1f5566'); rect(61, 2, 24, 3, '#2a6a80'); rect(64, 52, 18, 9, '#1f5566'); rect(65, 53, 16, 7, '#2a6a80'); rect(2, 28, 6, 12, '#1f5566');
     rect(1, 56, 8, 7, P.ok, 0.85); px(4, 58, '#000000'); px(5, 59, '#000000'); px(4, 60, '#000000');
+    if (state === 'docked') { rx = 5; ry = 59; }
     if (dock) {
       var ax = Math.floor(rx), ay = Math.floor(ry), k = 0, sx;
       for (sx = ax; sx > 5; sx--) { if ((sx + Math.floor(t * 8)) % 3 === 0) px(sx, ay + 4, P.text); }
@@ -2778,19 +2816,27 @@ scenes.vacuum = {
     }
     var rt = Math.floor(t * 8) % 2;
     sprite(ROBOT, { g: P.text, '#': rt ? '#3b82f6' : '#6fb4ff' }, Math.round(rx) - 3, Math.round(ry) - 3);
-    var bat = 0.82 - p * 0.28, seg = Math.ceil(bat * 5), bc = seg >= 3 ? P.ok : P.warn;
+    var bat = s.battery === undefined ? 0.82 - p * 0.28 : s.battery === null ? null : clamp(s.battery / 100, 0, 1);
+    var seg = bat === null ? 0 : Math.ceil(bat * 5), bc = seg >= 3 ? P.ok : P.warn;
     rect(92, 4, 22, 10, '#8fa0c0'); rect(93, 5, 20, 8, '#14203a'); rect(114, 7, 2, 4, '#8fa0c0');
     for (i = 0; i < 5; i++) if (i < seg) rect(94 + i * 4, 6, 3, 6, bc);
-    text('mote', 'BAT ' + Math.round(bat * 100) + '%', 92, 17, P.text2);
-    var area = Math.round(p * 31);
-    var wd = text('slab', String(area), 92, 25, P.text, { outline: '#000000' });
-    text('glyph', 'm', 92 + wd + 2, 33, P.text2); text('mote', '2', 92 + wd + 9, 33, P.text2);
-    text('mote', dock ? 'DOCKING' : 'CLEANING', 92, 45, dock ? P.warn : P.ok);
-    text('mote', fmtTime(Math.round(p * 1560)), 92, 53, P.text2);
+    text('mote', 'BAT ' + (bat === null ? '--' : Math.round(bat * 100) + '%'), 92, 17, P.text2);
+    var area = s.area === undefined ? Math.round(p * 31) : s.area === null ? null : Math.min(999, Math.round(s.area));
+    var ax0 = area !== null && area >= 100 ? 89 : 92;
+    var wd = text('slab', area === null ? '--' : String(area), ax0, 25, P.text, { outline: '#000000' });
+    var tight = ax0 === 89;
+    text('glyph', 'm', ax0 + wd + (tight ? 1 : 2), 33, P.text2); text('mote', '2', ax0 + wd + (tight ? 7 : 9), 33, P.text2);
+    var wv = vacWord(state, act, s.error);
+    marquee('mote', wv[0], 92, 44, 33, wv[1], t);
+    var mins = s.min === undefined ? Math.round(p * 1560) / 60 : s.min, mm = mins === null ? null : Math.min(5999, Math.max(0, Math.floor(mins)));
+    text('mote', mm === null ? '-:--' : Math.floor(mm / 60) + ':' + p2(mm % 60), 92, 51, P.text2);
+    if (s.error) marquee('mote', s.error, 92, 58, 33, P.warn, t);
+    else if (s.room) marquee('mote', s.room, 92, 58, 33, P.text2, t);
   },
   strip: function (c) {
+    var s = c.s || {}, bad = s.state === 'error' || !!s.error, col = bad ? P.warn : P.ok;
     var pos = tri(c.t / 4) * (STRIPN - 1);
-    return stripFill(function (i) { var d = Math.abs(i - pos); return d < 3 ? scl(P.ok, 1 - d / 3) : scl(P.ok, 0.05); });
+    return stripFill(function (i) { var d = Math.abs(i - pos); return d < 3 ? scl(col, 1 - d / 3) : scl(col, 0.05); });
   }
 };
 
