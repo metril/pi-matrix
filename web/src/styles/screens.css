@@ -75,3 +75,5 @@ textarea.inp.mono{font-size:13px}
 @media (prefers-reduced-motion:reduce){.meter.ind i{animation:none}}
 .wlist{margin:8px 0;padding:8px 0;border-top:1px solid var(--surface-2)}.wlist summary{cursor:pointer;font:var(--t-body);display:flex;gap:8px;align-items:center}
 .wgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:4px 12px;margin:8px 0}.wopt{display:flex;gap:8px;align-items:center;font:var(--t-small);min-height:32px}
+.group.fold summary.gh{cursor:pointer;margin:0}.group.fold details[open]>summary.gh{margin-bottom:8px}
+@media (min-width:960px){.lwprev{position:sticky;top:0;z-index:2;background:var(--surface);padding:4px 0}}

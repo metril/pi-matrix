@@ -8,6 +8,7 @@ test('parse_routes', () => {
   expect(parseRoute('', '/setup')).toMatchObject({ name: 'setup' });
   expect(parseRoute('#/pair', '/')).toMatchObject({ name: 'pair' });
   expect(parseRoute('#/health', '/')).toMatchObject({ name: 'health' });
+  expect(parseRoute('#/living', '/')).toMatchObject({ name: 'living', notify: false });
   expect(parseRoute('#/system', '/')).toMatchObject({ name: 'system', notify: false });
   expect(parseRoute('#/notify', '/')).toEqual({ name: 'now', notify: true });
   expect(parseRoute('#/nope', '/')).toMatchObject({ name: 'now', notify: false });
@@ -15,7 +16,7 @@ test('parse_routes', () => {
 });
 
 test('href_round_trips', () => {
-  for (const h of ['#/', '#/pair', '#/setup', '#/health', '#/system', '#/library/pages', '#/library/playlists/abc', '#/library/media']) {
+  for (const h of ['#/', '#/pair', '#/setup', '#/health', '#/living', '#/system', '#/library/pages', '#/library/playlists/abc', '#/library/media']) {
     expect(href(parseRoute(h, '/'))).toBe(h);
   }
 });
