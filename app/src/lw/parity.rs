@@ -12,6 +12,7 @@ use super::scenes::calendar::CalendarView;
 use super::scenes::digest::DigestView;
 use super::scenes::dryer::DryerView;
 use super::scenes::energy::EnergyView;
+use super::scenes::gallery::GalleryView;
 use super::scenes::night::NightClock;
 use super::scenes::nowplaying::NowPlayingView;
 use super::scenes::washer::WasherView;
@@ -126,6 +127,69 @@ fn np_treatment_matches_ref_exactly() {
     assert_eq!(a.pal[..16], pal[..]);
 }
 
+/// The REF photo `idx` before the dark lift (stored as u16 x4), lifted as REF `photoData` does.
+fn gal_photo(idx: usize) -> Vec<f32> {
+    use std::io::Read;
+    let gz = std::fs::read(root().join(format!("fixtures/gal-src-{idx}.u16.gz"))).unwrap();
+    let mut raw = Vec::new();
+    flate2::read::GzDecoder::new(&gz[..])
+        .read_to_end(&mut raw)
+        .unwrap();
+    let mut f: Vec<f32> = raw
+        .chunks(2)
+        .map(|b| f32::from(u16::from_le_bytes([b[0], b[1]])) / 4.0)
+        .collect();
+    super::image::lift_dark(&mut f);
+    f
+}
+
+fn gal_opts(adaptive: bool) -> crate::models::LwGallery {
+    crate::models::LwGallery {
+        palette: if adaptive {
+            crate::models::LwPalette::Adaptive
+        } else {
+            crate::models::LwPalette::Fixed
+        },
+        dither: crate::models::LwDither::Bayer,
+    }
+}
+
+/// The gallery treatment is exact: pixels and the adaptive palette equal REF `quantPhoto` and `kmeansPal`.
+#[test]
+fn gal_treatment_matches_ref_exactly() {
+    let fx = root().join("fixtures");
+    for idx in 0..3 {
+        let f = gal_photo(idx);
+        for (k, ad) in [('f', false), ('a', true)] {
+            let q = super::image::quant_gallery(&f, gal_opts(ad));
+            let want = image::open(fx.join(format!("gal-q-{idx}{k}.png")))
+                .unwrap()
+                .to_rgb8();
+            let got: Vec<u8> = q.px.iter().flat_map(|&i| q.pal[i as usize]).collect();
+            assert_eq!(got.len(), want.as_raw().len());
+            let bad = got
+                .chunks(3)
+                .zip(want.as_raw().chunks(3))
+                .filter(|(g, w)| g != w)
+                .count();
+            assert_eq!(bad, 0, "gal {idx}{k}: treated pixels differ");
+            if ad {
+                let pal: Value = serde_json::from_slice(
+                    &std::fs::read(fx.join(format!("gal-pal-{idx}a.json"))).unwrap(),
+                )
+                .unwrap();
+                let pal: Vec<[u8; 3]> = pal
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| [0, 1, 2].map(|i| c[i].as_u64().unwrap() as u8))
+                    .collect();
+                assert_eq!(q.pal, pal, "gal {idx}: adaptive palette");
+            }
+        }
+    }
+}
+
 struct Out {
     fb: Vec<u8>,
     strip: Vec<[u8; 3]>,
@@ -175,6 +239,12 @@ fn render(sc: &Value) -> Out {
         "energy" => SceneInput::Energy(EnergyView::from_ref(
             st["mode"].as_str().unwrap_or("normal"),
         )),
+        "gallery" => SceneInput::Gallery(GalleryView {
+            img: Arc::new(super::image::quant_gallery(
+                &gal_photo(st["photo"].as_u64().unwrap() as usize),
+                gal_opts(st["palette"].as_str() == Some("adaptive")),
+            )),
+        }),
         "nowplaying" => SceneInput::NowPlaying(NowPlayingView::from_ref(Some(Arc::new(np_art())))),
         // REF sentinel cycles 18 s: banner 0-6, alert 6-12 (kind n % 3), digest 12-18.
         "sentinel" => match sentinel_part(t) {
@@ -653,6 +723,21 @@ fn seam_guard() {
                 let mut v = NowPlayingView::from_ref(art.then(|| Arc::new(np_art())));
                 (v.title, v.artist, v.album) = (title.clone(), artist.clone(), album.clone());
                 SceneInput::NowPlaying(v)
+            }),
+        ));
+    }
+    // Gallery: both palettes, both dithers, empty-ish and busy photos; the scene draws no text.
+    for (ad, fs) in [(false, false), (true, false), (false, true), (true, true)] {
+        cases.push((
+            "gallery",
+            Box::new(move |_| {
+                let mut o = gal_opts(ad);
+                if fs {
+                    o.dither = crate::models::LwDither::Fs;
+                }
+                SceneInput::Gallery(GalleryView {
+                    img: Arc::new(super::image::quant_gallery(&gal_photo(1), o)),
+                })
             }),
         ));
     }
