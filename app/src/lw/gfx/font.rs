@@ -153,6 +153,22 @@ fn grid(f: &Font, s: &str, sc: usize) -> Grid {
     }
 }
 
+/// True when the text fonts (Mote, Glyph) have a glyph for `ch` (no `?` or blank fallback).
+pub fn renderable(ch: char) -> bool {
+    (0..2).all(|i| {
+        let f = &font_by_index(i);
+        f.g.contains_key(&ch)
+            || (f.up && {
+                let mut u = ch.to_uppercase();
+                matches!((u.next(), u.next()), (Some(c), None) if f.g.contains_key(&c))
+            })
+    })
+}
+
+fn font_by_index(i: usize) -> &'static Font {
+    font([FontId::Mote, FontId::Glyph, FontId::Slab][i])
+}
+
 pub fn measure(id: FontId, s: &str, sc: usize) -> usize {
     grid(font(id), s, sc.max(1)).w
 }
