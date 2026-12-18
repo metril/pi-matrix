@@ -234,7 +234,7 @@ async fn ride_block_roundtrips_and_est_ftp_and_the_pin_are_exposed() {
         &t,
         Method::PUT,
         "/lw/settings",
-        Some(json!({"enabled": false})),
+        Some(json!({"enabled": false, "ride": null})),
     )
     .await;
     assert_eq!(c, 200);
@@ -718,6 +718,7 @@ async fn mosaic_runs_only_while_enabled_and_fully_configured() {
         json!({"base_url": "http://mosaic.invalid", "api_key": KEY}),
         json!({"base_url": "http://mosaic.invalid", "group_id": "g", "clear_api_key": true}),
     ] {
+        lw_put(&s, &t, json!({"enabled": true, "mosaic": null})).await;
         lw_put(&s, &t, json!({"enabled": true, "mosaic": m})).await;
         assert!(mosaic_state().await.is_null());
     }
@@ -775,7 +776,7 @@ async fn mosaic_gallery_and_image_settings_are_validated() {
         ),
         (200, Some("fixed"), Some("floyd_steinberg"), Some("skip"))
     );
-    let (_, v) = lw_put(&s, &t, json!({"enabled": true})).await;
+    let (_, v) = lw_put(&s, &t, json!({"enabled": true, "gallery": null})).await;
     assert_eq!(
         (
             v["gallery"]["palette"].as_str(),
@@ -962,7 +963,7 @@ async fn lw_settings_put_is_a_merge_patch() {
     )
     .await;
     assert_eq!(c, 200, "{v}");
-    assert_eq!(v["dryer_typical_min"], 60);
+    assert!(v["dryer_typical_min"].is_null(), "omitted while default");
     assert_eq!(v["floor"]["day"], pi_matrix::models::LwFloor::default().day);
     assert_eq!(v["floor"]["adaptive"], true);
     // Invalid merged result: 422 and nothing changes.
@@ -977,7 +978,7 @@ async fn lw_settings_put_is_a_merge_patch() {
     let (c, _) = lw_put(&s, &t, json!([1])).await;
     assert_eq!(c, 422);
     let (_, g) = call(&s, &t, Method::GET, "/lw/settings", None).await;
-    assert_eq!(g["dryer_typical_min"], 60);
+    assert!(g["dryer_typical_min"].is_null());
     assert_eq!(g["time"]["primary"], json!(["a.invalid"]));
     assert_eq!(std::fs::read_to_string(&disk).unwrap(), stored);
     // The key is neither exposed nor clobbered by patches that touch mosaic.
