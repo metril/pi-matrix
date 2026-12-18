@@ -341,14 +341,15 @@ fn area(
                     let col = (x0 + i).min(s.w - 1);
                     let w = vx * vy;
                     let o = (row * s.w + col) * 3;
-                    for k in 0..3 {
-                        acc[k] += f64::from(s.px[o + k]) * w;
+                    for (a, p) in acc.iter_mut().zip(&s.px[o..o + 3]) {
+                        *a += f64::from(*p) * w;
                     }
                     tot += w;
                 }
             }
-            for k in 0..3 {
-                out[(dy * dw + dx) * 3 + k] = (acc[k] / tot) as f32;
+            let q = (dy * dw + dx) * 3;
+            for (o, a) in out[q..q + 3].iter_mut().zip(acc) {
+                *o = (a / tot) as f32;
             }
         }
     }
