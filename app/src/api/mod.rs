@@ -222,7 +222,7 @@ impl Modify for Security {
         crate::lw::data::WxDerived, crate::lw::LwStatus, crate::lw::TimeStatus,
         crate::lw::time::TimeSource, crate::lw::time::TimeState,
         crate::state::LwControlReq, crate::state::LwControlAck,
-        lw::LwRev, lw::LwImageAck, lw::LwImageInfo, lw::LwImagesView, crate::lw::data::LwMedia, lw::LwStateView, lw::LwCatalog, lw::LwWorldInfo, lw::LwCardInfo, lw::LwPlaylistInfo
+        lw::LwRev, lw::LwImageAck, lw::LwMosaicView, crate::models::LwMosaic, crate::models::LwGallery, crate::models::LwPalette, crate::models::LwDither, crate::models::LwImages, lw::LwImageInfo, lw::LwImagesView, crate::lw::data::LwMedia, lw::LwStateView, lw::LwCatalog, lw::LwWorldInfo, lw::LwCardInfo, lw::LwPlaylistInfo
     )),
     modifiers(&Security),
     servers((url = "/api/v1"))

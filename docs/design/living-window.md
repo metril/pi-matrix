@@ -188,7 +188,7 @@ Each scene implements `Scene`: `draw(&mut st, &SceneCtx, &mut Canvas)`, `strip()
 | S9 Air | `air` | air block | Conditional: indoor ≥12, outdoor ≥35, or fan speed 3. Speed = `ceil(pct/33.4)` clamped to 1..3. |
 | S10 Sentinel | `sentinel`, `banner`, `bigIcon` | house block, `energy.on_battery_any` | Priorities in §9. |
 | S11 Now Playing | `nowplaying` | media block, image slot `now_playing` | Recolour from adaptive swatches. |
-| S12 Gallery | `gallery` (`MASTER`, `kmeansPal`, `quantPhoto`) | image slot `gallery` | Palette mode is a setting (§6). |
+| S12 Gallery | `gallery` (`MASTER`, `kmeansPal`, `quantPhoto`) | image slot `gallery` | Palette (`fixed`/`adaptive`) and dither (`bayer`/`fs`) are settings (§6). No captions. Fed by the Mosaic display client (`app/src/lw/mosaic.rs`): the panel joins the group over a WebSocket; the webhook (§13 A1) is not built. A 20 s slot after Energy while a photo under 12 h old exists; a new photo is a P3 insert. |
 | S13 Ride | `ride` | ride block | Zones by %FTP (`ftp_w` setting, default 200): <55, <75, <90, <105, ≥105. 20 s summary card at the end. |
 | S14 Night | `night` (`bright 0.65`, `lint 0x60`, `nofloor`) | moon from ephem, tomorrow's weather, clock | Colon always steady. |
 
@@ -387,7 +387,7 @@ GET /lw/time -> {"synced": true, "source": "ntp|ptp|none", "state": "ok|unsynced
 - `night{start,end,brightness_pct=15}`
 - `gallery{palette: fixed|adaptive, dither: bayer|fs}`
 - `images{allowed_hosts[]}`
-- `mosaic{base_url, group_id?}`: no default; empty means the Gallery is off. Validated as an http(s) URL. Editable via `PUT /lw/settings`, the web UI settings page and the HA options flow. Never hard-code or document a real address.
+- `mosaic{base_url, group_id, endpoint_id="pi-matrix", api_key}`: no default; the client runs only while Living Window is enabled and base_url, group_id and api_key are all set. `api_key` is write-only (GET returns `has_api_key`; a blank key on a PUT keeps it, `clear_api_key` forgets it). `gallery{palette, dither}` and `images{allowed_hosts<=8}` complete the set. The unit fetches images only from the Mosaic host and `allowed_hosts`, over https unless the host is on the LAN, pinning the resolved address, with at most 3 re-checked redirects, 10 s and 4 MiB. Validated as an http(s) URL. Editable via `PUT /lw/settings`, the web UI settings page and the HA options flow. Never hard-code or document a real address.
 - `dryer_typical_min=60`
 - `ride{ftp_w=200}`
 

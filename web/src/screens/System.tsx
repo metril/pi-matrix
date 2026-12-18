@@ -248,6 +248,61 @@ function TimeServers({ unit }: { unit: string }) {
   );
 }
 
+function MosaicGallery({ unit }: { unit: string }) {
+  const st = useContext(AppCtx);
+  const [lw, setLw] = useState<LwSettings | null>(null);
+  const [d, setD] = useState({ base_url: '', group_id: '', endpoint_id: 'pi-matrix', key: '', hosts: '' });
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = (v: LwSettings) => {
+    setLw(v);
+    setD({ base_url: v.mosaic.base_url, group_id: v.mosaic.group_id, endpoint_id: v.mosaic.endpoint_id, key: '', hosts: v.images.allowed_hosts.join('\n') });
+  };
+  useEffect(() => {
+    void client.GET('/lw/settings').then((r) => r.data && load(r.data)).catch(() => {});
+  }, []);
+  if (!lw?.enabled) return null;
+  const save = async (extra: { clear_api_key?: boolean } = {}) => {
+    setBusy(true);
+    setErr('');
+    try {
+      const mosaic = { ...lw.mosaic, base_url: d.base_url.trim(), group_id: d.group_id.trim(), endpoint_id: d.endpoint_id.trim(), ...(d.key ? { api_key: d.key } : {}), ...extra };
+      const r = await putLw({ mosaic, images: { allowed_hosts: lines(d.hosts) } });
+      if (r.data) { load(r.data); st.set({ toast: 'Gallery saved' }); }
+      else if (r.response.status === 422) setErr((r.error as { message?: string } | undefined)?.message ?? 'Check the Mosaic settings.');
+      else setErr(errorText('generic', r.response.status, unit));
+    } catch { setErr(errorText('generic', 'network', unit)); }
+    setBusy(false);
+  };
+  const setG = async (g: Partial<LwSettings['gallery']>) => {
+    const r = await putLw({ gallery: { ...lw.gallery, ...g } });
+    if (r.data) { setLw(r.data); st.set({ toast: 'Saved' }); } else setErr(errorText('generic', r.response.status, unit));
+  };
+  return (
+    <Group title="Gallery">
+      <div class="pad">
+        <TextField label="Mosaic address" value={d.base_url} inputMode="url" spellcheck={false} autocapitalize="none" placeholder="http://mosaic.local:8000" onInput={(e) => setD({ ...d, base_url: e.currentTarget.value })} helper="Plain http works only on your own network. Empty turns the feed off." />
+        <TextField label="Mosaic group" value={d.group_id} spellcheck={false} autocapitalize="none" onInput={(e) => setD({ ...d, group_id: e.currentTarget.value })} />
+        <TextField label="Display name" value={d.endpoint_id} spellcheck={false} autocapitalize="none" onInput={(e) => setD({ ...d, endpoint_id: e.currentTarget.value })} helper="Letters, digits, - and _." />
+        <TextField label="Mosaic API key" type="password" autocomplete="new-password" value={d.key} placeholder={lw.mosaic.has_api_key ? 'Saved' : ''} onInput={(e) => setD({ ...d, key: e.currentTarget.value })} helper="Stored on the unit and never shown again. Leave blank to keep it." />
+        <Textarea class="mono" label="Other image hosts" rows={2} value={d.hosts} error={err} spellcheck={false} autocapitalize="none" onInput={(e) => setD({ ...d, hosts: e.currentTarget.value })} helper="One per line, up to 8. The Mosaic host is always allowed." />
+        <div class="acts">
+          <Button kind="primary" busy={busy} onClick={() => void save()}>Save gallery</Button>
+          {lw.mosaic.has_api_key && <Button disabled={busy} onClick={() => void save({ clear_api_key: true })}>Remove key</Button>}
+        </div>
+        <Select label="Gallery palette" value={lw.gallery.palette} onChange={(e) => void setG({ palette: e.currentTarget.value as 'fixed' | 'adaptive' })} helper="Adaptive picks 24 colours from each photo.">
+          <option value="fixed">Fixed</option>
+          <option value="adaptive">Adaptive</option>
+        </Select>
+        <Select label="Gallery dither" value={lw.gallery.dither} onChange={(e) => void setG({ dither: e.currentTarget.value as 'bayer' | 'fs' })}>
+          <option value="bayer">Bayer</option>
+          <option value="fs">Floyd-Steinberg</option>
+        </Select>
+      </div>
+    </Group>
+  );
+}
+
 const SEASON_DEFAULTS = {
   winter: ['snowvillage', 'alpine', 'aurora', 'skyline'],
   spring: ['lakeside', 'forest', 'terrace', 'marsh', 'farm'],
@@ -481,6 +536,7 @@ export function System() {
       <Network unit={unit} />
       {full ? <Display /> : <Group title="Display"><div class="pad"><Skeleton rows={3} /></div></Group>}
       {(caps?.api_version ?? 0) >= 2 && <LivingWindow unit={unit} />}
+      {(caps?.api_version ?? 0) >= 2 && <MosaicGallery unit={unit} />}
       {(caps?.api_version ?? 0) >= 2 && <TimeServers unit={unit} />}
       <Remote unit={unit} />
       <BackupGroup unit={unit} name={name} />
