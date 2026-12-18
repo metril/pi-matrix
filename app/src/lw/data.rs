@@ -213,6 +213,20 @@ pub struct LwSnapshot {
     )]
     #[schema(value_type = Option<LwMedia>)]
     pub media: Option<Option<LwMedia>>,
+    /// The 3D printer shown by the Printer scene; `null` clears it.
+    #[serde(
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<LwPrinter>)]
+    pub printer: Option<Option<LwPrinter>>,
+    /// The robot vacuum shown by the Vacuum scene; `null` clears it.
+    #[serde(
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<LwVacuum>)]
+    pub vacuum: Option<Option<LwVacuum>>,
 }
 
 /// Units pushed by Home Assistant.
@@ -250,6 +264,61 @@ pub struct LwDryer {
     /// RFC 3339 `last_changed` of the running flag.
     #[serde(deserialize_with = "lenient_str")]
     pub since: Option<String>,
+}
+
+/// 3D printer. `state` is `prepare|printing|paused|finish|failed`; anything else (or absent) means
+/// no job. Temperatures are Celsius; the unit converts for display. The thumbnail arrives separately
+/// (`PUT /lw/images/printer`) and is shown only while that slot's revision equals `thumb_rev`.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwPrinter {
+    #[serde(deserialize_with = "lenient_str")]
+    pub state: Option<String>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub progress_pct: Option<f64>,
+    /// Seconds remaining.
+    #[serde(deserialize_with = "lenient_f64")]
+    pub eta_s: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub layer: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub layers: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub nozzle_c: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub bed_c: Option<f64>,
+    /// Free text (`Heatbed preheating`, ...), at most 64 characters.
+    #[serde(deserialize_with = "lenient_str")]
+    pub stage: Option<String>,
+    #[serde(deserialize_with = "lenient_str")]
+    pub error: Option<String>,
+    /// Revision of the `printer` image slot that holds this job's thumbnail.
+    pub thumb_rev: Option<u64>,
+}
+
+/// Robot vacuum. `state` is `cleaning|returning|docked|idle|paused|error`; `activity` is
+/// `charging|emptying|washing_mop|going_wash|segment` or null.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwVacuum {
+    #[serde(deserialize_with = "lenient_str")]
+    pub state: Option<String>,
+    #[serde(deserialize_with = "lenient_str")]
+    pub activity: Option<String>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub battery_pct: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub area_m2: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub clean_min: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub progress_pct: Option<f64>,
+    /// Current room, at most 64 characters.
+    #[serde(deserialize_with = "lenient_str")]
+    pub room: Option<String>,
+    /// Null while healthy; at most 64 characters.
+    #[serde(deserialize_with = "lenient_str")]
+    pub error: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
@@ -445,6 +514,8 @@ pub struct LwData {
     calendar: Stamped<LwCalendar>,
     ambient: Stamped<LwAmbient>,
     media: Stamped<LwMedia>,
+    printer: Stamped<LwPrinter>,
+    vacuum: Stamped<LwVacuum>,
     /// Handle to the RAM image store (shared by every clone; not part of the pushed data).
     pub images: ImageHandle,
 }
@@ -464,6 +535,8 @@ pub struct LwAges {
     pub calendar: Option<u64>,
     pub ambient: Option<u64>,
     pub media: Option<u64>,
+    pub printer: Option<u64>,
+    pub vacuum: Option<u64>,
 }
 
 /// Weather reduced to what the scenes draw (all temperatures in Celsius).
@@ -854,6 +927,35 @@ impl LwSnapshot {
             check_num("media.duration_s", m.duration_s)?;
             check_num("media.position_s", m.position_s)?;
         }
+        if let Some(Some(p)) = &self.printer {
+            check_str("printer.state", p.state.as_deref().unwrap_or(""))?;
+            check_str("printer.stage", p.stage.as_deref().unwrap_or(""))?;
+            check_str("printer.error", p.error.as_deref().unwrap_or(""))?;
+            for (k, v) in [
+                ("progress_pct", p.progress_pct),
+                ("eta_s", p.eta_s),
+                ("layer", p.layer),
+                ("layers", p.layers),
+                ("nozzle_c", p.nozzle_c),
+                ("bed_c", p.bed_c),
+            ] {
+                check_num(&format!("printer.{k}"), v)?;
+            }
+        }
+        if let Some(Some(v)) = &self.vacuum {
+            check_str("vacuum.state", v.state.as_deref().unwrap_or(""))?;
+            check_str("vacuum.activity", v.activity.as_deref().unwrap_or(""))?;
+            check_str("vacuum.room", v.room.as_deref().unwrap_or(""))?;
+            check_str("vacuum.error", v.error.as_deref().unwrap_or(""))?;
+            for (k, x) in [
+                ("battery_pct", v.battery_pct),
+                ("area_m2", v.area_m2),
+                ("clean_min", v.clean_min),
+                ("progress_pct", v.progress_pct),
+            ] {
+                check_num(&format!("vacuum.{k}"), x)?;
+            }
+        }
         if let Some(Some(c)) = &self.calendar {
             check_len("calendar.events", c.events.len(), MAX_LIST)?;
             for (i, e) in c.events.iter().enumerate() {
@@ -908,6 +1010,8 @@ impl LwData {
         put(&mut self.calendar, &s.calendar, now, replace);
         put(&mut self.ambient, &s.ambient, now, replace);
         put(&mut self.media, &s.media, now, replace);
+        put(&mut self.printer, &s.printer, now, replace);
+        put(&mut self.vacuum, &s.vacuum, now, replace);
         self.sanitize();
     }
 
@@ -934,6 +1038,20 @@ impl LwData {
             {
                 m.position_at = None;
             }
+        }
+        if let Some((p, _)) = &mut self.printer {
+            cl(&mut p.progress_pct, 100.0);
+            cl(&mut p.eta_s, 359_940.0);
+            cl(&mut p.layer, 99_999.0);
+            cl(&mut p.layers, 99_999.0);
+            p.nozzle_c = p.nozzle_c.map(|x| x.clamp(-50.0, 999.0));
+            p.bed_c = p.bed_c.map(|x| x.clamp(-50.0, 999.0));
+        }
+        if let Some((v, _)) = &mut self.vacuum {
+            cl(&mut v.battery_pct, 100.0);
+            cl(&mut v.area_m2, 9_999.0);
+            cl(&mut v.clean_min, 5_999.0);
+            cl(&mut v.progress_pct, 100.0);
         }
         if let Some((e, _)) = &mut self.energy {
             cl(&mut e.house_w, 100_000.0);
@@ -1000,6 +1118,16 @@ impl LwData {
         fresh(&self.dryer, TTL_OTHER, now)
     }
 
+    /// Unexpired `printer` block.
+    pub fn printer(&self, now: Instant) -> Option<&LwPrinter> {
+        fresh(&self.printer, TTL_OTHER, now)
+    }
+
+    /// Unexpired `vacuum` block.
+    pub fn vacuum(&self, now: Instant) -> Option<&LwVacuum> {
+        fresh(&self.vacuum, TTL_OTHER, now)
+    }
+
     /// Unexpired `air` block.
     pub fn air(&self, now: Instant) -> Option<&LwAir> {
         fresh(&self.air, TTL_AIR, now)
@@ -1046,6 +1174,8 @@ impl LwData {
             calendar: age(&self.calendar, now),
             ambient: age(&self.ambient, now),
             media: age(&self.media, now),
+            printer: age(&self.printer, now),
+            vacuum: age(&self.vacuum, now),
         }
     }
 
@@ -1065,6 +1195,8 @@ impl LwData {
             calendar: self.calendar.clone().map(|(v, _)| Some(v)),
             ambient: self.ambient.clone().map(|(v, _)| Some(v)),
             media: self.media.clone().map(|(v, _)| Some(v)),
+            printer: self.printer.clone().map(|(v, _)| Some(v)),
+            vacuum: self.vacuum.clone().map(|(v, _)| Some(v)),
         }
     }
 
@@ -1582,5 +1714,59 @@ mod tests {
         let ev = &d.calendar(t).unwrap().events;
         assert_eq!(ev.len(), 1);
         assert_eq!(ev[0].title, "good");
+    }
+    #[test]
+    fn printer_and_vacuum_blocks_validate_clamp_and_clear() {
+        let now = Instant::now();
+        let long = "x".repeat(65);
+        let bad = LwSnapshot {
+            printer: Some(Some(LwPrinter {
+                stage: Some(long.clone()),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        assert_eq!(bad.validate().unwrap_err().field, "printer.stage");
+        let bad = LwSnapshot {
+            vacuum: Some(Some(LwVacuum {
+                room: Some(long),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        assert_eq!(bad.validate().unwrap_err().field, "vacuum.room");
+        // Strings such as "unknown" read as null; out-of-range numbers are clamped.
+        let snap: LwSnapshot = serde_json::from_str(
+            r#"{"printer":{"state":"printing","progress_pct":180,"eta_s":"unknown","layer":-3,"nozzle_c":5000},
+                "vacuum":{"state":"cleaning","battery_pct":140,"area_m2":"12.5","error":"unavailable"}}"#,
+        )
+        .unwrap();
+        snap.validate().unwrap();
+        let mut d = LwData::default();
+        d.apply(&snap, now, true);
+        let p = d.printer(now).unwrap();
+        assert_eq!(
+            (p.progress_pct, p.eta_s, p.layer, p.nozzle_c),
+            (Some(100.0), None, Some(0.0), Some(999.0))
+        );
+        let v = d.vacuum(now).unwrap();
+        assert_eq!(
+            (v.battery_pct, v.area_m2, v.error.clone()),
+            (Some(100.0), Some(12.5), None)
+        );
+        // PATCH null clears one block and keeps the other; PUT without it clears too.
+        let clear = LwSnapshot {
+            printer: Some(None),
+            ..Default::default()
+        };
+        d.apply(&clear, now, false);
+        assert!(d.printer(now).is_none() && d.vacuum(now).is_some());
+        d.apply(&LwSnapshot::default(), now, true);
+        assert!(d.vacuum(now).is_none());
+        // 24 h TTL.
+        d.apply(&snap, now, true);
+        let late = now + Duration::from_secs(24 * 3600 + 1);
+        assert!(d.printer(late).is_none() && d.vacuum(late).is_none());
+        assert_eq!(d.ages(now).printer, Some(0));
     }
 }

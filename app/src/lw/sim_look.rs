@@ -13,6 +13,8 @@ use super::scenes::digest::DigestView;
 use super::scenes::dryer::DryerView;
 use super::scenes::energy::EnergyView;
 use super::scenes::night::NightClock;
+use super::scenes::printer::PrinterView;
+use super::scenes::vacuum::VacuumView;
 use super::scenes::washer::{WasherRaw, WasherSm, WasherView};
 use super::scenes::weather::WeatherCtx;
 use super::scenes::{make, render_frame_tone, FrameCtx, Scene, SceneInput};
@@ -224,6 +226,10 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
         "energy" => {
             SceneInput::Energy(EnergyView::from_ref(v["mode"].as_str().unwrap_or("normal")))
         }
+        "printer" => {
+            SceneInput::Printer(PrinterView::from_state(v).unwrap_or_else(PrinterView::demo))
+        }
+        "vacuum" => SceneInput::Vacuum(VacuumView::from_state(v).unwrap_or_else(VacuumView::demo)),
         "banner" => SceneInput::Banner(BannerView::from_ref()),
         "alert" => SceneInput::Alert(AlertView::from_ref(v["n"].as_u64().unwrap_or(0) as usize)),
         "digest" => SceneInput::Digest(DigestView::from_ref()),

@@ -3,8 +3,9 @@
 //!  - P2 playlist: Ride (stub, never) > Laundry (washer not Idle, dryer running, or done-hold 30 min;
 //!    the done-hold alone does not leave Night, it shows as the P1 corner icon) > Night (window or
 //!    `night_force`) > Home. A pinned `lw-<name>` disables P2 switching.
-//!  - Home loop: Weather 20, Almanac 10, Calendar 12, Energy 12, then conditional Air / digest
-//!    10 s each; missing/stale blocks are skipped. Now playing (15 s) follows Weather and Energy
+//!  - Home loop: Weather 20, Almanac 10, Calendar 12, Energy 12, Gallery 20, then conditional
+//!    Printer 12 (any job state, DONE and FAILED cards included), Vacuum 12 (out cleaning, or the dock
+//!    emptying or washing; docked and charging alone do not count), Air / digest 10 s each; missing/stale blocks are skipped. Now playing (15 s) follows Weather and Energy
 //!    while a player is playing. Laundry loop: washer/dryer/split 30 s, Weather 10 s.
 //!  - P0 takeover preempts everything (Night: `bright_k` 0.4). P1 banner 8 s every 60 s; Night:
 //!    corner icon + one amber strip LED at 5%; Ride: none. P3: `insert_next` hook (music start).
@@ -24,6 +25,8 @@ use super::scenes::calendar::CalendarView;
 use super::scenes::digest::DigestView;
 use super::scenes::dryer::DryerView;
 use super::scenes::gallery::GalleryView;
+use super::scenes::printer::PrinterView;
+use super::scenes::vacuum::VacuumView;
 use super::scenes::washer::{WasherRaw, WasherSm, WasherView};
 use super::{LwInputs, LwMode, LwPlaylist, Wall};
 use std::collections::HashMap;
@@ -49,6 +52,8 @@ const ENERGY_S: u64 = 12;
 const COND_S: u64 = 10;
 const NOWPLAYING_S: u64 = 15;
 const GALLERY_S: u64 = 20;
+const PRINTER_S: u64 = 12;
+const VACUUM_S: u64 = 12;
 const LAUNDRY_S: u64 = 30;
 const LAUNDRY_WEATHER_S: u64 = 10;
 const P3_S: u64 = 10;
@@ -412,6 +417,8 @@ pub struct Sched {
     music: bool,
     /// Revision of the gallery image at the last tick (a new one raises P3).
     gal_rev: Option<u64>,
+    /// The printer was printing at the last tick (starting a print raises P3).
+    printing: bool,
     hist_at: Option<Instant>,
     seen: HashMap<String, Instant>,
     banner: Option<Banner>,
@@ -460,6 +467,7 @@ impl Sched {
             p3: None,
             music: false,
             gal_rev: None,
+            printing: false,
             hist_at: None,
             seen: HashMap::new(),
             banner: None,
@@ -530,6 +538,8 @@ impl Sched {
             "digest" => DigestView::from_data(d, now, wall.utc_s).is_some(),
             "nowplaying" => d.media(now).is_some_and(|(m, _)| m.playing()),
             "gallery" => GalleryView::from_data(d).is_some(),
+            "printer" => PrinterView::from_data(d, now, false).is_some(),
+            "vacuum" => VacuumView::from_data(d, now).is_some_and(|v| v.active()),
             _ => true,
         }
     }
@@ -643,8 +653,10 @@ impl Sched {
                     ("energy", ENERGY_S, 4),
                     ("gallery", GALLERY_S, 5),
                     ("nowplaying", NOWPLAYING_S, 6),
-                    ("air", COND_S, 7),
-                    ("digest", COND_S, 8),
+                    ("printer", PRINTER_S, 7),
+                    ("vacuum", VACUUM_S, 8),
+                    ("air", COND_S, 9),
+                    ("digest", COND_S, 10),
                 ] {
                     // The second now-playing slot exists only behind an Energy slot.
                     let ok = if id == "nowplaying" {
@@ -780,6 +792,16 @@ impl Sched {
             self.p3 = None;
         }
         self.gal_rev = gal;
+        let printing = inp
+            .data
+            .printer(now)
+            .is_some_and(|p| p.state.as_deref() == Some("printing"));
+        if printing && !self.printing {
+            self.insert_next("printer");
+        } else if !printing && self.p3 == Some("printer") {
+            self.p3 = None;
+        }
+        self.printing = printing;
         let card = matches!(mode, LwMode::TestCard { until, .. } if now < *until);
         let pin = match mode {
             LwMode::Playlist(p) => *p,
@@ -1615,6 +1637,174 @@ mod tests {
         s.insert_next("nowplaying");
         let stop = inp(&media("idle"), at(t0, 41.0));
         scene_at(&mut s, t0, &stop, 41.0);
+        assert_eq!(s.p3, None);
+    }
+
+    fn printer(state: &str) -> LwSnapshot {
+        LwSnapshot {
+            printer: Some(Some(crate::lw::data::LwPrinter {
+                state: Some(state.into()),
+                progress_pct: Some(40.0),
+                ..Default::default()
+            })),
+            ..LwSnapshot::default()
+        }
+    }
+
+    fn vacuum(state: &str, activity: Option<&str>) -> LwSnapshot {
+        LwSnapshot {
+            vacuum: Some(Some(crate::lw::data::LwVacuum {
+                state: Some(state.into()),
+                activity: activity.map(String::from),
+                ..Default::default()
+            })),
+            ..LwSnapshot::default()
+        }
+    }
+
+    fn cal() -> LwCalendar {
+        LwCalendar {
+            events: vec![LwCalEvent {
+                title: "Later".into(),
+                start: "2026-01-01T15:00:00Z".into(),
+                end: "2026-01-01T16:00:00Z".into(),
+                all_day: false,
+            }],
+        }
+    }
+
+    #[test]
+    fn printer_card_lives_while_the_block_does() {
+        let t0 = Instant::now();
+        let w = wall(12);
+        let s = Sched::new();
+        let avail = |snap: &LwSnapshot| {
+            let i = inp(snap, t0);
+            s.available("printer", t0, &w, &i)
+        };
+        // Every job state shows; finish and failed keep their DONE / FAILED card.
+        for st in ["prepare", "printing", "paused", "finish", "failed"] {
+            assert!(avail(&printer(st)), "{st}");
+        }
+        // No job (or an unknown state) shows nothing.
+        for st in ["idle", "unknown", "slicing", ""] {
+            assert!(!avail(&printer(st)), "{st}");
+        }
+        // finish, then HA sends null: the slot is gone.
+        let mut d = LwData::default();
+        d.apply(&printer("finish"), t0, true);
+        assert!(d.printer(t0).is_some());
+        let clear = LwSnapshot {
+            printer: Some(None),
+            ..LwSnapshot::default()
+        };
+        d.apply(&clear, t0, false);
+        assert!(d.printer(t0).is_none());
+        // Stale after 24 h.
+        let mut d = LwData::default();
+        d.apply(&printer("printing"), t0, true);
+        assert!(d.printer(at(t0, 86_399.0)).is_some());
+        assert!(d.printer(at(t0, 86_401.0)).is_none());
+    }
+
+    #[test]
+    fn vacuum_card_needs_work_to_show() {
+        let t0 = Instant::now();
+        let w = wall(12);
+        let s = Sched::new();
+        let avail = |st: &str, act: Option<&str>| {
+            let i = inp(&vacuum(st, act), t0);
+            s.available("vacuum", t0, &w, &i)
+        };
+        for (st, act, want) in [
+            ("cleaning", Some("segment"), true),
+            ("cleaning", None, true),
+            ("returning", None, true),
+            ("paused", None, true),
+            ("error", None, true),
+            ("docked", Some("charging"), false),
+            ("docked", None, false),
+            ("idle", None, false),
+            ("docked", Some("emptying"), true),
+            ("docked", Some("washing_mop"), true),
+            ("docked", Some("going_wash"), true),
+            ("unknown", None, false),
+        ] {
+            assert_eq!(avail(st, act), want, "{st} {act:?}");
+        }
+        // Gone with a null block.
+        let mut d = LwData::default();
+        d.apply(&vacuum("cleaning", None), t0, true);
+        d.apply(
+            &LwSnapshot {
+                vacuum: Some(None),
+                ..LwSnapshot::default()
+            },
+            t0,
+            false,
+        );
+        assert!(d.vacuum(t0).is_none());
+    }
+
+    #[test]
+    fn printer_and_vacuum_sit_after_gallery_before_air_for_12_s() {
+        let t0 = Instant::now();
+        let mut snap = printer("printing");
+        snap.vacuum = vacuum("cleaning", None).vacuum;
+        snap.air = Some(Some(crate::lw::data::LwAir {
+            indoor_pm25: Some(20.0),
+            ..Default::default()
+        }));
+        let i = inp(&snap, t0);
+        let mut s = Sched::new();
+        // The print is already running at the first tick: its regular slot is the next one anyway.
+        let mut seen: Vec<(&str, u32)> = Vec::new();
+        for k in 0..80 {
+            let id = scene_at(&mut s, t0, &i, f64::from(k));
+            match seen.last_mut() {
+                Some((x, n)) if *x == id => *n += 1,
+                _ => seen.push((id, 1)),
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                ("weather", 20),
+                ("printer", 12),
+                ("vacuum", 12),
+                ("air", 10),
+                ("weather", 20),
+                ("printer", 6)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_print_start_raises_p3_once() {
+        let t0 = Instant::now();
+        let mut snap = LwSnapshot::default();
+        snap.calendar = Some(Some(cal()));
+        let idle = inp(&snap, t0);
+        let mut s = Sched::new();
+        assert_eq!(scene_at(&mut s, t0, &idle, 0.0), "weather");
+        // The print starts mid-weather: it follows the weather, ahead of the calendar, for 10 s.
+        let mut run = snap.clone();
+        run.printer = printer("printing").printer;
+        let on = inp(&run, at(t0, 5.0));
+        assert_eq!(scene_at(&mut s, t0, &on, 5.0), "weather");
+        assert_eq!(scene_at(&mut s, t0, &on, 21.0), "printer");
+        assert_eq!(scene_at(&mut s, t0, &on, 32.0), "calendar");
+        // Paused and printing again: another start, another insert.
+        let mut hold = snap.clone();
+        hold.printer = printer("paused").printer;
+        let off = inp(&hold, at(t0, 33.0));
+        scene_at(&mut s, t0, &off, 33.0);
+        let again = inp(&run, at(t0, 34.0));
+        scene_at(&mut s, t0, &again, 34.0);
+        assert_eq!(s.p3, Some("printer"));
+        // The print ends before it is shown: the insert is dropped.
+        let end = inp(&snap, at(t0, 35.0));
+        scene_at(&mut s, t0, &end, 35.0);
         assert_eq!(s.p3, None);
     }
 

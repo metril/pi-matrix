@@ -111,6 +111,64 @@ async fn patch_merges_and_derives() {
 }
 
 #[tokio::test]
+async fn printer_and_vacuum_blocks_roundtrip_validate_and_clear() {
+    let s = start().await;
+    let t = s.token().await;
+    let before = data_files(&s);
+    let (c, r) = call(
+        &s,
+        &t,
+        Method::PATCH,
+        "/lw/state",
+        Some(json!({
+            "printer": {"state": "printing", "progress_pct": 62, "eta_s": 5400, "layer": 142,
+                "layers": 310, "nozzle_c": 215, "bed_c": 60, "stage": "Printing", "thumb_rev": 3},
+            "vacuum": {"state": "docked", "activity": "emptying", "battery_pct": 80, "room": "unknown"},
+        })),
+    )
+    .await;
+    assert_eq!((c, r["rev"].as_u64()), (200, Some(1)));
+    let (_, g) = call(&s, &t, Method::GET, "/lw/state", None).await;
+    assert_eq!(g["printer"]["state"], "printing");
+    assert_eq!(g["printer"]["thumb_rev"], 3);
+    assert_eq!(g["vacuum"]["activity"], "emptying");
+    assert!(g["vacuum"]["room"].is_null(), "unknown reads as null");
+    assert!(g["ages"]["printer"].is_u64() && g["ages"]["vacuum"].is_u64());
+    // Too long: refused with the field named, nothing stored.
+    let (c, e) = call(
+        &s,
+        &t,
+        Method::PATCH,
+        "/lw/state",
+        Some(json!({"printer": {"state": "printing", "stage": "x".repeat(65)}})),
+    )
+    .await;
+    assert_eq!((c, e["field"].as_str()), (422, Some("printer.stage")));
+    // HA sends null once the entities go unavailable: the block is gone, the other stays.
+    let (c, _) = call(
+        &s,
+        &t,
+        Method::PATCH,
+        "/lw/state",
+        Some(json!({"printer": null})),
+    )
+    .await;
+    assert_eq!(c, 200);
+    let (_, g) = call(&s, &t, Method::GET, "/lw/state", None).await;
+    assert!(g["printer"].is_null() && g["vacuum"]["state"] == "docked");
+    // Both scenes can be pinned with `show`.
+    let (_, cat) = call(&s, &t, Method::GET, "/lw/catalog", None).await;
+    let scenes: Vec<&str> = cat["scenes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    assert!(scenes.contains(&"printer") && scenes.contains(&"vacuum"));
+    assert_eq!(data_files(&s), before, "RAM only");
+}
+
+#[tokio::test]
 async fn control_gating_and_test_card() {
     let s = start().await;
     let t = s.token().await;

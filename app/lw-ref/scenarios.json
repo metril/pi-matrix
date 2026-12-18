@@ -4643,6 +4643,220 @@
     "photo": 2
    },
    "opts": {}
+  },
+  {
+   "id": "printer-62",
+   "scene": "printer",
+   "world": null,
+   "t": 3.1,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3245,
+    "amb": 7245
+   },
+   "state": {
+    "state": "printing",
+    "progress": 62,
+    "eta": 5400,
+    "layer": 192,
+    "layers": 310,
+    "nozzle": 215,
+    "bed": 60
+   },
+   "opts": {}
+  },
+  {
+   "id": "printer-f",
+   "scene": "printer",
+   "world": null,
+   "t": 7.4,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3246,
+    "amb": 7246
+   },
+   "state": {
+    "state": "printing",
+    "progress": 62,
+    "eta": 5400,
+    "layer": 192,
+    "layers": 310,
+    "nozzle": 215,
+    "bed": 60,
+    "unit": "f"
+   },
+   "opts": {}
+  },
+  {
+   "id": "printer-paused",
+   "scene": "printer",
+   "world": null,
+   "t": 3.1,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3247,
+    "amb": 7247
+   },
+   "state": {
+    "state": "paused",
+    "progress": 62,
+    "eta": 5400,
+    "layer": 192,
+    "layers": 310,
+    "nozzle": 215,
+    "bed": 60
+   },
+   "opts": {}
+  },
+  {
+   "id": "printer-prep",
+   "scene": "printer",
+   "world": null,
+   "t": 2,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3248,
+    "amb": 7248
+   },
+   "state": {
+    "state": "prepare",
+    "progress": 0,
+    "eta": null,
+    "layer": null,
+    "layers": null,
+    "nozzle": 140,
+    "bed": 35,
+    "stage": "Heatbed preheating"
+   },
+   "opts": {}
+  },
+  {
+   "id": "printer-done",
+   "scene": "printer",
+   "world": null,
+   "t": 5,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3249,
+    "amb": 7249
+   },
+   "state": {
+    "state": "finish",
+    "progress": 100,
+    "eta": 0,
+    "layer": 310,
+    "layers": 310,
+    "nozzle": 30,
+    "bed": 28
+   },
+   "opts": {}
+  },
+  {
+   "id": "printer-fail",
+   "scene": "printer",
+   "world": null,
+   "t": 5,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3250,
+    "amb": 7250
+   },
+   "state": {
+    "state": "failed",
+    "progress": 41,
+    "eta": null,
+    "layer": 127,
+    "layers": 310,
+    "nozzle": 20,
+    "bed": 20,
+    "error": "Filament ran out"
+   },
+   "opts": {}
+  },
+  {
+   "id": "vacuum-clean",
+   "scene": "vacuum",
+   "world": null,
+   "t": 4.5,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3251,
+    "amb": 7251
+   },
+   "state": {
+    "state": "cleaning",
+    "activity": "segment",
+    "battery": 76,
+    "area": 18,
+    "min": 26,
+    "progress": 58,
+    "room": "Kitchen"
+   },
+   "opts": {}
+  },
+  {
+   "id": "vacuum-return",
+   "scene": "vacuum",
+   "world": null,
+   "t": 6,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3252,
+    "amb": 7252
+   },
+   "state": {
+    "state": "returning",
+    "activity": null,
+    "battery": 41,
+    "area": 18,
+    "min": 26,
+    "progress": 100,
+    "room": "Kitchen"
+   },
+   "opts": {}
+  },
+  {
+   "id": "vacuum-dock",
+   "scene": "vacuum",
+   "world": null,
+   "t": 3,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3253,
+    "amb": 7253
+   },
+   "state": {
+    "state": "docked",
+    "activity": "emptying",
+    "battery": 64,
+    "area": 112,
+    "min": 74,
+    "progress": 100,
+    "room": null
+   },
+   "opts": {}
+  },
+  {
+   "id": "vacuum-err",
+   "scene": "vacuum",
+   "world": null,
+   "t": 8,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3254,
+    "amb": 7254
+   },
+   "state": {
+    "state": "error",
+    "activity": null,
+    "battery": 76,
+    "area": 18,
+    "min": 26,
+    "progress": 58,
+    "room": "Kitchen",
+    "error": "Main brush jammed"
+   },
+   "opts": {}
   }
  ]
 }
