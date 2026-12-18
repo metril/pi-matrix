@@ -1086,6 +1086,12 @@ export interface components {
              */
             auto_levels: boolean;
             /**
+             * Format: double
+             * @description How much of the auto-contrast stretch is applied (0-1, default 1).
+             * @default 1
+             */
+            auto_levels_strength: number;
+            /**
              * Format: int32
              * @description How much the bar fill is darkened (0-80 %, default 40).
              * @default 40
@@ -1096,6 +1102,24 @@ export interface components {
              * @default blur
              */
             bar_fill: components["schemas"]["LwBarFill"];
+            /**
+             * Format: double
+             * @description OKLab lightness offset (-0.2 to 0.2, default 0).
+             * @default 0
+             */
+            brightness: number;
+            /**
+             * Format: int32
+             * @description Adaptive palette size (8-64, default 24); the fixed palette ignores it.
+             * @default 24
+             */
+            colors: number;
+            /**
+             * Format: double
+             * @description Contrast around mid lightness (0.5-1.5, default 1).
+             * @default 1
+             */
+            contrast: number;
             /** @default bayer */
             dither: components["schemas"]["LwDither"];
             /**
@@ -1121,6 +1145,12 @@ export interface components {
              * @default auto
              */
             focus: components["schemas"]["LwFocus"];
+            /**
+             * Format: double
+             * @description Soft knee on the brightest tones (0-1, default 0).
+             * @default 0
+             */
+            highlight_rolloff: number;
             /**
              * @description Landscape photos: centre crop to 2:1, or fit whole.
              * @default crop
@@ -1163,10 +1193,34 @@ export interface components {
             portrait_crop_aspect: components["schemas"]["LwCropAspect"];
             /**
              * Format: double
+             * @description Chroma scale on top of the tone curve (0-2, default 1).
+             * @default 1
+             */
+            saturation: number;
+            /**
+             * Format: double
              * @description Shadow-lift exponent (0.4-1.0, default 0.85; lower lifts shadows more).
              * @default 0.85
              */
             shadow_gamma: number;
+            /**
+             * Format: double
+             * @description Unsharp mask before quantising (0-1, default 0.3).
+             * @default 0.3
+             */
+            sharpen: number;
+            /**
+             * Format: double
+             * @description Green to magenta shift (-1 to 1, default 0).
+             * @default 0
+             */
+            tint: number;
+            /**
+             * Format: double
+             * @description Blue to yellow shift (-1 to 1, default 0).
+             * @default 0
+             */
+            warmth: number;
         };
         LwGarage: {
             /** @default  */
@@ -1536,13 +1590,18 @@ export interface components {
              * @description Gallery treatment. Omitted from settings.json while default.
              * @default {
              *       "auto_levels": true,
+             *       "auto_levels_strength": 1,
              *       "bar_darken": 40,
              *       "bar_fill": "blur",
+             *       "brightness": 0,
+             *       "colors": 24,
+             *       "contrast": 1,
              *       "dither": "bayer",
              *       "dither_strength": 1,
              *       "floor_day": 0.4,
              *       "floor_night": 0.2,
              *       "focus": "auto",
+             *       "highlight_rolloff": 0,
              *       "landscape": "crop",
              *       "landscape_threshold": 1.2,
              *       "min_hold_s": 0,
@@ -1551,7 +1610,11 @@ export interface components {
              *       "palette": "adaptive",
              *       "portrait": "crop_fit",
              *       "portrait_crop_aspect": "1:1",
-             *       "shadow_gamma": 0.85
+             *       "saturation": 1,
+             *       "shadow_gamma": 0.85,
+             *       "sharpen": 0.3,
+             *       "tint": 0,
+             *       "warmth": 0
              *     }
              */
             gallery: components["schemas"]["LwGallery"];

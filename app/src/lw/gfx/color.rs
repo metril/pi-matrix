@@ -245,6 +245,38 @@ pub fn floor_color(r: u8, g: u8, b: u8, lm: f64, boost: f64, spread: f64) -> u32
 }
 
 /// OKLab (`lm`, `a`, `bb`) to packed sRGB, shrinking chroma until it fits the gamut.
+fn oklab_try(lm: f64, a: f64, bb: f64, k: f64) -> Option<u32> {
+    let (aa, b2) = (a * k, bb * k);
+    let mut l_ = lm + 0.3963377774 * aa + 0.2158037573 * b2;
+    let mut m_ = lm - 0.1055613458 * aa - 0.0638541728 * b2;
+    let mut s_ = lm - 0.0894841775 * aa - 1.291485548 * b2;
+    l_ = l_ * l_ * l_;
+    m_ = m_ * m_ * m_;
+    s_ = s_ * s_ * s_;
+    let rr = 4.0767416621 * l_ - 3.3077115913 * m_ + 0.2309699292 * s_;
+    let gg = -1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_;
+    let b3 = -0.0041960863 * l_ - 0.7034186147 * m_ + 1.707614701 * s_;
+    let ok = |v: f64| (-0.0005..=1.0005).contains(&v);
+    (ok(rr) && ok(gg) && ok(b3)).then(|| (lin_srgb(rr) << 16) | (lin_srgb(gg) << 8) | lin_srgb(b3))
+}
+
+/// Largest chroma scale in 0..=1 that fits the sRGB gamut (bisection), for boosted chroma.
+fn oklab_pack_fit(lm: f64, a: f64, bb: f64) -> Option<u32> {
+    if let Some(c) = oklab_try(lm, a, bb, 1.0) {
+        return Some(c);
+    }
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..12 {
+        let mid = (lo + hi) / 2.0;
+        if oklab_try(lm, a, bb, mid).is_some() {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    oklab_try(lm, a, bb, lo)
+}
+
 fn oklab_pack(lm: f64, a: f64, bb: f64) -> Option<u32> {
     let mut k = 1.0;
     for _ in 0..10 {
@@ -268,8 +300,8 @@ fn oklab_pack(lm: f64, a: f64, bb: f64) -> Option<u32> {
 }
 
 /// Photo tone curve in OKLab: `L' = f + (1-f) L^gamma` (never below `L`), chroma scaled by
-/// `L'/L` but at most 1.15 so lifted shadows stay coloured without a boost. Packed 0xRRGGBB.
-pub fn tone_color(r: u8, g: u8, b: u8, f: f64, gamma: f64) -> u32 {
+/// `L'/L` but at most 1.15 so lifted shadows stay coloured without a boost, then times `sat` (gamut-clamped). Packed 0xRRGGBB.
+pub fn tone_color(r: u8, g: u8, b: u8, f: f64, gamma: f64, sat: f64) -> u32 {
     let (rl, gl, bl) = (srgb_lin(r), srgb_lin(g), srgb_lin(b));
     let l = m::cbrt(0.4122214708 * rl + 0.5363325363 * gl + 0.0514459929 * bl);
     let mm = m::cbrt(0.2119034982 * rl + 0.6806995451 * gl + 0.1073969566 * bl);
@@ -278,8 +310,13 @@ pub fn tone_color(r: u8, g: u8, b: u8, f: f64, gamma: f64) -> u32 {
     let a = 1.9779984951 * l - 2.428592205 * mm + 0.4505937099 * s;
     let bb = 0.0259040371 * l + 0.7827717662 * mm - 0.808675766 * s;
     let lp = (f + (1.0 - f) * m::pow(ll.clamp(0.0, 1.0), gamma)).max(ll);
-    let sc = if ll > 1e-6 { (lp / ll).min(1.15) } else { 1.15 };
-    oklab_pack(lp, a * sc, bb * sc).unwrap_or_else(|| pack(r, g, b))
+    let sc = if ll > 1e-6 { (lp / ll).min(1.15) } else { 1.15 } * sat;
+    let pk = if sat > 1.0 {
+        oklab_pack_fit
+    } else {
+        oklab_pack
+    };
+    pk(lp, a * sc, bb * sc).unwrap_or_else(|| pack(r, g, b))
 }
 
 /// Photo tone for one frame, see `tone_color`.
@@ -287,6 +324,8 @@ pub fn tone_color(r: u8, g: u8, b: u8, f: f64, gamma: f64) -> u32 {
 pub struct PhotoTone {
     pub f: f64,
     pub gamma: f64,
+    /// Chroma scale (1 = the curve's own).
+    pub sat: f64,
 }
 
 impl Default for PhotoTone {
@@ -294,6 +333,7 @@ impl Default for PhotoTone {
         Self {
             f: 0.30,
             gamma: 0.7,
+            sat: 1.0,
         }
     }
 }
@@ -301,14 +341,15 @@ impl Default for PhotoTone {
 /// Applies the photo tone curve to every lit pixel (exact black, the transition ground, stays).
 /// Shares `memo` with `floor_pass`; a tagged `spread` keeps the two tables apart.
 pub fn tone_pass(fb: &mut [u8], t: PhotoTone, memo: &mut FloorMemo) {
-    if t.f.is_nan() || (t.f <= 0.0 && t.gamma >= 1.0) {
+    if t.f.is_nan() || (t.f <= 0.0 && t.gamma >= 1.0 && t.sat == 1.0) {
         return;
     }
-    if memo.v != t.f || memo.boost != t.gamma || memo.spread != TONE_TAG {
+    let tag = TONE_TAG - t.sat;
+    if memo.v != t.f || memo.boost != t.gamma || memo.spread != tag {
         memo.tab.fill((EMPTY, 0));
         memo.v = t.f;
         memo.boost = t.gamma;
-        memo.spread = TONE_TAG;
+        memo.spread = tag;
     }
     for px in fb.as_chunks_mut::<3>().0.iter_mut() {
         let (r, g, b) = (px[0], px[1], px[2]);
@@ -318,7 +359,7 @@ pub fn tone_pass(fb: &mut [u8], t: PhotoTone, memo: &mut FloorMemo) {
         let key = pack(r, g, b);
         let slot = &mut memo.tab[(key.wrapping_mul(0x9E37_79B1) >> (32 - MEMO_BITS)) as usize];
         if slot.0 != key {
-            *slot = (key, tone_color(r, g, b, t.f, t.gamma));
+            *slot = (key, tone_color(r, g, b, t.f, t.gamma, t.sat));
         }
         let o = slot.1;
         px[0] = (o >> 16) as u8;
@@ -401,22 +442,20 @@ mod tests {
     fn tone_lifts_shadows_in_order_keeps_highlights_and_black() {
         let l = |c: u32| light_of([(c >> 16) as u8, (c >> 8) as u8, c as u8]);
         let (dark, mid, hi) = (
-            l(tone_color(10, 10, 10, 0.30, 0.7)),
-            l(tone_color(80, 80, 80, 0.30, 0.7)),
-            l(tone_color(250, 250, 250, 0.30, 0.7)),
+            l(tone_color(10, 10, 10, 0.30, 0.7, 1.0)),
+            l(tone_color(80, 80, 80, 0.30, 0.7, 1.0)),
+            l(tone_color(250, 250, 250, 0.30, 0.7, 1.0)),
         );
         assert!(dark > light_of([10, 10, 10]) + 0.2);
         assert!(dark < mid && mid < hi);
         assert!(hi > 0.97);
         // Never darker than the source, and a higher floor lifts more.
-        assert!(l(tone_color(60, 40, 40, 0.45, 0.7)) > l(tone_color(60, 40, 40, 0.30, 0.7)));
-        assert!(l(tone_color(60, 40, 40, 0.0, 1.0)) + 0.01 >= light_of([60, 40, 40]));
-        let mut fb = [0u8, 0, 0, 10, 10, 10];
-        tone_pass(
-            &mut fb,
-            PhotoTone { f: 0.3, gamma: 0.7 },
-            &mut FloorMemo::new(),
+        assert!(
+            l(tone_color(60, 40, 40, 0.45, 0.7, 1.0)) > l(tone_color(60, 40, 40, 0.30, 0.7, 1.0))
         );
+        assert!(l(tone_color(60, 40, 40, 0.0, 1.0, 1.0)) + 0.01 >= light_of([60, 40, 40]));
+        let mut fb = [0u8, 0, 0, 10, 10, 10];
+        tone_pass(&mut fb, PhotoTone::default(), &mut FloorMemo::new());
         assert_eq!(fb[..3], [0, 0, 0]);
         assert!(fb[3] > 40);
     }
@@ -428,8 +467,30 @@ mod tests {
             r.max(g).max(b) - r.min(g).min(b)
         };
         // A dark saturated colour comes out coloured, not grey and not boosted past 1.15.
-        let o = tone_color(40, 10, 10, 0.30, 0.7);
+        let o = tone_color(40, 10, 10, 0.30, 0.7, 1.0);
         assert!(chroma(o) > 5.0);
+    }
+
+    #[test]
+    fn saturation_scales_chroma_monotonic_in_range_and_identity_at_1() {
+        let ch = |c: u32| {
+            let [r, g, b] = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
+            let l = to_lab([r, g, b]);
+            l[1].hypot(l[2])
+        };
+        let mut last = -1.0;
+        for s in [0.0, 0.5, 1.0, 1.5, 2.0] {
+            let c = ch(tone_color(150, 90, 60, 0.30, 0.7, s));
+            assert!(c >= last * 0.95, "{s}: {c} {last}");
+            last = c;
+        }
+        assert!(
+            ch(tone_color(150, 90, 60, 0.30, 0.7, 0.0))
+                < 0.2 * ch(tone_color(150, 90, 60, 0.30, 0.7, 1.0))
+        );
+        assert!(last > ch(tone_color(150, 90, 60, 0.30, 0.7, 1.0)));
+        // Saturated input stays in gamut at 2x.
+        let _ = tone_color(255, 0, 0, 0.30, 0.7, 2.0);
     }
 
     #[test]

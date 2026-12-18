@@ -912,6 +912,24 @@ pub struct LwGallery {
     pub floor_day: f64,
     /// Lightness floor by night (OKLab L, 0-0.6, default 0.20).
     pub floor_night: f64,
+    /// OKLab lightness offset (-0.2 to 0.2, default 0).
+    pub brightness: f64,
+    /// Contrast around mid lightness (0.5-1.5, default 1).
+    pub contrast: f64,
+    /// Chroma scale on top of the tone curve (0-2, default 1).
+    pub saturation: f64,
+    /// Blue to yellow shift (-1 to 1, default 0).
+    pub warmth: f64,
+    /// Green to magenta shift (-1 to 1, default 0).
+    pub tint: f64,
+    /// Unsharp mask before quantising (0-1, default 0.3).
+    pub sharpen: f64,
+    /// Adaptive palette size (8-64, default 24); the fixed palette ignores it.
+    pub colors: u8,
+    /// How much of the auto-contrast stretch is applied (0-1, default 1).
+    pub auto_levels_strength: f64,
+    /// Soft knee on the brightest tones (0-1, default 0).
+    pub highlight_rolloff: f64,
 }
 
 impl Default for LwGallery {
@@ -934,6 +952,15 @@ impl Default for LwGallery {
             shadow_gamma: 0.85,
             floor_day: 0.40,
             floor_night: 0.20,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            warmth: 0.0,
+            tint: 0.0,
+            sharpen: 0.3,
+            colors: 24,
+            auto_levels_strength: 1.0,
+            highlight_rolloff: 0.0,
         }
     }
 }
@@ -971,6 +998,23 @@ impl LwGallery {
             if !(v.is_finite() && (0.0..=0.6).contains(&v)) {
                 return Err(FieldError::new(f, "must be 0 to 0.6"));
             }
+        }
+        for (f, v, lo, hi) in [
+            ("brightness", self.brightness, -0.2, 0.2),
+            ("contrast", self.contrast, 0.5, 1.5),
+            ("saturation", self.saturation, 0.0, 2.0),
+            ("warmth", self.warmth, -1.0, 1.0),
+            ("tint", self.tint, -1.0, 1.0),
+            ("sharpen", self.sharpen, 0.0, 1.0),
+            ("auto_levels_strength", self.auto_levels_strength, 0.0, 1.0),
+            ("highlight_rolloff", self.highlight_rolloff, 0.0, 1.0),
+        ] {
+            if !(v.is_finite() && (lo..=hi).contains(&v)) {
+                return Err(FieldError::new(f, &format!("must be {lo} to {hi}")));
+            }
+        }
+        if !(8..=64).contains(&self.colors) {
+            return Err(FieldError::new("colors", "must be 8 to 64"));
         }
         Ok(())
     }
@@ -1344,6 +1388,16 @@ mod tests {
         assert!(j.contains("\"portrait\":\"skip\"") && j.contains("shadow_gamma"));
         assert!(j.contains("\"auto_levels\":false"));
         assert!(LwGallery::default().auto_levels);
+        // Fine-tuning ranges: the ends are valid, defaults are omitted.
+        let mut t = LwSettings::default();
+        (t.gallery.brightness, t.gallery.contrast) = (-0.2, 1.5);
+        (t.gallery.saturation, t.gallery.colors) = (0.0, 64);
+        (t.gallery.warmth, t.gallery.tint) = (1.0, -1.0);
+        (t.gallery.sharpen, t.gallery.highlight_rolloff) = (1.0, 1.0);
+        t.gallery.auto_levels_strength = 0.0;
+        t.validate().unwrap();
+        t.gallery.colors = 8;
+        t.validate().unwrap();
         let back: LwSettings = serde_json::from_str(&j).unwrap();
         assert_eq!(back.gallery, s.gallery);
         for (f, set) in [
@@ -1365,6 +1419,18 @@ mod tests {
             ("gallery.min_hold_s", |g| g.min_hold_s = 3601),
             ("gallery.motion_speed", |g| g.motion_speed = 0.1),
             ("gallery.motion_speed", |g| g.motion_speed = 5.0),
+            ("gallery.brightness", |g| g.brightness = 0.3),
+            ("gallery.contrast", |g| g.contrast = 0.4),
+            ("gallery.saturation", |g| g.saturation = 2.1),
+            ("gallery.warmth", |g| g.warmth = -1.1),
+            ("gallery.tint", |g| g.tint = f64::NAN),
+            ("gallery.sharpen", |g| g.sharpen = 1.1),
+            ("gallery.colors", |g| g.colors = 7),
+            ("gallery.colors", |g| g.colors = 65),
+            ("gallery.auto_levels_strength", |g| {
+                g.auto_levels_strength = -0.1
+            }),
+            ("gallery.highlight_rolloff", |g| g.highlight_rolloff = 2.0),
         ] {
             let mut s = LwSettings::default();
             set(&mut s.gallery);

@@ -376,7 +376,7 @@ pub fn quant_photo(f: &[f32], pal: Vec<Rgb>, dither: LwDither, strength: f64) ->
 pub fn quant_gallery(f: &[f32], o: LwGallery) -> Indexed {
     let pal = match o.palette {
         LwPalette::Fixed => MASTER.to_vec(),
-        LwPalette::Adaptive => kmeans_pal(f, 24),
+        LwPalette::Adaptive => kmeans_pal(f, usize::from(o.colors)),
     };
     quant_photo(f, pal, o.dither, o.dither_strength)
 }
@@ -579,6 +579,11 @@ const MAX_GAIN: f32 = 3.0;
 /// Per-photo contrast stretch: OKLab L between its 1st and 99th percentile goes to 0..1 with the
 /// gain capped at 3x (a flat photo is left alone). Chroma is kept.
 pub fn auto_levels(f: &mut [f32]) {
+    auto_levels_by(f, 1.0);
+}
+
+/// `auto_levels` blended with the untouched lightness by `strength` (0..1).
+pub fn auto_levels_by(f: &mut [f32], strength: f32) {
     let n = f.len() / 3;
     if n == 0 {
         return;
@@ -603,21 +608,92 @@ pub fn auto_levels(f: &mut [f32]) {
         return;
     }
     let span = (hi - lo).max(1.0 / MAX_GAIN);
-    remap_l(f, |l| ((l - lo) / span).clamp(0.0, 1.0));
+    remap_l(f, |l| {
+        let m = ((l - lo) / span).clamp(0.0, 1.0);
+        if strength >= 1.0 {
+            m
+        } else {
+            l + strength * (m - l)
+        }
+    });
+}
+
+/// Brightness, contrast, warmth, tint and highlight roll-off in one OKLab pass.
+fn grade(f: &mut [f32], o: &LwGallery) {
+    let (br, ct) = (o.brightness as f32, o.contrast as f32);
+    let (wa, ti) = (o.warmth as f32 * 0.03, o.tint as f32 * 0.03);
+    let ro = o.highlight_rolloff as f32;
+    remap_lab(f, |l, a, b| {
+        let mut l = l;
+        if br != 0.0 || ct != 1.0 {
+            l = ((l - 0.5) * ct + 0.5 + br).clamp(0.0, 1.0);
+        }
+        l = knee(l, ro);
+        (l, a + ti, b + wa)
+    });
+}
+
+/// Soft knee above L 0.85: the top 0.15 is compressed by `ro` (0 = identity, never decreasing).
+pub fn knee(l: f32, ro: f32) -> f32 {
+    if ro <= 0.0 || l <= 0.85 {
+        return l;
+    }
+    let x = ((l - 0.85) / 0.15).min(1.0);
+    0.85 + 0.15 * x * (1.0 - ro * x / 2.0)
+}
+
+/// 3x3 `[1 2 1]` unsharp mask of a gallery frame, `amount` 0..1 (scaled to 1.5x gain).
+pub fn sharpen(f: &mut [f32], amount: f32) {
+    if amount <= 0.0 || f.len() != GAL_W * GAL_H * 3 {
+        return;
+    }
+    let src = f.to_vec();
+    let k = amount * 1.5;
+    let w = [1.0f32, 2.0, 1.0];
+    for y in 0..GAL_H {
+        for x in 0..GAL_W {
+            for c in 0..3 {
+                let (mut acc, mut ws) = (0.0f32, 0.0f32);
+                for (dy, wy) in w.iter().enumerate() {
+                    let yy = (y + dy).saturating_sub(1).min(GAL_H - 1);
+                    for (dx, wx) in w.iter().enumerate() {
+                        let xx = (x + dx).saturating_sub(1).min(GAL_W - 1);
+                        acc += src[(yy * GAL_W + xx) * 3 + c] * wy * wx;
+                        ws += wy * wx;
+                    }
+                }
+                let i = (y * GAL_W + x) * 3 + c;
+                f[i] = (src[i] + k * (src[i] - acc / ws)).clamp(0.0, 255.0);
+            }
+        }
+    }
 }
 
 /// The stored float source to its treated image: optional auto-levels, quantisation, and no
 /// pure-black palette entry (the photo tone pass leaves exact black alone).
 pub fn treat_src(src: &[f32], o: LwGallery) -> Indexed {
-    let mut st;
-    let f = if o.auto_levels {
-        st = src.to_vec();
-        auto_levels(&mut st);
-        &st[..]
-    } else {
-        src
-    };
-    let mut q = quant_gallery(f, o);
+    let mut st = src.to_vec();
+    if o.auto_levels && o.auto_levels_strength > 0.0 {
+        auto_levels_by(&mut st, o.auto_levels_strength as f32);
+    }
+    let d = LwGallery::default();
+    if (
+        o.brightness,
+        o.contrast,
+        o.warmth,
+        o.tint,
+        o.highlight_rolloff,
+    ) != (
+        d.brightness,
+        d.contrast,
+        d.warmth,
+        d.tint,
+        d.highlight_rolloff,
+    ) {
+        grade(&mut st, &o);
+    }
+    sharpen(&mut st, o.sharpen as f32);
+    let mut q = quant_gallery(&st, o);
     for c in &mut q.pal {
         if *c == [0, 0, 0] {
             *c = [1, 1, 1];
@@ -629,6 +705,12 @@ pub fn treat_src(src: &[f32], o: LwGallery) -> Indexed {
 /// Maps the OKLab lightness of every pixel through `map` (chroma kept).
 #[allow(clippy::excessive_precision)]
 fn remap_l(f: &mut [f32], map: impl Fn(f32) -> f32) {
+    remap_lab(f, |l, a, b| (map(l), a, b));
+}
+
+/// Maps the OKLab (L, a, b) of every pixel through `map`.
+#[allow(clippy::excessive_precision)]
+fn remap_lab(f: &mut [f32], map: impl Fn(f32, f32, f32) -> (f32, f32, f32)) {
     for c in f.chunks_mut(3) {
         let (r, g, b) = (srgb_to_lin(c[0]), srgb_to_lin(c[1]), srgb_to_lin(c[2]));
         let l = (0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_99 * b).cbrt();
@@ -637,7 +719,7 @@ fn remap_l(f: &mut [f32], map: impl Fn(f32) -> f32) {
         let ll = 0.210_454_26 * l + 0.793_617_8 * mm - 0.004_072_047 * s;
         let a = 1.977_998_5 * l - 2.428_592_2 * mm + 0.450_593_7 * s;
         let bb = 0.025_904_037 * l + 0.782_771_77 * mm - 0.808_675_77 * s;
-        let lp = map(ll);
+        let (lp, a, bb) = map(ll, a, bb);
         let l_ = (lp + 0.396_337_78 * a + 0.215_803_76 * bb).powi(3);
         let m_ = (lp - 0.105_561_346 * a - 0.063_854_17 * bb).powi(3);
         let s_ = (lp - 0.089_484_18 * a - 1.291_485_5 * bb).powi(3);
@@ -814,6 +896,16 @@ fn treat_key(o: &LwGallery) -> u64 {
             o.bar_darken,
             o.focus,
             o.auto_levels,
+            (
+                o.brightness.to_bits(),
+                o.contrast.to_bits(),
+                o.warmth.to_bits(),
+                o.tint.to_bits(),
+                o.highlight_rolloff.to_bits(),
+                o.sharpen.to_bits(),
+                o.colors,
+                o.auto_levels_strength.to_bits(),
+            ),
         )
     )
     .hash(&mut h);
@@ -1723,6 +1815,181 @@ mod tests {
         assert_eq!(q.pop().map(|j| (j.0, j.1)), Some((Slot::Gallery, 2)));
         q.stop();
         assert!(q.pop().is_none());
+    }
+
+    fn mean_l(f: &[f32]) -> f32 {
+        f.chunks(3).map(oklab_l).sum::<f32>() / (f.len() / 3) as f32
+    }
+
+    fn ramp() -> Vec<f32> {
+        (0..GAL_W * GAL_H)
+            .flat_map(|i| {
+                let v = (i % GAL_W) as f32 / (GAL_W - 1) as f32 * 255.0;
+                [v, v * 0.8, v * 0.6]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn grade_transforms_are_monotonic_in_range_and_identity_at_default() {
+        let base = ramp();
+        let run = |o: LwGallery| {
+            let mut f = base.clone();
+            grade(&mut f, &o);
+            f
+        };
+        let d = LwGallery::default();
+        // Brightness and contrast move mean lightness in order; ranges stay valid.
+        let mut last = -1.0;
+        for b in [-0.2, -0.1, 0.0, 0.1, 0.2] {
+            let f = run(LwGallery { brightness: b, ..d });
+            assert!(f.iter().all(|v| (0.0..=255.0).contains(v)));
+            let m = mean_l(&f);
+            assert!(m > last);
+            last = m;
+        }
+        let spread = |f: &[f32]| {
+            let l: Vec<f32> = f.chunks(3).map(oklab_l).collect();
+            l[l.len() - 1] - l[0]
+        };
+        assert!(
+            spread(&run(LwGallery { contrast: 1.5, ..d }))
+                > spread(&run(LwGallery { contrast: 0.5, ..d }))
+        );
+        // Warmth raises red over blue; tint moves green against red/blue.
+        let rb = |f: &[f32]| f[3 * 60] - f[3 * 60 + 2];
+        assert!(
+            rb(&run(LwGallery { warmth: 1.0, ..d })) > rb(&run(LwGallery { warmth: -1.0, ..d }))
+        );
+        let g = |f: &[f32]| f[3 * 60 + 1] - (f[3 * 60] + f[3 * 60 + 2]) / 2.0;
+        assert!(g(&run(LwGallery { tint: 1.0, ..d })) < g(&run(LwGallery { tint: -1.0, ..d })));
+        // Roll-off: non-decreasing, identity below the knee and at 0, compresses the top.
+        let mut p = 0.0;
+        for i in 0..=100 {
+            let o = knee(i as f32 / 100.0, 0.7);
+            assert!(o >= p);
+            p = o;
+        }
+        assert_eq!(knee(0.8, 1.0), 0.8);
+        assert_eq!(knee(0.95, 0.0), 0.95);
+        assert!(knee(1.0, 1.0) < 1.0 && knee(1.0, 1.0) >= knee(1.0, 0.5) - 0.1);
+        // Default settings leave the pixels untouched (sharpen aside).
+        let o = LwGallery { sharpen: 0.0, ..d };
+        let src = ramp();
+        assert_eq!(treat_src(&src, o), {
+            let mut q = quant_gallery(
+                &{
+                    let mut st = src.clone();
+                    auto_levels(&mut st);
+                    st
+                },
+                o,
+            );
+            for c in &mut q.pal {
+                if *c == [0, 0, 0] {
+                    *c = [1, 1, 1];
+                }
+            }
+            q
+        });
+    }
+
+    #[test]
+    fn sharpen_is_identity_at_zero_flat_safe_and_raises_edges() {
+        let mut f = vec![90f32; GAL_W * GAL_H * 3];
+        let g = f.clone();
+        sharpen(&mut f, 1.0);
+        assert_eq!(f, g);
+        let mut e = g.clone();
+        for i in 0..GAL_H {
+            for x in GAL_W / 2..GAL_W {
+                for c in 0..3 {
+                    e[(i * GAL_W + x) * 3 + c] = 200.0;
+                }
+            }
+        }
+        let mut z = e.clone();
+        sharpen(&mut z, 0.0);
+        assert_eq!(z, e);
+        let at = |f: &[f32]| f[(5 * GAL_W + GAL_W / 2) * 3];
+        let (mut a, mut b) = (e.clone(), e.clone());
+        sharpen(&mut a, 0.3);
+        sharpen(&mut b, 1.0);
+        assert!(at(&b) > at(&a) && at(&a) > at(&e));
+        assert!(b.iter().all(|v| (0.0..=255.0).contains(v)));
+    }
+
+    #[test]
+    fn colors_and_auto_levels_strength_shape_the_treatment() {
+        let src = ramp();
+        let d = LwGallery::default();
+        for k in [8u8, 40, 64] {
+            let q = treat_src(&src, LwGallery { colors: k, ..d });
+            assert!(q.pal.len() <= usize::from(k) + 1 && q.pal.len() > 1);
+        }
+        let fx = treat_src(
+            &src,
+            LwGallery {
+                palette: LwPalette::Fixed,
+                colors: 8,
+                ..d
+            },
+        );
+        assert_eq!(fx.pal.len(), MASTER.len());
+        let mut dim: Vec<f32> = ramp().iter().map(|v| v * 0.4 + 40.0).collect();
+        let (mut a, mut b) = (dim.clone(), dim.clone());
+        auto_levels_by(&mut a, 0.5);
+        auto_levels_by(&mut b, 1.0);
+        auto_levels_by(&mut dim, 1.0);
+        assert_eq!(b, dim);
+        assert!(mean_l(&a) < mean_l(&b) + 1.0);
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn only_treatment_settings_retreat() {
+        let st = ImageStore::default();
+        let d = LwGallery::default();
+        for o in [
+            LwGallery {
+                brightness: 0.1,
+                ..d
+            },
+            LwGallery { contrast: 1.2, ..d },
+            LwGallery { warmth: 0.5, ..d },
+            LwGallery { tint: -0.5, ..d },
+            LwGallery { sharpen: 0.8, ..d },
+            LwGallery { colors: 32, ..d },
+            LwGallery {
+                auto_levels_strength: 0.4,
+                ..d
+            },
+            LwGallery {
+                highlight_rolloff: 0.6,
+                ..d
+            },
+        ] {
+            assert!(st.set_gallery_opts(o), "{o:?}");
+            assert!(st.set_gallery_opts(d));
+        }
+        // Display-time: tone curve settings never re-treat.
+        for o in [
+            LwGallery {
+                saturation: 1.5,
+                ..d
+            },
+            LwGallery {
+                shadow_gamma: 0.6,
+                ..d
+            },
+            LwGallery {
+                floor_day: 0.5,
+                ..d
+            },
+        ] {
+            assert!(!st.set_gallery_opts(o), "{o:?}");
+            assert!(!st.set_gallery_opts(d));
+        }
     }
 
     #[test]
