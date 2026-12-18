@@ -6,12 +6,6 @@ import { Fold } from './Fold';
 
 type P = { lw: LwSettings; setLw: (v: LwSettings) => void; unit: string };
 
-const PANEL = [
-  ['display_black_l', 'Panel black level', 0, 0.4, 0.01, 0.12],
-  ['reflectance', 'Panel reflectance', 0, 0.3, 0.01, 0.05],
-  ['peak', 'Panel peak', 0.3, 1, 0.05, 1],
-] as const;
-
 const TONE = [
   ['brightness', 'Photo brightness', -0.2, 0.2, 0.01, 0],
   ['contrast', 'Photo contrast', 0.5, 1.5, 0.05, 1],
@@ -92,31 +86,13 @@ export function Tone({ lw, setLw, unit }: P) {
     <Fold title="Gallery: Colour and tone" open>
       <div class="pad">
         <div class="lwprev"><GalleryPreview k={JSON.stringify(g)} /></div>
-        <Select label="Photo style" value={g.style ?? 'pixel_art'} onChange={(e) => void setG({ style: e.currentTarget.value as 'pixel_art' | 'faithful' })} helper="Pixel art uses a palette and dither. Faithful keeps full colour and adapts the tone curve to the panel and room light.">
-          <option value="pixel_art">Pixel art</option>
-          <option value="faithful">Faithful</option>
-        </Select>
-        {g.style === 'faithful' ? (
-          <>
-            <Select label="Tone curve" value={g.tone_map ?? 'mantiuk_simple'} onChange={(e) => void setG({ tone_map: e.currentTarget.value as Gallery['tone_map'] })}>
-              <option value="mantiuk_simple">Display-adaptive</option>
-              <option value="reinhard">Reinhard</option>
-              <option value="aces">ACES</option>
-              <option value="hable">Hable</option>
-            </Select>
-            {PANEL.map(([k, label, min, max, step, def]) => (
-              <Slider key={k} label={label} min={min} max={max} step={step} value={g[k] ?? def} onInput={() => {}} onCommit={(v) => setG({ [k]: v })} />
-            ))}
-          </>
-        ) : (
         <Select label="Gallery palette" value={g.palette} onChange={(e) => void setG({ palette: e.currentTarget.value as 'fixed' | 'adaptive' })} helper="Adaptive picks 24 colours from each photo.">
           <option value="fixed">Fixed</option>
           <option value="adaptive">Adaptive</option>
         </Select>
-        )}
-        {g.style !== 'faithful' && <TextField label="Photo shadow lift" type="number" inputMode="decimal" step={0.05} min={0.4} max={1} value={g.shadow_gamma} onChange={(e) => setN('shadow_gamma', e.currentTarget.value)} helper="Lower brightens shadows more (0.4 to 1)." />}
-        {g.style !== 'faithful' && <><TextField label="Photo floor, day" type="number" inputMode="decimal" step={0.01} min={0} max={0.6} value={g.floor_day} onChange={(e) => setN('floor_day', e.currentTarget.value)} helper="Darkest level of a photo by day (0 to 0.6)." />
-        <TextField label="Photo floor, night" type="number" inputMode="decimal" step={0.01} min={0} max={0.6} value={g.floor_night} onChange={(e) => setN('floor_night', e.currentTarget.value)} /></>}
+        <TextField label="Photo shadow lift" type="number" inputMode="decimal" step={0.05} min={0.4} max={1} value={g.shadow_gamma} onChange={(e) => setN('shadow_gamma', e.currentTarget.value)} helper="Lower brightens shadows more (0.4 to 1)." />
+        <TextField label="Photo floor, day" type="number" inputMode="decimal" step={0.01} min={0} max={0.6} value={g.floor_day} onChange={(e) => setN('floor_day', e.currentTarget.value)} helper="Darkest level of a photo by day (0 to 0.6)." />
+        <TextField label="Photo floor, night" type="number" inputMode="decimal" step={0.01} min={0} max={0.6} value={g.floor_night} onChange={(e) => setN('floor_night', e.currentTarget.value)} />
         <Row label="Photo auto contrast"><Toggle label="Photo auto contrast" checked={g.auto_levels} onChange={(a) => void setG({ auto_levels: a })} /></Row>
         <Slider label="Auto contrast strength" min={0} max={1} step={0.05} value={g.auto_levels_strength ?? 1} onInput={() => {}} onCommit={(v) => setG({ auto_levels_strength: v })} />
         {TONE.map(([k, label, min, max, step, def]) => (
@@ -136,22 +112,13 @@ export function Advanced({ lw, setLw, unit }: P) {
   return (
     <Fold title="Gallery: Advanced">
       <div class="pad">
-        {g.style !== 'faithful' && (
-          <>
-            <Select label="Pixel-art downscale" value={g.downscale ?? 'area'} onChange={(e) => void setG({ downscale: e.currentTarget.value as 'area' | 'feature' })} helper="Keep thin features preserves fine lines that an average washes out.">
-              <option value="area">Area</option>
-              <option value="feature">Keep thin features</option>
-            </Select>
-            <Slider label="Palette colours" min={8} max={64} step={1} value={g.colors ?? 24} onInput={() => {}} onCommit={(v) => setG({ colors: v })} />
-            <Select label="Gallery dither" value={g.dither} onChange={(e) => void setG({ dither: e.currentTarget.value as Gallery['dither'] })}>
-              <option value="bayer">Bayer</option>
-              <option value="blue_noise">Blue noise</option>
-              <option value="floyd_steinberg">Floyd-Steinberg</option>
-              <option value="none">None</option>
-            </Select>
-            <TextField label="Dither strength" type="number" inputMode="decimal" step={0.05} min={0} max={1} value={g.dither_strength} onChange={(e) => setN('dither_strength', e.currentTarget.value)} helper="0 to 1." />
-          </>
-        )}
+        <Slider label="Palette colours" min={8} max={64} step={1} value={g.colors ?? 24} onInput={() => {}} onCommit={(v) => setG({ colors: v })} />
+        <Select label="Gallery dither" value={g.dither} onChange={(e) => void setG({ dither: e.currentTarget.value as Gallery['dither'] })}>
+          <option value="bayer">Bayer</option>
+          <option value="floyd_steinberg">Floyd-Steinberg</option>
+          <option value="none">None</option>
+        </Select>
+        <TextField label="Dither strength" type="number" inputMode="decimal" step={0.05} min={0} max={1} value={g.dither_strength} onChange={(e) => setN('dither_strength', e.currentTarget.value)} helper="0 to 1." />
         {err && <p class="errmsg" role="alert">{err}</p>}
         <div class="acts"><Button disabled={busy} onClick={() => { setBusy(true); void reset().finally(() => setBusy(false)); }}>Reset gallery defaults</Button></div>
       </div>

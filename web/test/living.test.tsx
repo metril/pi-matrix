@@ -32,18 +32,6 @@ test('each setting renders in its section', () => {
   has(r(<Advanced {...p} />), ['Gallery: Advanced', 'Palette colours', 'Gallery dither', 'Dither strength', 'Reset gallery defaults']);
 });
 
-test('style picks the controls: pixel art keeps palette and dither, faithful the panel model', () => {
-  has(r(<Tone {...p} />), ['Photo style', 'Gallery palette']);
-  has(r(<Advanced {...p} />), ['Pixel-art downscale', 'Blue noise']);
-  const f = { ...p, lw: { ...(lw as object), gallery: { ...(lw as { gallery: object }).gallery, style: 'faithful' } } as never };
-  const t = r(<Tone {...f} />);
-  has(t, ['Tone curve', 'Hable', 'Panel black level', 'Panel reflectance', 'Panel peak', 'Photo brightness']);
-  ['Gallery palette', 'Photo shadow lift', 'Photo floor, day'].forEach((x) => expect(t).not.toContain(x));
-  const a = r(<Advanced {...f} />);
-  ['Gallery dither', 'Palette colours', 'Pixel-art downscale'].forEach((x) => expect(a).not.toContain(x));
-  expect(a).toContain('Reset gallery defaults');
-});
-
 test('mosaic status text', () => {
   expect(mosaicText(null)).toBe('No data yet');
   expect(mosaicText({ connected: true, state: 'connected' })).toBe('Connected');
