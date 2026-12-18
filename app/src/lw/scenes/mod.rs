@@ -17,7 +17,7 @@ pub mod washer_programs;
 pub mod weather;
 
 use super::gfx::canvas::{strip_color, Canvas};
-use super::gfx::color::{finish_frame, floor_pass, p, FloorMemo, Rgb};
+use super::gfx::color::{finish_frame, floor_pass, p, tone_pass, FloorMemo, PhotoTone, Rgb};
 use super::rng::Rand;
 
 /// Per-frame inputs shared by all scenes.
@@ -38,6 +38,8 @@ pub struct SceneFlags {
     pub bright: f64,
     pub lint: u32,
     pub nofloor: bool,
+    /// Photo scene: no lint, no floor, no chroma boost; the photo tone curve instead.
+    pub photo: bool,
 }
 
 impl Default for SceneFlags {
@@ -46,6 +48,7 @@ impl Default for SceneFlags {
             bright: 1.0,
             lint: 0x30,
             nofloor: false,
+            photo: false,
         }
     }
 }
@@ -124,6 +127,7 @@ impl Scene for NightScene {
             bright: night::BRIGHT,
             lint: night::LINT,
             nofloor: night::NOFLOOR,
+            photo: false,
         }
     }
     fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
@@ -192,6 +196,25 @@ pub fn render_frame(
     spread: f64,
     memo: &mut FloorMemo,
 ) -> Vec<Rgb> {
+    render_frame_tone(
+        sc,
+        cv,
+        c,
+        (floor, boost, spread),
+        PhotoTone::default(),
+        memo,
+    )
+}
+
+/// `render_frame` with the tone a photo scene gets instead of lint and floor.
+pub fn render_frame_tone(
+    sc: &mut dyn Scene,
+    cv: &mut Canvas,
+    c: &mut FrameCtx,
+    (floor, boost, spread): (f64, f64, f64),
+    tone: PhotoTone,
+    memo: &mut FloorMemo,
+) -> Vec<Rgb> {
     cv.clr();
     cv.no_clip();
     sc.draw(cv, c);
@@ -200,7 +223,11 @@ pub fn render_frame(
         cv.rect(1.0, 1.0, 2, 2, super::gfx::color::hex("#8a5a00"), 1.0);
     }
     let f = sc.flags();
-    finish_frame(&mut cv.fb, f.lint);
-    floor_pass(&mut cv.fb, floor, boost, spread, f.nofloor, memo);
+    if f.photo {
+        tone_pass(&mut cv.fb, tone, memo);
+    } else {
+        finish_frame(&mut cv.fb, f.lint);
+        floor_pass(&mut cv.fb, floor, boost, spread, f.nofloor, memo);
+    }
     sc.strip(cv)
 }

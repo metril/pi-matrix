@@ -39,8 +39,10 @@ from .const import (
     CONF_LW_CIRCUITS,
     CONF_LW_DHCP_BACKUPS,
     CONF_LW_DRYER,
+    CONF_LW_GAL_AUTO_LEVELS,
     CONF_LW_GAL_DITHER,
     CONF_LW_GAL_PALETTE,
+    CONF_LW_GAL_PORTRAIT,
     CONF_LW_GARAGE,
     CONF_LW_HOUSE_W,
     CONF_LW_HVAC,
@@ -88,6 +90,8 @@ MOSAIC_KEYS = (
     CONF_LW_MOSAIC_KEY,
     CONF_LW_GAL_PALETTE,
     CONF_LW_GAL_DITHER,
+    CONF_LW_GAL_AUTO_LEVELS,
+    CONF_LW_GAL_PORTRAIT,
     CONF_LW_IMAGE_HOSTS,
 )
 INIT_ONLY_KEYS = (*TIME_KEYS, *MOSAIC_KEYS, CONF_LW_EDIT_ROTATION, CONF_LW_EDIT_ROLES)
@@ -122,6 +126,7 @@ LABEL_ROLES = {CONF_LW_CIRCUITS: 5, CONF_LW_UPS: 5, CONF_LW_WINDOWS: 2}
 ROTATION_MODES = ["fixed", "daily_shuffle", "season", "random_loop"]
 GALLERY_PALETTES = ["fixed", "adaptive"]
 GALLERY_DITHERS = ["bayer", "fs"]
+GALLERY_PORTRAITS = ["crop_fit", "skip", "fit", "crop"]
 SEASONS = ("winter", "spring", "summer", "autumn")
 CODE_RE = re.compile(r"\d{6}")
 CODE_SCHEMA = vol.Schema({vol.Required(CONF_CODE): str})
@@ -329,6 +334,18 @@ class PiMatrixOptionsFlow(OptionsFlowWithReload):
                                 mode=SelectSelectorMode.DROPDOWN,
                             )
                         ),
+                        vol.Optional(
+                            CONF_LW_GAL_PORTRAIT, default=mo["portrait"]
+                        ): SelectSelector(
+                            SelectSelectorConfig(
+                                options=GALLERY_PORTRAITS,
+                                translation_key="gallery_portrait",
+                                mode=SelectSelectorMode.DROPDOWN,
+                            )
+                        ),
+                        vol.Optional(
+                            CONF_LW_GAL_AUTO_LEVELS, default=mo["auto_levels"]
+                        ): bool,
                         vol.Optional(CONF_LW_IMAGE_HOSTS, default=mo["hosts"]): multi,
                     }
                 )
@@ -447,11 +464,19 @@ class PiMatrixOptionsFlow(OptionsFlowWithReload):
         gallery = {
             "palette": user_input.get(CONF_LW_GAL_PALETTE, cur["palette"]),
             "dither": user_input.get(CONF_LW_GAL_DITHER, cur["dither"]),
+            "portrait": user_input.get(CONF_LW_GAL_PORTRAIT, cur["portrait"]),
+            "auto_levels": user_input.get(CONF_LW_GAL_AUTO_LEVELS, cur["auto_levels"]),
         }
         key = (user_input.get(CONF_LW_MOSAIC_KEY) or "").strip()
         same = (
             mosaic == {k: cur[k] for k in ("base_url", "group_id", "endpoint_id")}
-            and gallery == {"palette": cur["palette"], "dither": cur["dither"]}
+            and gallery
+            == {
+                "palette": cur["palette"],
+                "dither": cur["dither"],
+                "portrait": cur["portrait"],
+                "auto_levels": cur["auto_levels"],
+            }
             and hosts == cur["hosts"]
             and not key
         )

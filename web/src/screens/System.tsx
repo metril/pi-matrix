@@ -274,6 +274,10 @@ function MosaicGallery({ unit }: { unit: string }) {
     } catch { setErr(errorText('generic', 'network', unit)); }
     setBusy(false);
   };
+  const setN = (k: 'shadow_gamma' | 'floor_day' | 'floor_night' | 'portrait_crop_aspect', v: string) => {
+    const n = Number(v);
+    if (v.trim() !== '' && Number.isFinite(n) && n !== lw.gallery[k]) void setG({ [k]: n });
+  };
   const setG = async (g: Partial<LwSettings['gallery']>) => {
     const r = await putLw({ gallery: { ...lw.gallery, ...g } });
     if (r.data) { setLw(r.data); st.set({ toast: 'Saved' }); } else setErr(errorText('generic', r.response.status, unit));
@@ -294,6 +298,17 @@ function MosaicGallery({ unit }: { unit: string }) {
           <option value="fixed">Fixed</option>
           <option value="adaptive">Adaptive</option>
         </Select>
+        <Select label="Portrait photos" value={lw.gallery.portrait} onChange={(e) => void setG({ portrait: e.currentTarget.value as 'crop_fit' | 'skip' | 'fit' | 'crop' })} helper="Crop and fit: a square crop over a blurred copy. Skip keeps the last landscape photo.">
+          <option value="crop_fit">Crop and fit</option>
+          <option value="skip">Skip</option>
+          <option value="fit">Fit with black bars</option>
+          <option value="crop">Wide crop</option>
+        </Select>
+        <TextField label="Portrait crop shape" type="number" inputMode="decimal" step={0.05} min={0.75} max={1.5} value={lw.gallery.portrait_crop_aspect} onChange={(e) => setN('portrait_crop_aspect', e.currentTarget.value)} helper="Width over height of the crisp part (0.75 to 1.5)." />
+        <Row label="Photo auto contrast"><Toggle label="Photo auto contrast" checked={lw.gallery.auto_levels} onChange={(a) => void setG({ auto_levels: a })} /></Row>
+        <TextField label="Photo shadow lift" type="number" inputMode="decimal" step={0.05} min={0.4} max={1} value={lw.gallery.shadow_gamma} onChange={(e) => setN('shadow_gamma', e.currentTarget.value)} helper="Lower brightens shadows more (0.4 to 1)." />
+        <TextField label="Photo floor, day" type="number" inputMode="decimal" step={0.01} min={0} max={0.6} value={lw.gallery.floor_day} onChange={(e) => setN('floor_day', e.currentTarget.value)} helper="Darkest level of a photo by day (0 to 0.6)." />
+        <TextField label="Photo floor, night" type="number" inputMode="decimal" step={0.01} min={0} max={0.6} value={lw.gallery.floor_night} onChange={(e) => setN('floor_night', e.currentTarget.value)} />
         <Select label="Gallery dither" value={lw.gallery.dither} onChange={(e) => void setG({ dither: e.currentTarget.value as 'bayer' | 'fs' })}>
           <option value="bayer">Bayer</option>
           <option value="fs">Floyd-Steinberg</option>

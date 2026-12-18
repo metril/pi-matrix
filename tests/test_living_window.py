@@ -300,6 +300,8 @@ async def test_options_flow_mosaic_gallery_round_trip(
         "lw_mosaic_key",
         "lw_gallery_palette",
         "lw_gallery_dither",
+        "lw_gallery_portrait",
+        "lw_gallery_auto_levels",
         "lw_image_hosts",
     } <= keys
     # The key field is a password selector.
@@ -320,8 +322,10 @@ async def test_options_flow_mosaic_gallery_round_trip(
             "lw_mosaic_group": "grp1",
             "lw_mosaic_endpoint": "pi-matrix",
             "lw_mosaic_key": "sk_secret_value",
-            "lw_gallery_palette": "adaptive",
+            "lw_gallery_palette": "fixed",
             "lw_gallery_dither": "fs",
+            "lw_gallery_portrait": "skip",
+            "lw_gallery_auto_levels": False,
             "lw_image_hosts": ["cdn.invalid"],
         },
     )
@@ -338,7 +342,12 @@ async def test_options_flow_mosaic_gallery_round_trip(
         "has_api_key": True,
     }
     assert fake_pi.lw_key == "sk_secret_value"
-    assert s["gallery"] == {"palette": "adaptive", "dither": "fs"}
+    assert s["gallery"] == {
+        "palette": "fixed",
+        "dither": "fs",
+        "portrait": "skip",
+        "auto_levels": False,
+    }
     assert s["images"]["allowed_hosts"] == ["cdn.invalid"]
     await hass.async_block_till_done()
 
@@ -350,7 +359,9 @@ async def test_options_flow_mosaic_gallery_round_trip(
         if k.default is not vol.UNDEFINED
     }
     assert defaults["lw_mosaic_group"] == "grp1"
-    assert defaults["lw_gallery_palette"] == "adaptive"
+    assert defaults["lw_gallery_palette"] == "fixed"
+    assert defaults["lw_gallery_portrait"] == "skip"
+    assert defaults["lw_gallery_auto_levels"] is False
     n = len([c for c in fake_pi.calls if c[0] == "PUT" and c[1] == "/lw/settings"])
     res = await hass.config_entries.options.async_configure(
         res["flow_id"], {"info_entities": []}

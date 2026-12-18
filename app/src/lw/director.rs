@@ -3,6 +3,7 @@
 use super::data::days_from_civil;
 use super::ephem;
 use super::gfx::canvas::{Canvas, W};
+use super::gfx::color::PhotoTone;
 use super::gfx::color::{p, FloorMemo, Rgb};
 use super::gfx::font::{ClockCfg, Colon};
 use super::image::Slot;
@@ -18,7 +19,7 @@ use super::scenes::gallery::GalleryView;
 use super::scenes::night::NightClock;
 use super::scenes::nowplaying::NowPlayingView;
 use super::scenes::weather::{Weather, WeatherCtx};
-use super::scenes::{self, render_frame, FrameCtx, Scene, SceneInput};
+use super::scenes::{self, render_frame_tone, FrameCtx, Scene, SceneInput};
 use super::scenes::{air::AirView, energy::EnergyView};
 use super::sched::{self, P1Kind, Plan, Sched};
 use super::world::{world_events, Tod, WORLD_IDS};
@@ -294,12 +295,25 @@ fn floor_params(
     night_scene: bool,
     adaptive_w: Option<f64>,
 ) -> (f64, f64, f64) {
-    let w = match (night_scene, tod) {
-        (true, _) => 0.0,
-        _ => adaptive_w.unwrap_or_else(|| tod_weight(tod)),
-    };
+    let w = day_weight(tod, night_scene, adaptive_w);
     let mix = |n: f64, d: f64| n + (d - n) * w;
     (mix(f.night, f.day), mix(1.0, f.chroma_boost), f.spread)
+}
+
+/// Day weight (0 night, 1 day): the smoothed lux weight when adaptive, else the time of day.
+fn day_weight(tod: Tod, night_scene: bool, adaptive_w: Option<f64>) -> f64 {
+    match (night_scene, tod) {
+        (true, _) => 0.0,
+        _ => adaptive_w.unwrap_or_else(|| tod_weight(tod)),
+    }
+}
+
+/// Photo tone for this frame: the gallery floor follows the same day weight as the main floor.
+fn photo_tone(g: &crate::models::LwGallery, w: f64) -> PhotoTone {
+    PhotoTone {
+        f: g.floor_night + (g.floor_day - g.floor_night) * w,
+        gamma: g.shadow_gamma,
+    }
 }
 
 fn scene_inputs(
@@ -916,13 +930,16 @@ impl Director {
             .lux_smooth
             .step(&inp.settings.floor, inp.data.ambient_lux(now), tod, now);
         let (floor, boost, spread) = floor_params(&inp.settings.floor, tod, *sel == Sel::Night, aw);
-        let mut strip = render_frame(
+        let tone = photo_tone(
+            &inp.settings.gallery,
+            day_weight(tod, *sel == Sel::Night, aw),
+        );
+        let mut strip = render_frame_tone(
             &mut sc,
             &mut self.cv,
             &mut fc,
-            floor,
-            boost,
-            spread,
+            (floor, boost, spread),
+            tone,
             &mut self.memo,
         );
         if *sel == Sel::Night {
@@ -1115,6 +1132,19 @@ mod tests {
             f.px[128 + 1]
         };
         assert_ne!(px(false), px(true));
+    }
+
+    #[test]
+    fn photo_tone_follows_the_day_weight() {
+        let g = crate::models::LwGallery::default();
+        assert_eq!(photo_tone(&g, day_weight(Tod::Night, false, None)).f, 0.20);
+        assert_eq!(photo_tone(&g, day_weight(Tod::Day, false, None)).f, 0.40);
+        assert_eq!(
+            photo_tone(&g, day_weight(Tod::Day, true, Some(1.0))).f,
+            0.20
+        );
+        let mid = photo_tone(&g, day_weight(Tod::Day, false, Some(0.5)));
+        assert!((mid.f - 0.30).abs() < 1e-9 && mid.gamma == 0.85);
     }
 
     #[test]
