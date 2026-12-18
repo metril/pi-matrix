@@ -68,6 +68,7 @@ async fn routes_need_token() {
         ("GET", "/fans/1"),
         ("PUT", "/power"),
         ("POST", "/system/reboot"),
+        ("GET", "/system/licenses"),
         ("POST", "/system/shutdown"),
         ("GET", "/events"),
     ] {
@@ -346,6 +347,28 @@ async fn capabilities_lists_content_types() {
                 "pages": 100, "playlists": 32, "playlist_items": 64, "notifications": 16},
             "media_used": {"items": 0, "bytes": 0}
         })
+    );
+}
+
+#[tokio::test]
+async fn licenses_are_served() {
+    let s = start().await;
+    let t = s.token().await;
+    let r = s
+        .http
+        .get(s.url("/system/licenses"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(r.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("text/plain"));
+    let b = r.text().await.unwrap();
+    assert!(
+        b.contains("Fusion Pixel") && b.contains("Twemoji") && b.contains("SIL OPEN FONT LICENSE")
     );
 }
 
