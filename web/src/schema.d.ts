@@ -860,7 +860,11 @@ export interface components {
             /** Format: int64 */
             night_force?: number | null;
             /** Format: int64 */
+            printer?: number | null;
+            /** Format: int64 */
             site?: number | null;
+            /** Format: int64 */
+            vacuum?: number | null;
             /** Format: int64 */
             washer?: number | null;
             /** Format: int64 */
@@ -1337,7 +1341,7 @@ export interface components {
             h: number;
             /**
              * Format: int64
-             * @description Revision to quote in `media.art_rev`.
+             * @description Revision to quote in `media.art_rev` or `printer.thumb_rev`.
              */
             rev: number;
             /** Format: int32 */
@@ -1498,6 +1502,59 @@ export interface components {
          * @enum {string}
          */
         LwPortrait: "crop_fit" | "skip" | "fit" | "crop";
+        /**
+         * @description 3D printer. `state` is `prepare|printing|paused|finish|failed`; anything else (or absent) means
+         *     no job. Temperatures are Celsius; the unit converts for display. The thumbnail arrives separately
+         *     (`PUT /lw/images/printer`) and is shown only while that slot's revision equals `thumb_rev`.
+         */
+        LwPrinter: {
+            /**
+             * Format: double
+             * @default null
+             */
+            bed_c: number | null;
+            /** @default null */
+            error: string | null;
+            /**
+             * Format: double
+             * @description Seconds remaining.
+             * @default null
+             */
+            eta_s: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            layer: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            layers: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            nozzle_c: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            progress_pct: number | null;
+            /**
+             * @description Free text (`Heatbed preheating`, ...), at most 64 characters.
+             * @default null
+             */
+            stage: string | null;
+            /** @default null */
+            state: string | null;
+            /**
+             * Format: int64
+             * @description Revision of the `printer` image slot that holds this job's thumbnail.
+             * @default null
+             */
+            thumb_rev: number | null;
+        };
         LwRev: {
             /** Format: int64 */
             rev: number;
@@ -1824,9 +1881,13 @@ export interface components {
             /** @default null */
             night_force: boolean | null;
             /** @default null */
+            printer: components["schemas"]["LwPrinter"] | null;
+            /** @default null */
             site: components["schemas"]["LwSite"] | null;
             /** @default null */
             units: components["schemas"]["LwUnits"] | null;
+            /** @default null */
+            vacuum: components["schemas"]["LwVacuum"] | null;
             /** @default null */
             washer: components["schemas"]["LwWasher"] | null;
             /** @default null */
@@ -1849,10 +1910,12 @@ export interface components {
             media?: components["schemas"]["LwMedia"] | null;
             mosaic?: components["schemas"]["LwMosaicView"] | null;
             night_force?: boolean | null;
+            printer?: components["schemas"]["LwPrinter"] | null;
             /** Format: int64 */
             rev: number;
             site?: components["schemas"]["LwSite"] | null;
             status?: components["schemas"]["LwStatus"] | null;
+            vacuum?: components["schemas"]["LwVacuum"] | null;
             washer?: components["schemas"]["LwWasher"] | null;
             weather?: components["schemas"]["LwWeather"] | null;
         };
@@ -1961,6 +2024,46 @@ export interface components {
              * @default null
              */
             runtime_min: number | null;
+        };
+        /**
+         * @description Robot vacuum. `state` is `cleaning|returning|docked|idle|paused|error`; `activity` is
+         *     `charging|emptying|washing_mop|going_wash|segment` or null.
+         */
+        LwVacuum: {
+            /** @default null */
+            activity: string | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            area_m2: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            battery_pct: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            clean_min: number | null;
+            /**
+             * @description Null while healthy; at most 64 characters.
+             * @default null
+             */
+            error: string | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            progress_pct: number | null;
+            /**
+             * @description Current room, at most 64 characters.
+             * @default null
+             */
+            room: string | null;
+            /** @default null */
+            state: string | null;
         };
         /**
          * @description Washer raw values (HA enum state, program name, seconds and minutes). The washer state

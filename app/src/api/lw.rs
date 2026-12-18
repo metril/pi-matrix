@@ -2,8 +2,8 @@
 
 use super::{ApiError, Body, ErrorBody, Shared};
 use crate::lw::data::{
-    LwAges, LwAir, LwAmbient, LwCalendar, LwDryer, LwEnergy, LwHouse, LwMedia, LwSnapshot,
-    LwWasher, LwWeather, WxDerived,
+    LwAges, LwAir, LwAmbient, LwCalendar, LwDryer, LwEnergy, LwHouse, LwMedia, LwPrinter,
+    LwSnapshot, LwVacuum, LwWasher, LwWeather, WxDerived,
 };
 use crate::lw::image::{ImageStore, Slot};
 use crate::lw::world::{world_events, WORLD_META};
@@ -40,6 +40,8 @@ pub struct LwStateView {
     pub calendar: Option<LwCalendar>,
     pub ambient: Option<LwAmbient>,
     pub media: Option<LwMedia>,
+    pub printer: Option<LwPrinter>,
+    pub vacuum: Option<LwVacuum>,
     /// Treated images held in RAM, by slot.
     pub images: LwImagesView,
     /// Mosaic display client; null while none runs (disabled or not configured). Never holds the key.
@@ -53,7 +55,7 @@ pub struct LwStateView {
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
 pub struct LwImageInfo {
-    /// Revision to quote in `media.art_rev`.
+    /// Revision to quote in `media.art_rev` or `printer.thumb_rev`.
     pub rev: u64,
     pub w: u32,
     pub h: u32,
@@ -221,6 +223,8 @@ fn view(c: &Shared) -> LwStateView {
         calendar: raw.calendar.flatten(),
         ambient: raw.ambient.flatten(),
         media: raw.media.flatten(),
+        printer: raw.printer.flatten(),
+        vacuum: raw.vacuum.flatten(),
         images: images_view(&data.images.0),
         mosaic: c.state.lw_mosaic_status().map(|m| LwMosaicView {
             connected: m.connected,

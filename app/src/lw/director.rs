@@ -18,6 +18,8 @@ use super::scenes::dryer::DryerView;
 use super::scenes::gallery::GalleryView;
 use super::scenes::night::NightClock;
 use super::scenes::nowplaying::NowPlayingView;
+use super::scenes::printer::PrinterView;
+use super::scenes::vacuum::VacuumView;
 use super::scenes::weather::{Weather, WeatherCtx};
 use super::scenes::{self, render_frame_tone, FrameCtx, Scene, SceneInput};
 use super::scenes::{air::AirView, energy::EnergyView};
@@ -42,14 +44,14 @@ enum Sel {
     Night,
     Fonts,
     Card(String),
-    /// Washer, dryer, calendar, air, energy, digest or nowplaying, built from the pushed data.
+    /// Washer, dryer, calendar, air, energy, digest, nowplaying, gallery, printer or vacuum, built from the pushed data.
     Data(&'static str),
     /// P0 takeover (the number counts takeovers).
     Alert(u64),
 }
 
 /// Scenes built from pushed data (`show` and the loops).
-const DATA_SCENES: [&str; 8] = [
+const DATA_SCENES: [&str; 10] = [
     "washer",
     "dryer",
     "calendar",
@@ -58,6 +60,8 @@ const DATA_SCENES: [&str; 8] = [
     "digest",
     "nowplaying",
     "gallery",
+    "printer",
+    "vacuum",
 ];
 
 impl Sel {
@@ -721,6 +725,11 @@ impl Director {
         tr.from_scale + (scale - tr.from_scale) * p
     }
 
+    /// Whether temperatures show in Fahrenheit (the `temp_unit` setting, `auto` follows Home Assistant).
+    fn temp_f(&self, inp: &LwInputs, now: Instant) -> bool {
+        inp.settings.temp_unit.resolve(inp.data.units(now)) == crate::models::LwTempUnit::F
+    }
+
     /// Scene built from the pushed data; `None` when its block is missing or stale.
     /// Hash of everything `build_data` reads for `id` (block contents, not their stamps).
     fn data_fp(&self, id: &str, inp: &LwInputs, wall: &Wall, now: Instant) -> u64 {
@@ -757,6 +766,13 @@ impl Director {
                 d.images.0.gallery_opts(),
                 d.images.0.mosaic_kb()
             ),
+            "printer" => format!(
+                "{:?}{:?}{:?}",
+                d.printer(now),
+                self.temp_f(inp, now),
+                d.images.0.get(Slot::Printer).map(|g| g.0)
+            ),
+            "vacuum" => format!("{:?}", d.vacuum(now)),
             _ => String::new(),
         };
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -808,6 +824,10 @@ impl Director {
             "nowplaying" => {
                 SceneInput::NowPlaying(NowPlayingView::from_data(d, now, wall.utc_s, self.t)?)
             }
+            "printer" => {
+                SceneInput::Printer(PrinterView::from_data(d, now, self.temp_f(inp, now))?)
+            }
+            "vacuum" => SceneInput::Vacuum(VacuumView::from_data(d, now)?),
             _ => return None,
         };
         scenes::make(id, input)
