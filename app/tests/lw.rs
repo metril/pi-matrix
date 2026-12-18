@@ -169,6 +169,80 @@ async fn printer_and_vacuum_blocks_roundtrip_validate_and_clear() {
 }
 
 #[tokio::test]
+async fn ride_block_roundtrips_and_est_ftp_and_the_pin_are_exposed() {
+    let s = start().await;
+    let t = s.token().await;
+    let before = data_files(&s);
+    let (c, _) = call(
+        &s,
+        &t,
+        Method::PATCH,
+        "/lw/state",
+        Some(
+            json!({"ride": {"active": "on", "watts": 180, "cadence_rpm": "unknown",
+            "speed_kph": 28.5, "started": "2026-01-01T11:35:00Z", "est_ftp_w": 999}}),
+        ),
+    )
+    .await;
+    assert_eq!(c, 200);
+    let (_, g) = call(&s, &t, Method::GET, "/lw/state", None).await;
+    assert_eq!(g["ride"]["active"], true);
+    assert!(g["ride"]["cadence_rpm"].is_null(), "unknown reads as null");
+    assert!(g["ride"]["est_ftp_w"].is_null(), "est_ftp_w is read only");
+    assert!(g["ages"]["ride"].is_u64());
+    let (c, e) = call(
+        &s,
+        &t,
+        Method::PATCH,
+        "/lw/state",
+        Some(json!({"ride": {"started": "x".repeat(65)}})),
+    )
+    .await;
+    assert_eq!((c, e["field"].as_str()), (422, Some("ride.started")));
+    // The scene and the playlist can be pinned.
+    let (_, cat) = call(&s, &t, Method::GET, "/lw/catalog", None).await;
+    let has = |k: &str, id: &str| {
+        cat[k]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x.as_str() == Some(id) || x["id"].as_str() == Some(id))
+    };
+    assert!(has("scenes", "ride") && has("scenes", "ridesum"));
+    assert!(has("playlists", "lw-ride"));
+    assert_eq!(data_files(&s), before, "RAM only");
+    // ftp_w is a setting: range-checked, and settings.json omits it again once back at the default.
+    for (ftp, want) in [(5000, 422), (49, 422), (250, 200)] {
+        let (c, _) = call(
+            &s,
+            &t,
+            Method::PUT,
+            "/lw/settings",
+            Some(json!({"enabled": true, "ride": {"ftp_w": ftp}})),
+        )
+        .await;
+        assert_eq!(c, want, "{ftp}");
+    }
+    let (_, g) = call(&s, &t, Method::GET, "/lw/settings", None).await;
+    assert_eq!(g["ride"]["ftp_w"], 250);
+    let path = s._dir.path().join("data/settings.json");
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("\"ftp_w\""));
+    let (c, _) = call(
+        &s,
+        &t,
+        Method::PUT,
+        "/lw/settings",
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(c, 200);
+    let txt = std::fs::read_to_string(&path).unwrap();
+    assert!(!txt.contains("ftp_w") && !txt.contains("living_window"));
+}
+
+#[tokio::test]
 async fn control_gating_and_test_card() {
     let s = start().await;
     let t = s.token().await;

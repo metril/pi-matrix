@@ -44,14 +44,14 @@ enum Sel {
     Night,
     Fonts,
     Card(String),
-    /// Washer, dryer, calendar, air, energy, digest, nowplaying, gallery, printer or vacuum, built from the pushed data.
+    /// Washer, dryer, calendar, air, energy, digest, nowplaying, gallery, printer, vacuum, ride or ridesum, built from the pushed data.
     Data(&'static str),
     /// P0 takeover (the number counts takeovers).
     Alert(u64),
 }
 
 /// Scenes built from pushed data (`show` and the loops).
-const DATA_SCENES: [&str; 10] = [
+const DATA_SCENES: [&str; 12] = [
     "washer",
     "dryer",
     "calendar",
@@ -62,6 +62,8 @@ const DATA_SCENES: [&str; 10] = [
     "gallery",
     "printer",
     "vacuum",
+    "ride",
+    "ridesum",
 ];
 
 impl Sel {
@@ -388,6 +390,7 @@ fn playlist_name(p: LwPlaylist) -> &'static str {
         LwPlaylist::Home => "lw-home",
         LwPlaylist::Night => "lw-night",
         LwPlaylist::Laundry => "lw-laundry",
+        LwPlaylist::Ride => "lw-ride",
     }
 }
 
@@ -611,6 +614,7 @@ impl Director {
             LwMode::TestCard { id, .. } => format!("test-card:{id}"),
         };
         self.status.brightness_scale = lw.brightness_scale;
+        self.status.est_ftp_w = self.sched.est_ftp_w();
         (self.status.washer, self.status.p0, self.status.p1) = {
             let (w, p0, p1) = self.sched.status();
             (Some(w.to_string()), p0, p1)
@@ -773,6 +777,11 @@ impl Director {
                 d.images.0.get(Slot::Printer).map(|g| g.0)
             ),
             "vacuum" => format!("{:?}", d.vacuum(now)),
+            "ride" => format!(
+                "{:?}",
+                self.sched.ride_view(now, wall, inp, self.temp_f(inp, now))
+            ),
+            "ridesum" => format!("{:?}", self.sched.ride_sum_view(self.temp_f(inp, now))),
             _ => String::new(),
         };
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -828,6 +837,8 @@ impl Director {
                 SceneInput::Printer(PrinterView::from_data(d, now, self.temp_f(inp, now))?)
             }
             "vacuum" => SceneInput::Vacuum(VacuumView::from_data(d, now)?),
+            "ride" => SceneInput::Ride(self.sched.ride_view(now, wall, inp, self.temp_f(inp, now))),
+            "ridesum" => SceneInput::RideSummary(self.sched.ride_sum_view(self.temp_f(inp, now))?),
             _ => return None,
         };
         scenes::make(id, input)
@@ -847,7 +858,9 @@ impl Director {
         nclock: NightClock,
     ) -> (Vec<Rgb>, f64) {
         if let Sel::Data(id) = sel {
-            let min = (wall.utc_s / 60.0).floor() as i64;
+            // The ride scenes follow a live clock: rechecked every second.
+            let per = if id.starts_with("ride") { 1.0 } else { 60.0 };
+            let min = (wall.utc_s / per).floor() as i64;
             // Same selection (not a re-entry) of the same scene keeps its start time.
             let keep = self
                 .data_scene

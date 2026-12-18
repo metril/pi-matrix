@@ -1,6 +1,6 @@
 //! Scheduler (design §9): P2 playlist choice, P0/P1 interrupts, loops, strip override.
 //! Pure: time is injected; no I/O. Owned by the Director (one `Sched` per Director).
-//!  - P2 playlist: Ride (stub, never) > Laundry (washer not Idle, dryer running, or done-hold 30 min;
+//!  - P2 playlist: Ride (`ride.active` and fresh, or the summary showing) > Laundry (washer not Idle, dryer running, or done-hold 30 min;
 //!    the done-hold alone does not leave Night, it shows as the P1 corner icon) > Night (window or
 //!    `night_force`) > Home. A pinned `lw-<name>` disables P2 switching.
 //!  - Home loop: Weather 20, Almanac 10, Calendar 12, Energy 12, Gallery 20, then conditional
@@ -8,10 +8,10 @@
 //!    emptying or washing; docked and charging alone do not count), Air / digest 10 s each; missing/stale blocks are skipped. Now playing (15 s) follows Weather and Energy
 //!    while a player is playing. Laundry loop: washer/dryer/split 30 s, Weather 10 s.
 //!  - P0 takeover preempts everything (Night: `bright_k` 0.4). P1 banner 8 s every 60 s; Night:
-//!    corner icon + one amber strip LED at 5%; Ride: none. P3: `insert_next` hook (music start).
+//!    corner icon + one amber strip LED at 5%; Ride: none (nor on the summary). P3: `insert_next` hook (music start).
 //!  - Events pause during takeover and banner (`Plan::pause_events`).
 
-use super::data::{parse_rfc3339, LwData};
+use super::data::{parse_rfc3339, LwData, LwRide};
 use super::director::{clock_cfg, in_night_window};
 use super::energy_hist::EnergyHist;
 use super::gfx::canvas::{strip_color, STRIPN};
@@ -26,10 +26,11 @@ use super::scenes::digest::DigestView;
 use super::scenes::dryer::DryerView;
 use super::scenes::gallery::GalleryView;
 use super::scenes::printer::PrinterView;
+use super::scenes::ride::{zone_of, RideSumView, RideView};
 use super::scenes::vacuum::VacuumView;
 use super::scenes::washer::{WasherRaw, WasherSm, WasherView};
 use super::{LwInputs, LwMode, LwPlaylist, Wall};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 /// A P1 banner repeats this often while its condition holds.
@@ -57,6 +58,13 @@ const VACUUM_S: u64 = 12;
 const LAUNDRY_S: u64 = 30;
 const LAUNDRY_WEATHER_S: u64 = 10;
 const P3_S: u64 = 10;
+/// The summary card after a ride.
+const RIDE_SUM_S: u64 = 20;
+/// Power history drawn by the HUD, seconds.
+const RIDE_HIST: usize = 64;
+/// FTP estimate window, seconds, and its factor.
+const FTP_WIN: usize = 1200;
+const FTP_FACTOR: f64 = 0.95;
 
 /// Washer state as the scheduler sees it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -392,6 +400,70 @@ struct Banner {
     view: BannerView,
 }
 
+/// Ride accumulator: samples once a second while a ride is active (RAM only; reset on the rising edge).
+#[derive(Default)]
+struct RideAcc {
+    active: bool,
+    /// Device time of the rising edge (elapsed fallback when `started` is missing).
+    rise: Option<Instant>,
+    /// `started` of the block (UTC seconds), when it parses.
+    started: Option<i64>,
+    next: Option<Instant>,
+    sum: f64,
+    n: u32,
+    max: f64,
+    zones: [u32; 5],
+    hist: VecDeque<f64>,
+    win: VecDeque<f64>,
+    win_sum: f64,
+    /// Best average of any 20 minute window.
+    best: Option<f64>,
+    /// The last block seen while active (its distance and kcal fill the summary).
+    live: Option<LwRide>,
+    /// Elapsed seconds at the last active tick.
+    elapsed: f64,
+}
+
+impl RideAcc {
+    fn sample(&mut self, w: f64, ftp: f64) {
+        self.sum += w;
+        self.n += 1;
+        self.max = self.max.max(w);
+        self.zones[zone_of(w, ftp) - 1] += 1;
+        if self.hist.len() == RIDE_HIST {
+            self.hist.pop_front();
+        }
+        self.hist.push_back(w);
+        self.win.push_back(w);
+        self.win_sum += w;
+        if self.win.len() > FTP_WIN {
+            self.win_sum -= self.win.pop_front().unwrap_or(0.0);
+        }
+        if self.win.len() == FTP_WIN {
+            let avg = self.win_sum / FTP_WIN as f64;
+            self.best = Some(self.best.map_or(avg, |b| b.max(avg)));
+        }
+    }
+
+    /// Best 20 minute average times 0.95; `None` until the ride has lasted 20 minutes.
+    fn est_ftp(&self) -> Option<u32> {
+        self.best.map(|b| (b * FTP_FACTOR).round() as u32)
+    }
+}
+
+/// The finished ride, kept until the next one ends (a pinned Ride shows it again).
+#[derive(Clone, Debug, PartialEq)]
+struct RideSummary {
+    elapsed_s: f64,
+    distance_km: Option<f64>,
+    kcal: Option<f64>,
+    avg_w: Option<f64>,
+    max_w: Option<f64>,
+    ftp_w: u32,
+    zones: [u32; 5],
+    est_ftp_w: Option<u32>,
+}
+
 struct Takeover {
     key: String,
     view: AlertView,
@@ -419,6 +491,10 @@ pub struct Sched {
     gal_rev: Option<u64>,
     /// The printer was printing at the last tick (starting a print raises P3).
     printing: bool,
+    ride: RideAcc,
+    summary: Option<RideSummary>,
+    /// The summary card shows until this.
+    sum_until: Option<Instant>,
     hist_at: Option<Instant>,
     seen: HashMap<String, Instant>,
     banner: Option<Banner>,
@@ -468,6 +544,9 @@ impl Sched {
             music: false,
             gal_rev: None,
             printing: false,
+            ride: RideAcc::default(),
+            summary: None,
+            sum_until: None,
             hist_at: None,
             seen: HashMap::new(),
             banner: None,
@@ -540,8 +619,126 @@ impl Sched {
             "gallery" => GalleryView::from_data(d).is_some(),
             "printer" => PrinterView::from_data(d, now, false).is_some(),
             "vacuum" => VacuumView::from_data(d, now).is_some_and(|v| v.active()),
+            "ride" => d.ride(now).is_some(),
+            "ridesum" => self.summary.is_some(),
             _ => true,
         }
+    }
+
+    /// A ride is on: the block is fresh and says `active`.
+    pub fn ride_active(&self) -> bool {
+        self.ride.active
+    }
+
+    /// Estimated FTP of the current or last ride, watts.
+    pub fn est_ftp_w(&self) -> Option<u32> {
+        self.ride.est_ftp()
+    }
+
+    fn summary_showing(&self, now: Instant) -> bool {
+        self.sum_until.is_some_and(|u| now < u)
+    }
+
+    /// Elapsed ride seconds: from `started` when it is sane (not in the future, under a day old),
+    /// else from the unit's own rising edge.
+    fn ride_elapsed(&self, now: Instant, wall: &Wall) -> f64 {
+        let own = self
+            .ride
+            .rise
+            .map_or(0.0, |r| now.saturating_duration_since(r).as_secs_f64());
+        match self.ride.started {
+            Some(s) if (0.0..=86_400.0).contains(&(wall.utc_s - s as f64)) => wall.utc_s - s as f64,
+            _ => own,
+        }
+    }
+
+    /// Samples the bike once a second and tracks the rising and falling edges of `active`.
+    fn update_ride(&mut self, now: Instant, wall: &Wall, inp: &LwInputs) {
+        let blk = inp.data.ride(now);
+        let active = blk.is_some_and(|r| r.active == Some(true));
+        let ftp = inp.settings.ride.ftp_w;
+        if active && !self.ride.active {
+            self.ride = RideAcc {
+                active: true,
+                rise: Some(now),
+                ..RideAcc::default()
+            };
+            // A rise during the summary returns straight to the HUD.
+            self.sum_until = None;
+        }
+        if let (true, Some(r)) = (active, blk) {
+            self.ride.started = r.started.as_deref().and_then(parse_rfc3339);
+            self.ride.live = Some(r.clone());
+            self.ride.elapsed = self.ride_elapsed(now, wall);
+            let due = self.ride.next.is_none_or(|n| now >= n);
+            if due {
+                let base = self
+                    .ride
+                    .next
+                    .filter(|n| now < *n + Duration::from_secs(1))
+                    .unwrap_or(now);
+                self.ride.next = Some(base + Duration::from_secs(1));
+                self.ride.sample(r.watts.unwrap_or(0.0), f64::from(ftp));
+            }
+        } else if self.ride.active {
+            // Falling edge, or the block went stale mid-ride. The finals ride on the falling block.
+            let live = self.ride.live.take().unwrap_or_default();
+            let n = f64::from(self.ride.n);
+            self.summary = Some(RideSummary {
+                elapsed_s: self.ride.elapsed,
+                distance_km: blk.and_then(|b| b.distance_km).or(live.distance_km),
+                kcal: blk.and_then(|b| b.kcal).or(live.kcal),
+                avg_w: (self.ride.n > 0).then(|| self.ride.sum / n),
+                max_w: if self.ride.n > 0 {
+                    Some(self.ride.max)
+                } else {
+                    live.peak_w
+                },
+                ftp_w: ftp,
+                zones: self.ride.zones,
+                est_ftp_w: self.ride.est_ftp(),
+            });
+            self.sum_until = Some(now + Duration::from_secs(RIDE_SUM_S));
+            self.ride.active = false;
+        } else if let (true, Some(b), Some(s)) =
+            (self.summary_showing(now), blk, self.summary.as_mut())
+        {
+            // Finals that land just after the falling edge still make the card.
+            s.distance_km = b.distance_km.or(s.distance_km);
+            s.kcal = b.kcal.or(s.kcal);
+        }
+    }
+
+    /// The HUD view from the live block and the accumulator; dashes while there is none.
+    pub fn ride_view(&self, now: Instant, wall: &Wall, inp: &LwInputs, imperial: bool) -> RideView {
+        let ftp = inp.settings.ride.ftp_w;
+        let mut v = RideView::empty(ftp, imperial);
+        if let Some(r) = inp.data.ride(now) {
+            v.watts = r.watts;
+            v.cadence_rpm = r.cadence_rpm;
+            v.speed_kph = r.speed_kph;
+        }
+        if self.ride.active {
+            v.elapsed_s = Some(self.ride_elapsed(now, wall));
+            v.hist = self.ride.hist.iter().copied().collect();
+        }
+        v
+    }
+
+    /// The last finished ride as a card.
+    pub fn ride_sum_view(&self, imperial: bool) -> Option<RideSumView> {
+        let s = self.summary.as_ref()?;
+        Some(RideSumView {
+            elapsed_s: Some(s.elapsed_s),
+            distance_km: s.distance_km,
+            kcal: s.kcal,
+            avg_w: s.avg_w,
+            max_w: s.max_w,
+            ftp_w: s.ftp_w,
+            zones: s.zones,
+            est_ftp_w: s.est_ftp_w.filter(|_| s.elapsed_s >= FTP_WIN as f64),
+            imperial,
+        })
     }
 
     fn update_washer(&mut self, now: Instant, wall: &Wall, inp: &LwInputs) {
@@ -772,6 +969,7 @@ impl Sched {
     pub fn tick(&mut self, now: Instant, wall: &Wall, inp: &LwInputs, mode: &LwMode) -> Plan {
         self.update_washer(now, wall, inp);
         self.update_hist(now, wall, inp);
+        self.update_ride(now, wall, inp);
         let music = self.available("nowplaying", now, wall, inp);
         if music && !self.music {
             self.insert_next("nowplaying");
@@ -833,17 +1031,21 @@ impl Sched {
             })
             .collect();
 
-        // P2 playlist choice. Ride (`ride.active`) is a stub: never.
+        // P2 playlist choice: Ride > Laundry > Night > Home.
+        let ride_show = self.ride.active || self.summary_showing(now);
         let dryer_run = inp.data.dryer(now).is_some_and(|d| d.running == Some(true));
         let laundry_live = matches!(self.wstate, WasherState::Detecting | WasherState::Running)
             || dryer_run
             || (self.wstate == WasherState::Done && !night_win);
         enum P2 {
+            Ride,
             Laundry,
             Night,
             Home,
         }
         let p2 = match pin {
+            LwPlaylist::Auto if ride_show => P2::Ride,
+            LwPlaylist::Ride => P2::Ride,
             LwPlaylist::Auto if laundry_live => P2::Laundry,
             LwPlaylist::Auto if night_win => P2::Night,
             LwPlaylist::Auto | LwPlaylist::Home => P2::Home,
@@ -855,6 +1057,15 @@ impl Sched {
             P2::Night => {
                 self.reset_loop();
                 "night"
+            }
+            P2::Ride => {
+                self.reset_loop();
+                // The HUD while riding; else the last summary (pinned), or the HUD with dashes.
+                if self.ride.active || self.summary.is_none() {
+                    "ride"
+                } else {
+                    "ridesum"
+                }
             }
             P2::Home | P2::Laundry if card => "weather",
             P2::Home | P2::Laundry => {
@@ -882,6 +1093,7 @@ impl Sched {
             }
         };
         let night = scene == "night";
+        let ride = matches!(scene, "ride" | "ridesum");
 
         // P0 takeover.
         let p0 = acts.iter().find(|a| matches!(a.alert, Alert::P0 { .. }));
@@ -906,7 +1118,7 @@ impl Sched {
             .iter()
             .filter(|a| matches!(a.alert, Alert::P1 { .. }))
             .collect();
-        let eligible = !p1.is_empty() && self.tk.is_none() && !night && !card;
+        let eligible = !p1.is_empty() && self.tk.is_none() && !night && !ride && !card;
         if let Some(b) = &self.banner {
             if !eligible || now.saturating_duration_since(b.start).as_secs_f64() >= SHOW_S {
                 self.next_banner = Some(b.start + BANNER_PERIOD);
@@ -1806,6 +2018,296 @@ mod tests {
         let end = inp(&snap, at(t0, 35.0));
         scene_at(&mut s, t0, &end, 35.0);
         assert_eq!(s.p3, None);
+    }
+
+    fn ride(active: bool, watts: Option<f64>) -> LwSnapshot {
+        LwSnapshot {
+            ride: Some(Some(crate::lw::data::LwRide {
+                active: Some(active),
+                watts,
+                cadence_rpm: Some(90.0),
+                speed_kph: Some(30.0),
+                distance_km: Some(10.0),
+                kcal: Some(100.0),
+                ..Default::default()
+            })),
+            ..LwSnapshot::default()
+        }
+    }
+
+    /// One tick at `t0 + s` with the block refreshed at that moment.
+    fn ride_tick(
+        sc: &mut Sched,
+        t0: Instant,
+        snap: &LwSnapshot,
+        s: f64,
+        mode: &LwMode,
+    ) -> &'static str {
+        let i = inp(snap, at(t0, s));
+        sc.tick(at(t0, s), &wall(12), &i, mode).base.scene
+    }
+
+    #[test]
+    fn ride_outranks_laundry_and_night_and_p0_still_preempts() {
+        let t0 = Instant::now();
+        for h in [12u8, 23] {
+            let mut snap = ride(true, Some(200.0));
+            snap.washer = washer("running").washer;
+            let mut s = Sched::new();
+            let i = inp(&snap, t0);
+            assert_eq!(s.tick(t0, &wall(h), &i, &AUTO).base.scene, "ride", "{h}");
+            // Not active: the usual order again.
+            let mut idle = ride(false, None);
+            idle.washer = washer("running").washer;
+            let mut s = Sched::new();
+            let i = inp(&idle, t0);
+            assert_eq!(s.tick(t0, &wall(h), &i, &AUTO).base.scene, "washer", "{h}");
+        }
+        let mut snap = ride(true, Some(200.0));
+        snap.house = house(LwHouse {
+            alarm: Some("triggered".into()),
+            ..LwHouse::default()
+        })
+        .house;
+        let mut s = Sched::new();
+        let p = s.tick(t0, &wall(12), &inp(&snap, t0), &AUTO);
+        assert_eq!(p.base.scene, "ride");
+        assert!(p.takeover.is_some(), "P0 preempts the Ride base");
+    }
+
+    #[test]
+    fn no_p1_during_ride() {
+        let t0 = Instant::now();
+        let mut snap = ride(true, Some(200.0));
+        snap.house = house(garage(Some("2026-01-01T11:00:00Z"))).house;
+        let mut s = Sched::new();
+        for k in 0..3 {
+            let i = inp(&snap, at(t0, f64::from(k) * 5.0));
+            let p = s.tick(at(t0, f64::from(k) * 5.0), &wall(12), &i, &AUTO);
+            assert!(p.overlay.is_none() && p.corner.is_none(), "{k}");
+        }
+        // The same house shows its banner without the ride.
+        let mut s = Sched::new();
+        let mut off = snap.clone();
+        off.ride = None;
+        let i = inp(&off, t0);
+        assert!(s.tick(t0, &wall(12), &i, &AUTO).overlay.is_some());
+    }
+
+    #[test]
+    fn falling_edge_shows_the_summary_for_20_s_then_home() {
+        let t0 = Instant::now();
+        let mut s = Sched::new();
+        for k in 0..30 {
+            assert_eq!(
+                ride_tick(&mut s, t0, &ride(true, Some(150.0)), f64::from(k), &AUTO),
+                "ride"
+            );
+        }
+        // The falling block carries the finals.
+        let mut fin = ride(false, None);
+        if let Some(Some(r)) = &mut fin.ride {
+            r.distance_km = Some(12.5);
+            r.kcal = Some(321.0);
+        }
+        assert_eq!(ride_tick(&mut s, t0, &fin, 30.0, &AUTO), "ridesum");
+        assert_eq!(ride_tick(&mut s, t0, &fin, 49.0, &AUTO), "ridesum");
+        assert_eq!(ride_tick(&mut s, t0, &fin, 50.5, &AUTO), "weather");
+        let v = s.ride_sum_view(false).unwrap();
+        assert_eq!(
+            (v.distance_km, v.kcal, v.avg_w, v.max_w, v.zones),
+            (
+                Some(12.5),
+                Some(321.0),
+                Some(150.0),
+                Some(150.0),
+                [0, 0, 30, 0, 0]
+            )
+        );
+        // 30 s is not 20 minutes: no estimate.
+        assert_eq!(v.est_ftp_w, None);
+    }
+
+    #[test]
+    fn finals_arriving_after_the_falling_edge_update_the_card() {
+        let t0 = Instant::now();
+        let mut s = Sched::new();
+        for k in 0..5 {
+            ride_tick(&mut s, t0, &ride(true, Some(150.0)), f64::from(k), &AUTO);
+        }
+        let mut fin = ride(false, None);
+        if let Some(Some(r)) = &mut fin.ride {
+            r.distance_km = None;
+            r.kcal = None;
+        }
+        ride_tick(&mut s, t0, &fin, 5.0, &AUTO);
+        assert_eq!(s.ride_sum_view(false).unwrap().distance_km, Some(10.0));
+        if let Some(Some(r)) = &mut fin.ride {
+            r.distance_km = Some(12.5);
+            r.kcal = Some(321.0);
+        }
+        ride_tick(&mut s, t0, &fin, 6.0, &AUTO);
+        let v = s.ride_sum_view(false).unwrap();
+        assert_eq!((v.distance_km, v.kcal), (Some(12.5), Some(321.0)));
+    }
+
+    #[test]
+    fn a_stale_block_ends_the_ride_with_the_last_live_values() {
+        let t0 = Instant::now();
+        let mut s = Sched::new();
+        let live = ride(true, Some(100.0));
+        for k in 0..5 {
+            ride_tick(&mut s, t0, &live, f64::from(k), &AUTO);
+        }
+        // No refresh for 12 s: the block (10 s TTL) is gone while the ride was active.
+        let i = inp(&live, t0 + Duration::from_secs(4));
+        let late = at(t0, 20.0);
+        assert_eq!(s.tick(late, &wall(12), &i, &AUTO).base.scene, "ridesum");
+        let v = s.ride_sum_view(false).unwrap();
+        assert_eq!((v.distance_km, v.kcal), (Some(10.0), Some(100.0)));
+        let j = inp(&LwSnapshot::default(), late);
+        assert_eq!(
+            s.tick(at(late, 19.0), &wall(12), &j, &AUTO).base.scene,
+            "ridesum"
+        );
+        assert_eq!(
+            s.tick(at(late, 21.0), &wall(12), &j, &AUTO).base.scene,
+            "weather"
+        );
+    }
+
+    #[test]
+    fn a_rise_during_the_summary_returns_to_the_hud_and_resets() {
+        let t0 = Instant::now();
+        let mut s = Sched::new();
+        for k in 0..10 {
+            ride_tick(&mut s, t0, &ride(true, Some(300.0)), f64::from(k), &AUTO);
+        }
+        assert_eq!(
+            ride_tick(&mut s, t0, &ride(false, None), 10.0, &AUTO),
+            "ridesum"
+        );
+        assert_eq!(
+            ride_tick(&mut s, t0, &ride(true, Some(100.0)), 12.0, &AUTO),
+            "ride"
+        );
+        // And it stays on the HUD; the accumulator started over.
+        assert_eq!(
+            ride_tick(&mut s, t0, &ride(true, Some(100.0)), 14.0, &AUTO),
+            "ride"
+        );
+        assert_eq!(s.ride.n, 2);
+        assert_eq!(s.ride.max, 100.0);
+    }
+
+    #[test]
+    fn zone_seconds_and_average_at_ftp_200() {
+        let t0 = Instant::now();
+        let mut s = Sched::new();
+        // 100 (Z1), 120 (Z2), 160 (Z3), 200 (Z4), 230 (Z5): one second each, twice.
+        let mut k = 0.0;
+        for _ in 0..2 {
+            for w in [100.0, 120.0, 160.0, 200.0, 230.0] {
+                ride_tick(&mut s, t0, &ride(true, Some(w)), k, &AUTO);
+                k += 1.0;
+            }
+        }
+        ride_tick(&mut s, t0, &ride(false, None), k, &AUTO);
+        let v = s.ride_sum_view(false).unwrap();
+        assert_eq!(v.zones, [2, 2, 2, 2, 2]);
+        assert_eq!((v.avg_w, v.max_w), (Some(162.0), Some(230.0)));
+        assert_eq!(v.ftp_w, 200);
+    }
+
+    #[test]
+    fn est_ftp_is_the_best_20_minute_average_times_95_percent_and_never_partial() {
+        let t0 = Instant::now();
+        let mut s = Sched::new();
+        // 1199 s at 220 W: not yet 20 minutes, so no estimate.
+        for k in 0..1199 {
+            ride_tick(&mut s, t0, &ride(true, Some(220.0)), f64::from(k), &AUTO);
+        }
+        assert_eq!(s.est_ftp_w(), None);
+        ride_tick(&mut s, t0, &ride(true, Some(220.0)), 1199.0, &AUTO);
+        assert_eq!(s.est_ftp_w(), Some(209));
+        // A harder stretch raises the best window; an easier one never lowers it.
+        for k in 1200..1500 {
+            ride_tick(&mut s, t0, &ride(true, Some(300.0)), f64::from(k), &AUTO);
+        }
+        let hard = s.est_ftp_w().unwrap();
+        assert!(hard > 209);
+        for k in 1500..2800 {
+            ride_tick(&mut s, t0, &ride(true, Some(100.0)), f64::from(k), &AUTO);
+        }
+        assert_eq!(s.est_ftp_w(), Some(hard));
+        // It survives the end of the ride and shows on the summary card.
+        ride_tick(&mut s, t0, &ride(false, None), 2800.0, &AUTO);
+        assert_eq!(s.est_ftp_w(), Some(hard));
+        assert_eq!(s.ride_sum_view(false).unwrap().est_ftp_w, Some(hard));
+        // The next ride starts over.
+        ride_tick(&mut s, t0, &ride(true, Some(100.0)), 2801.0, &AUTO);
+        assert_eq!(s.est_ftp_w(), None);
+    }
+
+    #[test]
+    fn a_short_ride_has_no_estimate_on_its_card() {
+        let t0 = Instant::now();
+        let mut s = Sched::new();
+        for k in 0..600 {
+            ride_tick(&mut s, t0, &ride(true, Some(250.0)), f64::from(k), &AUTO);
+        }
+        ride_tick(&mut s, t0, &ride(false, None), 600.0, &AUTO);
+        assert_eq!(s.ride_sum_view(false).unwrap().est_ftp_w, None);
+    }
+
+    #[test]
+    fn pinned_ride_shows_the_last_summary_or_the_hud_with_dashes() {
+        let t0 = Instant::now();
+        let pin = LwMode::Playlist(LwPlaylist::Ride);
+        let mut s = Sched::new();
+        let idle = LwSnapshot::default();
+        assert_eq!(ride_tick(&mut s, t0, &idle, 0.0, &pin), "ride");
+        let v = s.ride_view(t0, &wall(12), &inp(&idle, t0), false);
+        assert_eq!((v.watts, v.elapsed_s, v.hist.len()), (None, None, 0));
+        for k in 1..6 {
+            assert_eq!(
+                ride_tick(&mut s, t0, &ride(true, Some(150.0)), f64::from(k), &pin),
+                "ride"
+            );
+        }
+        ride_tick(&mut s, t0, &ride(false, None), 6.0, &pin);
+        // Long after the 20 s: still the summary.
+        assert_eq!(ride_tick(&mut s, t0, &idle, 600.0, &pin), "ridesum");
+    }
+
+    #[test]
+    fn elapsed_trusts_started_only_while_sane_and_falls_back_to_the_rising_edge() {
+        let t0 = Instant::now();
+        let mut s = Sched::new();
+        let mut snap = ride(true, Some(150.0));
+        if let Some(Some(r)) = &mut snap.ride {
+            // 12:00:00Z is the wall clock: started 25 minutes ago.
+            r.started = Some("2026-01-01T11:35:00Z".into());
+        }
+        let i = inp(&snap, t0);
+        s.tick(t0, &wall(12), &i, &AUTO);
+        assert_eq!(
+            s.ride_view(t0, &wall(12), &i, false).elapsed_s,
+            Some(1500.0)
+        );
+        // A `started` from days ago (never reset) is not trusted: the unit's own clock counts.
+        let mut s = Sched::new();
+        if let Some(Some(r)) = &mut snap.ride {
+            r.started = Some("2025-12-20T08:00:00Z".into());
+        }
+        let i = inp(&snap, t0);
+        s.tick(t0, &wall(12), &i, &AUTO);
+        let later = at(t0, 7.0);
+        let j = inp(&snap, later);
+        assert_eq!(
+            s.ride_view(later, &wall(12), &j, false).elapsed_s,
+            Some(7.0)
+        );
     }
 
     #[test]
