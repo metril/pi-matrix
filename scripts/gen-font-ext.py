@@ -2,14 +2,16 @@
 """Generates app/src/lw/gfx/fonts_ext.rs: non-ASCII glyphs for the Glyph (5x7, 9 rows) and Mote
 (3x5, upper-case) fonts. Latin accents are composed from the ASCII glyphs in fonts_data.rs;
 Greek, Cyrillic and symbols are hand drawn below. ASCII keys are never emitted (parity)."""
+
 import os
 import re
 import unicodedata
+from pathlib import Path
 
 here = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(here, "..", "app", "src", "lw", "gfx", "fonts_data.rs")
 OUT = os.path.join(here, "..", "app", "src", "lw", "gfx", "fonts_ext.rs")
-src = open(DATA).read()
+src = Path(DATA).read_text()
 
 
 def table(name, h):
@@ -18,7 +20,7 @@ def table(name, h):
     t = {}
     for c, w, d in re.findall(r"\('((?:\\\\|\\'|.))', (\d+), \"([01]+)\"\)", src[a:b]):
         w = int(w)
-        t[c.replace("\\", "")] = [d[i * w:(i + 1) * w] for i in range(h)]
+        t[c.replace("\\", "")] = [d[i * w : (i + 1) * w] for i in range(h)]
     return t
 
 
@@ -1189,27 +1191,90 @@ MOTE_ART = r"""
 """
 
 HOMO = {  # Greek / Cyrillic capitals drawn like a Latin letter
-    "ΑΆΆ": "A", "Β": "B", "ΕΈ": "E", "Ζ": "Z", "ΗΉ": "H", "ΙΊ": "I", "Κ": "K", "Μ": "M", "Ν": "N",
-    "ΟΌ": "O", "Ρ": "P", "Τ": "T", "ΥΎ": "Y", "Χ": "X",
-    "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C",
-    "Т": "T", "Х": "X", "І": "I", "Ј": "J", "Ѕ": "S",
-    "ο": "o", "ρ": "p", "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x",
-    "і": "i", "ј": "j", "ѕ": "s", "ν": "v",
+    "ΑΆΆ": "A",
+    "Β": "B",
+    "ΕΈ": "E",
+    "Ζ": "Z",
+    "ΗΉ": "H",
+    "ΙΊ": "I",
+    "Κ": "K",
+    "Μ": "M",
+    "Ν": "N",
+    "ΟΌ": "O",
+    "Ρ": "P",
+    "Τ": "T",
+    "ΥΎ": "Y",
+    "Χ": "X",
+    "А": "A",
+    "В": "B",
+    "Е": "E",
+    "К": "K",
+    "М": "M",
+    "Н": "H",
+    "О": "O",
+    "Р": "P",
+    "С": "C",
+    "Т": "T",
+    "Х": "X",
+    "І": "I",
+    "Ј": "J",
+    "Ѕ": "S",
+    "ο": "o",
+    "ρ": "p",
+    "а": "a",
+    "е": "e",
+    "о": "o",
+    "р": "p",
+    "с": "c",
+    "у": "y",
+    "х": "x",
+    "і": "i",
+    "ј": "j",
+    "ѕ": "s",
+    "ν": "v",
 }
 
 # Combining marks -> accent kind
-MARK = {0x300: "grave", 0x301: "acute", 0x302: "circ", 0x303: "tilde", 0x304: "macron", 0x306: "breve",
-        0x307: "dot", 0x308: "diaer", 0x30A: "ring", 0x30B: "dacute", 0x30C: "caron", 0x327: "cedilla",
-        0x328: "ogonek", 0x326: "cedilla"}
+MARK = {
+    0x300: "grave",
+    0x301: "acute",
+    0x302: "circ",
+    0x303: "tilde",
+    0x304: "macron",
+    0x306: "breve",
+    0x307: "dot",
+    0x308: "diaer",
+    0x30A: "ring",
+    0x30B: "dacute",
+    0x30C: "caron",
+    0x327: "cedilla",
+    0x328: "ogonek",
+    0x326: "cedilla",
+}
 TOP2 = {  # lower-case, rows 0-1, 5 wide centred on col 2
-    "acute": ["...#.", "..#.."], "grave": [".#...", "..#.."], "circ": ["..#..", ".#.#."],
-    "caron": [".#.#.", "..#.."], "diaer": [".....", ".#.#."], "tilde": [".##.#", "#.##."],
-    "ring": [".##..", ".##.."], "macron": [".....", ".###."], "breve": ["#...#", ".###."],
-    "dot": [".....", "..#.."], "dacute": ["..#.#", ".#.#."],
+    "acute": ["...#.", "..#.."],
+    "grave": [".#...", "..#.."],
+    "circ": ["..#..", ".#.#."],
+    "caron": [".#.#.", "..#.."],
+    "diaer": [".....", ".#.#."],
+    "tilde": [".##.#", "#.##."],
+    "ring": [".##..", ".##.."],
+    "macron": [".....", ".###."],
+    "breve": ["#...#", ".###."],
+    "dot": [".....", "..#.."],
+    "dacute": ["..#.#", ".#.#."],
 }
 TOP1 = {  # caps and tall lower-case, row 0 only
-    "acute": "...#.", "grave": ".#...", "circ": "..#..", "caron": "#.#.#", "diaer": ".#.#.",
-    "tilde": ".##.#", "ring": ".##..", "macron": ".###.", "breve": "#...#", "dot": "..#..",
+    "acute": "...#.",
+    "grave": ".#...",
+    "circ": "..#..",
+    "caron": "#.#.#",
+    "diaer": ".#.#.",
+    "tilde": ".##.#",
+    "ring": ".##..",
+    "macron": ".###.",
+    "breve": "#...#",
+    "dot": "..#..",
     "dacute": "..#.#",
 }
 BELOW = {"cedilla": ["..#..", ".##.."], "ogonek": ["...#.", "..##."]}
@@ -1246,14 +1311,14 @@ def compress(rows):
             break
     else:
         r = 2
-    return ["0" * len(body[0])] + body[:r] + body[r + 1:] + rows[7:]
+    return ["0" * len(body[0])] + body[:r] + body[r + 1 :] + rows[7:]
 
 
 def compose(base, marks, lower, tall):
     rows = list(G[base])
     w = len(rows[0])
     if base in "ij" and lower:
-        rows = ["0" * w, "0" * w] + rows[2:] if base == "j" else ["0" * w, "0" * w] + rows[2:]
+        rows = ["0" * w, "0" * w] + rows[2:]
         if base == "i":
             rows = rows[:2] + ["1" * w] + rows[3:]
             rows[2] = rows[3]
@@ -1320,7 +1385,12 @@ def build_glyph():
     out["Ĺ"] = compose("L", ["acute"], False, False)
     out["ģ"] = compose("g", ["acute"], True, False)
     # accent composition for every precomposed char in the ranges
-    cps = list(range(0xC0, 0x100)) + list(range(0x100, 0x180)) + list(range(0x386, 0x3CF)) + [0x401, 0x419, 0x439, 0x451, 0x407, 0x457]
+    cps = (
+        list(range(0xC0, 0x100))
+        + list(range(0x100, 0x180))
+        + list(range(0x386, 0x3CF))
+        + [0x401, 0x419, 0x439, 0x451, 0x407, 0x457]
+    )
     miss = []
     for cp in cps:
         ch = chr(cp)
@@ -1331,7 +1401,9 @@ def build_glyph():
         if not marks or None in marks:
             miss.append(ch)
             continue
-        gb = {"Ά": "Α", "Έ": "Ε", "Ή": "Η", "Ί": "Ι", "Ό": "Ο", "Ύ": "Υ"}.get(base, base)
+        gb = {"Ά": "Α", "Έ": "Ε", "Ή": "Η", "Ί": "Ι", "Ό": "Ο", "Ύ": "Υ"}.get(
+            base, base
+        )
         if gb in HOMO.values() or base in "ΑΒΕΗΙΚΜΝΟΡΤΥΧАВЕКМНОРСТХІ" or gb not in G:
             b2 = None
             for chars, b in HOMO.items():
@@ -1388,8 +1460,26 @@ def build_mote(gout):
             out[key] = out[d[0]]
         elif b in out:
             out[key] = out[b]
-    alias = {"Ø": "O", "Ð": "D", "Đ": "D", "Þ": "P", "Ł": "L", "Ħ": "H", "Ŧ": "T", "Ŋ": "N", "Ĳ": "I",
-             "ß": None, "ΐ": "Ι", "ΰ": "Υ", "¢": "C", "§": "S", "©": "C", "®": "R", "Ŀ": "L", "Ђ": "D"}
+    alias = {
+        "Ø": "O",
+        "Ð": "D",
+        "Đ": "D",
+        "Þ": "P",
+        "Ł": "L",
+        "Ħ": "H",
+        "Ŧ": "T",
+        "Ŋ": "N",
+        "Ĳ": "I",
+        "ß": None,
+        "ΐ": "Ι",
+        "ΰ": "Υ",
+        "¢": "C",
+        "§": "S",
+        "©": "C",
+        "®": "R",
+        "Ŀ": "L",
+        "Ђ": "D",
+    }
     for k, v in alias.items():
         if v and k not in out:
             out[k] = M[v] if v in M else out[v]
@@ -1413,9 +1503,12 @@ mout = build_mote(gout)
 print("no composition for:", "".join(miss))
 text = "//! Generated by scripts/gen-font-ext.py (non-ASCII glyphs); do not edit.\n\nuse super::fonts_data::GlyphDef;\n\n"
 text += emit("GLYPH_EXT", GH, gout, G0) + "\n" + emit("MOTE_EXT", MH, mout, M0)
-open(OUT, "w").write(text)
+Path(OUT).write_text(text)
 print(len(gout), len(mout))
 if os.environ.get("PREVIEW"):
     for ch in os.environ["PREVIEW"]:
         t = gout.get(ch)
-        print(ch, "\n".join(r.replace("0", ".").replace("1", "#") for r in t) if t else None)
+        print(
+            ch,
+            "\n".join(r.replace("0", ".").replace("1", "#") for r in t) if t else None,
+        )

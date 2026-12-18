@@ -11,6 +11,7 @@ Blob = zlib(level 9) of: u32le N, then N x (u32le cp, u8 width) sorted by cp, th
 that order; each glyph is 13 rows x width bits, row-major MSB-first, packed tight and padded to a
 byte. Row 0 is 10 px above the baseline, row 12 is 2 px below it.
 """
+
 import os
 import struct
 import sys
@@ -86,23 +87,46 @@ def codes(codec, rows):
 
 def main():
     d = sys.argv[1]
-    out = sys.argv[2] if len(sys.argv) > 2 else os.path.join(
-        os.path.dirname(__file__), "..", "app", "assets", "cjk12.bin")
-    f = {k: parse(os.path.join(d, f"fusion-pixel-12px-proportional-{k}.bdf")) for k in ("ja", "zh_hans", "ko")}
-    rng = [(0x20, 0x7E), (0xA0, 0x17F), (0x391, 0x3C9), (0x401, 0x45F), (0x2010, 0x2027),
-           (0x2030, 0x203B), (0x20AC, 0x20AC), (0x2190, 0x2193), (0x2460, 0x2473), (0x3000, 0x303F),
-           (0x3041, 0x3096), (0x309B, 0x30FF), (0x31F0, 0x31FF), (0x3131, 0x3163), (0xFF01, 0xFF5E),
-           (0xFF61, 0xFF9F), (0xFFE0, 0xFFE5)]
+    out = (
+        sys.argv[2]
+        if len(sys.argv) > 2
+        else os.path.join(os.path.dirname(__file__), "..", "app", "assets", "cjk12.bin")
+    )
+    f = {
+        k: parse(os.path.join(d, f"fusion-pixel-12px-proportional-{k}.bdf"))
+        for k in ("ja", "zh_hans", "ko")
+    }
+    rng = [
+        (0x20, 0x7E),
+        (0xA0, 0x17F),
+        (0x391, 0x3C9),
+        (0x401, 0x45F),
+        (0x2010, 0x2027),
+        (0x2030, 0x203B),
+        (0x20AC, 0x20AC),
+        (0x2190, 0x2193),
+        (0x2460, 0x2473),
+        (0x3000, 0x303F),
+        (0x3041, 0x3096),
+        (0x309B, 0x30FF),
+        (0x31F0, 0x31FF),
+        (0x3131, 0x3163),
+        (0xFF01, 0xFF5E),
+        (0xFF61, 0xFF9F),
+        (0xFFE0, 0xFFE5),
+    ]
     want = {c for a, b in rng for c in range(a, b + 1)}
     jis = codes("euc_jp", range(0xA1, 0xF5))
     gb = codes("gb2312", range(0xA1, 0xF8))
     ks = codes("euc_kr", range(0xB0, 0xC9))  # Hangul syllables only
     glyphs = {}
+
     def put(cp, src):
         c = f[src].get(cp)
         r = render(c) if c is not None else None
         if r is not None:
             glyphs[cp] = r
+
     for cp in sorted(want | jis):
         put(cp, "ja")
     for cp in sorted(gb - set(glyphs)):
@@ -113,7 +137,9 @@ def main():
         if cp not in glyphs:
             put(cp, "zh_hans") if cp in f["zh_hans"] else put(cp, "ko")
     cps = sorted(glyphs)
-    head = struct.pack("<I", len(cps)) + b"".join(struct.pack("<IB", cp, glyphs[cp][0]) for cp in cps)
+    head = struct.pack("<I", len(cps)) + b"".join(
+        struct.pack("<IB", cp, glyphs[cp][0]) for cp in cps
+    )
     body = bytearray()
     for cp in cps:
         w, rows = glyphs[cp]

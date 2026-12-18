@@ -8,17 +8,25 @@ Each image is area-averaged (premultiplied) to 12x12, alpha-thresholded (no outl
 one shared 63-colour palette. Blob = zlib(level 9) of: u8 palette size P, P x RGB, u16le N,
 N x u32le codepoint (sorted), N x 144 palette indices (0 = transparent, i = palette[i-1]).
 """
+
 import os
 import struct
 import sys
 import zlib
+from pathlib import Path
 
 from PIL import Image
 
 here = os.path.dirname(os.path.abspath(__file__))
 d = sys.argv[1]
-out = sys.argv[2] if len(sys.argv) > 2 else os.path.join(here, "..", "app", "assets", "emoji12.bin")
-cps = sorted({ord(c) for c in open(os.path.join(here, "emoji-list.txt"), encoding="utf-8").read().strip()})
+out = (
+    sys.argv[2]
+    if len(sys.argv) > 2
+    else os.path.join(here, "..", "app", "assets", "emoji12.bin")
+)
+cps = sorted(
+    {ord(c) for c in Path(here, "emoji-list.txt").read_text(encoding="utf-8").strip()}
+)
 imgs = []
 for cp in cps:
     im = Image.open(os.path.join(d, f"{cp:x}.png")).convert("RGBA")
@@ -37,7 +45,13 @@ body = bytearray()
 for im in imgs:
     for p in im.getdata():
         body.append(next(it) + 1 if p[3] >= 128 else 0)
-raw = bytes([used]) + bytes(pal) + struct.pack("<H", len(cps)) + b"".join(struct.pack("<I", c) for c in cps) + bytes(body)
+raw = (
+    bytes([used])
+    + bytes(pal)
+    + struct.pack("<H", len(cps))
+    + b"".join(struct.pack("<I", c) for c in cps)
+    + bytes(body)
+)
 blob = zlib.compress(raw, 9)
-open(out, "wb").write(blob)
+Path(out).write_bytes(blob)
 print(f"{len(cps)} emoji, {used} colours, raw {len(raw)} B, compressed {len(blob)} B")
