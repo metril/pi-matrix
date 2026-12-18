@@ -20,6 +20,7 @@ pub fn render(t: &LwTime) -> String {
         primary: ok(&t.primary),
         backup: ok(&t.backup),
         dhcp_backups: t.dhcp_backups,
+        ptp: Default::default(),
     };
     if t.primary.is_empty() && t.backup.is_empty() {
         t = LwTime::default();
@@ -127,6 +128,7 @@ mod tests {
             primary: vec![],
             backup: vec!["bad host".into()],
             dhcp_backups: true,
+            ptp: Default::default(),
         };
         assert_eq!(render(&empty), c);
         assert!(write_if_changed(d.path(), &c).unwrap());

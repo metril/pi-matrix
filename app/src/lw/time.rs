@@ -1,5 +1,6 @@
 //! Time-sync status (chronyc, falling back to adjtimex + timesyncd).
 
+use super::ptp::{PtpState, PtpStatus};
 use crate::models::LwTime;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +12,8 @@ use utoipa::ToSchema;
 #[serde(rename_all = "snake_case")]
 pub enum TimeSource {
     Ntp,
+    /// A PTP grandmaster disciplines the clock.
+    Ptp,
     #[default]
     None,
 }
@@ -34,6 +37,8 @@ pub struct TimeStatus {
     pub server_role: Option<String>,
     pub offset_ms: Option<f64>,
     pub last_update_s: Option<u64>,
+    #[serde(default)]
+    pub ptp: PtpStatus,
 }
 
 const SLOW_EVERY: Duration = Duration::from_secs(30);
@@ -137,7 +142,7 @@ fn synced_of(slow: &Slow, kernel: impl FnOnce() -> bool) -> bool {
 }
 
 /// Combine the kernel flag and timesyncd details.
-fn classify(synced: bool, slow: &Slow, cfg: &LwTime) -> TimeStatus {
+fn classify(synced: bool, slow: &Slow, cfg: &LwTime, ptp: &PtpStatus) -> TimeStatus {
     let has_server = slow.server.is_some();
     let state = if slow.chrony_no_sources {
         TimeState::Unconfigured
@@ -150,7 +155,9 @@ fn classify(synced: bool, slow: &Slow, cfg: &LwTime) -> TimeStatus {
     };
     TimeStatus {
         synced,
-        source: if synced && (has_server || slow.last_update_s.is_some()) {
+        source: if synced && ptp.state == PtpState::Ptp {
+            TimeSource::Ptp
+        } else if synced && (has_server || slow.last_update_s.is_some()) {
             TimeSource::Ntp
         } else {
             TimeSource::None
@@ -160,7 +167,18 @@ fn classify(synced: bool, slow: &Slow, cfg: &LwTime) -> TimeStatus {
         server_role: slow.server.as_deref().map(|h| role_of(h, cfg).into()),
         offset_ms: slow.offset_ms,
         last_update_s: slow.last_update_s,
+        ptp: ptp.clone(),
     }
+}
+
+/// While PTP disciplines the clock chrony runs `-x` (its leap status says nothing): trust the
+/// kernel flag, or SLAVE with the offset under 1 ms.
+fn ptp_synced(ptp: &PtpStatus, kernel: impl FnOnce() -> bool) -> bool {
+    kernel()
+        || (ptp.port_state.as_deref() == Some("slave")
+            && ptp
+                .offset_ns
+                .is_some_and(|o| o.abs() < super::ptp::LOCK_OFFSET_NS))
 }
 
 /// Runs `cmd` with a timeout; any failure (missing binary, timeout) is `None`.
@@ -261,7 +279,7 @@ impl TimePoller {
     }
 
     /// Refresh at most once a second; returns the current status.
-    pub fn poll(&mut self, now: Instant, cfg: &LwTime) -> &TimeStatus {
+    pub fn poll(&mut self, now: Instant, cfg: &LwTime, ptp: &PtpStatus) -> &TimeStatus {
         if self.last_fast.is_some_and(|t| now < t + FAST_EVERY) {
             return &self.status;
         }
@@ -287,7 +305,12 @@ impl TimePoller {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        self.status = classify(synced_of(&slow, kernel_synced), &slow, cfg);
+        let synced = if ptp.state == PtpState::Ptp {
+            ptp_synced(ptp, kernel_synced)
+        } else {
+            synced_of(&slow, kernel_synced)
+        };
+        self.status = classify(synced, &slow, cfg, ptp);
         &self.status
     }
 }
@@ -306,15 +329,35 @@ mod tests {
 
     #[test]
     fn classify_table() {
-        let c = classify(true, &slow(Some("pool"), Some(60)), &LwTime::default());
+        let c = classify(
+            true,
+            &slow(Some("pool"), Some(60)),
+            &LwTime::default(),
+            &PtpStatus::default(),
+        );
         assert_eq!((c.state, c.source), (TimeState::Ok, TimeSource::Ntp));
         assert_eq!(c.last_update_s, Some(60));
-        let c = classify(true, &slow(None, None), &LwTime::default());
+        let c = classify(
+            true,
+            &slow(None, None),
+            &LwTime::default(),
+            &PtpStatus::default(),
+        );
         assert_eq!((c.state, c.source), (TimeState::Ok, TimeSource::None));
-        let c = classify(false, &slow(Some("pool"), None), &LwTime::default());
+        let c = classify(
+            false,
+            &slow(Some("pool"), None),
+            &LwTime::default(),
+            &PtpStatus::default(),
+        );
         assert_eq!((c.state, c.source), (TimeState::Unsynced, TimeSource::None));
         assert!(!c.synced);
-        let c = classify(false, &slow(None, None), &LwTime::default());
+        let c = classify(
+            false,
+            &slow(None, None),
+            &LwTime::default(),
+            &PtpStatus::default(),
+        );
         assert_eq!(c.state, TimeState::Unconfigured);
     }
 
@@ -341,6 +384,7 @@ mod tests {
                 ..Slow::default()
             },
             &cfg,
+            &PtpStatus::default(),
         );
         assert_eq!(c.state, TimeState::Unconfigured);
     }
@@ -365,6 +409,38 @@ mod tests {
     }
 
     #[test]
+    fn ptp_source_and_sync() {
+        let ptp = |state, port: &str, off| PtpStatus {
+            enabled: true,
+            available: true,
+            state,
+            port_state: Some(port.into()),
+            offset_ns: Some(off),
+            gm_identity: None,
+        };
+        let on = ptp(PtpState::Ptp, "slave", 20_000);
+        assert!(ptp_synced(&on, || false));
+        assert!(!ptp_synced(&ptp(PtpState::Ptp, "slave", 2_000_000), || {
+            false
+        }));
+        assert!(!ptp_synced(&ptp(PtpState::Ptp, "uncalibrated", 5), || {
+            false
+        }));
+        assert!(ptp_synced(&ptp(PtpState::Ptp, "uncalibrated", 5), || true));
+        let s = slow(Some("time1.google.com"), Some(5));
+        let c = classify(true, &s, &LwTime::default(), &on);
+        assert_eq!((c.source, c.state), (TimeSource::Ptp, TimeState::Ok));
+        assert_eq!(c.ptp, on);
+        // monitoring only: still NTP
+        let mon = ptp(PtpState::Acquiring, "slave", 5);
+        let c = classify(true, &s, &LwTime::default(), &mon);
+        assert_eq!(c.source, TimeSource::Ntp);
+        // unsynced PTP is not a source
+        let c = classify(false, &s, &LwTime::default(), &on);
+        assert_eq!(c.source, TimeSource::None);
+    }
+
+    #[test]
     fn parse_server_lines() {
         let o = "ServerName=0.pool.ntp.org\nServerAddress=1.2.3.4\nNTPMessage={ Leap=0 }\n";
         assert_eq!(parse_server(o).as_deref(), Some("0.pool.ntp.org"));
@@ -385,9 +461,15 @@ mod tests {
     fn poll_is_rate_limited_and_does_not_panic() {
         let mut p = TimePoller::new();
         let t0 = Instant::now();
-        let a = p.poll(t0, &LwTime::default()).clone();
+        let a = p
+            .poll(t0, &LwTime::default(), &PtpStatus::default())
+            .clone();
         assert_eq!(
-            p.poll(t0 + Duration::from_millis(500), &LwTime::default()),
+            p.poll(
+                t0 + Duration::from_millis(500),
+                &LwTime::default(),
+                &PtpStatus::default()
+            ),
             &a
         );
     }
