@@ -282,6 +282,20 @@ fn ws_request(u: &Url, cfg: &MosaicCfg) -> Result<tungstenite::handshake::client
         .parse()
         .map_err(|_| "bad key".to_string())?;
     req.headers_mut().insert("Authorization", v);
+    // Mosaic (or the proxy in front of it) refuses an upgrade without an Origin (HTTP 403),
+    // as a browser display always sends one; send the server's own origin.
+    let default_port = if u.tls { 443 } else { 80 };
+    let origin = if u.port == default_port {
+        format!("{}://{host}", if u.tls { "https" } else { "http" })
+    } else {
+        format!(
+            "{}://{host}:{}",
+            if u.tls { "https" } else { "http" },
+            u.port
+        )
+    };
+    let o = origin.parse().map_err(|_| "bad origin".to_string())?;
+    req.headers_mut().insert("Origin", o);
     Ok(req)
 }
 
@@ -595,6 +609,26 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn upgrade_sends_the_server_origin() {
+        let cfg = |b: &str| MosaicCfg {
+            base_url: b.into(),
+            group_id: "g".into(),
+            endpoint_id: "e".into(),
+            api_key: "sk_x".into(),
+            allowed_hosts: vec![],
+        };
+        for (base, want) in [
+            ("https://mosaic.invalid", "https://mosaic.invalid"),
+            ("http://mosaic.invalid:8000", "http://mosaic.invalid:8000"),
+            ("http://mosaic.invalid", "http://mosaic.invalid"),
+        ] {
+            let c = cfg(base);
+            let r = ws_request(&parse_url(base).unwrap(), &c).unwrap();
+            assert_eq!(r.headers()["Origin"], want);
+        }
+    }
     use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
     use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
