@@ -195,7 +195,7 @@ impl Modify for Security {
         preview::get_preview, preview::post_preview,
         backup::get_backup, backup::restore,
         lw::get_state, lw::put_state, lw::patch_state, lw::get_settings, lw::put_settings,
-        lw::get_catalog, lw::get_time, lw::post_control
+        lw::get_catalog, lw::get_time, lw::post_control, lw::put_image
     ),
     components(schemas(
         crate::state::Event, crate::state::FullState, FieldError, ErrorBody,
@@ -222,7 +222,7 @@ impl Modify for Security {
         crate::lw::data::WxDerived, crate::lw::LwStatus, crate::lw::TimeStatus,
         crate::lw::time::TimeSource, crate::lw::time::TimeState,
         crate::state::LwControlReq, crate::state::LwControlAck,
-        lw::LwRev, lw::LwStateView, lw::LwCatalog, lw::LwWorldInfo, lw::LwCardInfo, lw::LwPlaylistInfo
+        lw::LwRev, lw::LwImageAck, lw::LwImageInfo, lw::LwImagesView, crate::lw::data::LwMedia, lw::LwStateView, lw::LwCatalog, lw::LwWorldInfo, lw::LwCardInfo, lw::LwPlaylistInfo
     )),
     modifiers(&Security),
     servers((url = "/api/v1"))
@@ -320,6 +320,10 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         .route("/lw/catalog", get(lw::get_catalog))
         .route("/lw/time", get(lw::get_time))
         .route("/lw/control", post(lw::post_control))
+        .route(
+            "/lw/images/{slot}",
+            put(lw::put_image).layer(DefaultBodyLimit::max(crate::media::MAX_UPLOAD)),
+        )
         .route_layer(middleware::from_fn_with_state(ctx.clone(), auth::require));
     let open = Router::new()
         .route("/health", get(routes::health))

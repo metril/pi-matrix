@@ -7,6 +7,7 @@ pub mod energy_hist;
 pub mod ephem;
 pub mod events;
 pub mod gfx;
+pub mod image;
 pub mod m;
 #[cfg(test)]
 mod parity;

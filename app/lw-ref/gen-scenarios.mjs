@@ -1,5 +1,5 @@
 // Regenerates the world and event scenarios in scenarios.json (deterministic, idempotent).
-// Hand-authored scenarios (ids not starting with "w-", "ev-" or "sc-") are kept as they are.
+// Hand-authored scenarios (ids not starting with "w-", "ev-", "sc-" or "np-") are kept as they are.
 //   node app/lw-ref/gen-scenarios.mjs && node app/lw-ref/render.mjs
 // Per world: w-<id>-{day-clear,dusk-cloudy,night-clear,day-rain,night-snow,dusk-storm}, w-<id>-fut
 //   (day clear, +3h rain, future wind 25), w-<id>-np (skyline, tide, aurora: night playlist).
@@ -13,7 +13,7 @@ import { load } from './render.mjs';
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const file = path.join(dir, 'scenarios.json');
 const { lw } = load({ ev: 1, amb: 1 });
-const kept = JSON.parse(fs.readFileSync(file, 'utf8')).scenarios.filter((s) => !/^(w|ev|sc)-/.test(s.id));
+const kept = JSON.parse(fs.readFileSync(file, 'utf8')).scenarios.filter((s) => !/^(w|ev|sc|np)-/.test(s.id));
 
 const out = [];
 let n = 0;
@@ -68,5 +68,7 @@ sc('sc-air-outdoor50', 'air', { outdoor: 50 });
 sc('sc-air-fan1', 'air', { fan: 1 });
 for (const m of ['normal', 'peak', 'outage']) sc(`sc-energy-${m}`, 'energy', { mode: m });
 for (const t of [3, 0.1, 8, 15]) sc(`sc-sentinel-t${t}`, 'sentinel', {}, t);
+// np-*: S11 now playing (REF procedural album). t picks vinyl phase, marquee offset and progress.
+for (const t of [1, 6.25, 41]) sc(`np-t${t}`, 'nowplaying', {}, t);
 fs.writeFileSync(file, JSON.stringify({ scenarios: [...kept, ...out] }, null, 1) + '\n');
 console.log(`${kept.length} kept, ${out.length} generated`);

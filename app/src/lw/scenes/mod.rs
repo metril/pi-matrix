@@ -10,6 +10,7 @@ pub mod dryer;
 pub mod energy;
 pub mod fonts;
 pub mod night;
+pub mod nowplaying;
 pub mod washer;
 pub mod washer_programs;
 pub mod weather;
@@ -70,12 +71,24 @@ pub enum SceneInput {
     Banner(banner::BannerView),
     Alert(alert::AlertView),
     Digest(digest::DigestView),
+    NowPlaying(nowplaying::NowPlayingView),
 }
 
 /// Registry ids.
 pub const IDS: &[&str] = &[
-    "fonts", "night", "weather", "washer", "almanac", "dryer", "calendar", "air", "energy",
-    "banner", "alert", "digest",
+    "fonts",
+    "night",
+    "weather",
+    "washer",
+    "almanac",
+    "dryer",
+    "calendar",
+    "air",
+    "energy",
+    "banner",
+    "alert",
+    "digest",
+    "nowplaying",
 ];
 
 struct FontsScene;
@@ -158,6 +171,9 @@ pub fn make(id: &str, input: SceneInput) -> Option<Box<dyn Scene>> {
         ("banner", SceneInput::Banner(v)) => Some(Box::new(banner::BannerScene::new(v))),
         ("alert", SceneInput::Alert(v)) => Some(Box::new(alert::AlertScene::new(v))),
         ("digest", SceneInput::Digest(v)) => Some(Box::new(digest::DigestScene::new(v))),
+        ("nowplaying", SceneInput::NowPlaying(v)) => {
+            Some(Box::new(nowplaying::NowPlayingScene::new(v)))
+        }
         _ => None,
     }
 }

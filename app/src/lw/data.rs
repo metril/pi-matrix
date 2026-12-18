@@ -1,11 +1,13 @@
 //! Pushed data blocks (site, lights, night force, weather). RAM only.
 
+use super::image::ImageStore;
 use super::scenes::weather::Overlay;
 use super::world::{Tod, WorldIn, Wx};
 use crate::models::{FieldError, LwSite, LwTempUnit};
 use crate::pages::LocalTime;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use utoipa::ToSchema;
 
@@ -22,6 +24,7 @@ const TTL_OTHER: Duration = Duration::from_secs(24 * 3600);
 const TTL_AIR: Duration = Duration::from_secs(30 * 60);
 const TTL_ENERGY: Duration = Duration::from_secs(5 * 60);
 const TTL_AMBIENT: Duration = Duration::from_secs(600);
+const TTL_MEDIA: Duration = Duration::from_secs(24 * 3600);
 /// Forecast hour must be this close to now+3 h to count as the "future".
 const FUTURE_TOL_S: i64 = 90 * 60;
 const CAPTION_WINDOW_S: i64 = 12 * 3600;
@@ -203,6 +206,13 @@ pub struct LwSnapshot {
     )]
     #[schema(value_type = Option<LwAmbient>)]
     pub ambient: Option<Option<LwAmbient>>,
+    /// The media player shown by Now Playing.
+    #[serde(
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<LwMedia>)]
+    pub media: Option<Option<LwMedia>>,
 }
 
 /// Units pushed by Home Assistant.
@@ -290,6 +300,39 @@ pub struct LwAmbient {
     pub lux: Option<f64>,
 }
 
+/// Now Playing. Art arrives separately (`PUT /lw/images/now_playing`); it is shown only while
+/// that slot's revision equals `art_rev`.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwMedia {
+    /// `playing|paused|idle|off`; free text is kept. Only `playing` is scheduled.
+    #[serde(deserialize_with = "lenient_str")]
+    pub state: Option<String>,
+    pub title: String,
+    pub artist: String,
+    #[serde(deserialize_with = "lenient_str")]
+    pub album: Option<String>,
+    /// Track length in seconds; unknown or 0 hides the bar.
+    #[serde(deserialize_with = "lenient_f64")]
+    pub duration_s: Option<f64>,
+    /// Position in seconds at `position_at`.
+    #[serde(deserialize_with = "lenient_f64")]
+    pub position_s: Option<f64>,
+    /// RFC 3339 time `position_s` was measured; the unit advances it while playing.
+    #[serde(deserialize_with = "lenient_str")]
+    pub position_at: Option<String>,
+    /// Revision of the `now_playing` image slot that holds this track's art.
+    pub art_rev: Option<u64>,
+}
+
+impl LwMedia {
+    pub fn playing(&self) -> bool {
+        self.state
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("playing"))
+    }
+}
+
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub struct LwEnergy {
@@ -369,6 +412,23 @@ pub struct LwCalendar {
 
 type Stamped<T> = Option<(T, Instant)>;
 
+/// Shared handle to the RAM image store. All clones of the data see the same store; two
+/// handles compare equal when they are the same store.
+#[derive(Clone, Default)]
+pub struct ImageHandle(pub Arc<ImageStore>);
+
+impl PartialEq for ImageHandle {
+    fn eq(&self, o: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &o.0)
+    }
+}
+
+impl std::fmt::Debug for ImageHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ImageStore(v{})", self.0.version())
+    }
+}
+
 /// Snapshot of the data pushed by the integration, each block stamped on receipt.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct LwData {
@@ -384,6 +444,9 @@ pub struct LwData {
     house: Stamped<LwHouse>,
     calendar: Stamped<LwCalendar>,
     ambient: Stamped<LwAmbient>,
+    media: Stamped<LwMedia>,
+    /// Handle to the RAM image store (shared by every clone; not part of the pushed data).
+    pub images: ImageHandle,
 }
 
 /// Seconds since each block was received; `None` when absent.
@@ -400,6 +463,7 @@ pub struct LwAges {
     pub house: Option<u64>,
     pub calendar: Option<u64>,
     pub ambient: Option<u64>,
+    pub media: Option<u64>,
 }
 
 /// Weather reduced to what the scenes draw (all temperatures in Celsius).
@@ -781,6 +845,15 @@ impl LwSnapshot {
                 }
             }
         }
+        if let Some(Some(m)) = &self.media {
+            check_str("media.state", m.state.as_deref().unwrap_or(""))?;
+            check_str("media.title", &m.title)?;
+            check_str("media.artist", &m.artist)?;
+            check_str("media.album", m.album.as_deref().unwrap_or(""))?;
+            check_str("media.position_at", m.position_at.as_deref().unwrap_or(""))?;
+            check_num("media.duration_s", m.duration_s)?;
+            check_num("media.position_s", m.position_s)?;
+        }
         if let Some(Some(c)) = &self.calendar {
             check_len("calendar.events", c.events.len(), MAX_LIST)?;
             for (i, e) in c.events.iter().enumerate() {
@@ -834,6 +907,7 @@ impl LwData {
         put(&mut self.house, &s.house, now, replace);
         put(&mut self.calendar, &s.calendar, now, replace);
         put(&mut self.ambient, &s.ambient, now, replace);
+        put(&mut self.media, &s.media, now, replace);
         self.sanitize();
     }
 
@@ -850,6 +924,16 @@ impl LwData {
         }
         if let Some((a, _)) = &mut self.ambient {
             cl(&mut a.lux, 200_000.0);
+        }
+        if let Some((m, _)) = &mut self.media {
+            cl(&mut m.duration_s, 86_400.0);
+            cl(&mut m.position_s, 86_400.0);
+            if m.position_at
+                .as_deref()
+                .is_some_and(|v| parse_rfc3339(v).is_none())
+            {
+                m.position_at = None;
+            }
         }
         if let Some((e, _)) = &mut self.energy {
             cl(&mut e.house_w, 100_000.0);
@@ -936,6 +1020,13 @@ impl LwData {
         fresh(&self.house, TTL_OTHER, now)
     }
 
+    /// Unexpired `media` block and seconds since it was received.
+    pub fn media(&self, now: Instant) -> Option<(&LwMedia, f64)> {
+        let (m, at) = self.media.as_ref()?;
+        let age = now.saturating_duration_since(*at);
+        (age < TTL_MEDIA).then_some((m, age.as_secs_f64()))
+    }
+
     /// Unexpired `calendar` block.
     pub fn calendar(&self, now: Instant) -> Option<&LwCalendar> {
         fresh(&self.calendar, TTL_OTHER, now)
@@ -954,6 +1045,7 @@ impl LwData {
             house: age(&self.house, now),
             calendar: age(&self.calendar, now),
             ambient: age(&self.ambient, now),
+            media: age(&self.media, now),
         }
     }
 
@@ -972,6 +1064,7 @@ impl LwData {
             house: self.house.clone().map(|(v, _)| Some(v)),
             calendar: self.calendar.clone().map(|(v, _)| Some(v)),
             ambient: self.ambient.clone().map(|(v, _)| Some(v)),
+            media: self.media.clone().map(|(v, _)| Some(v)),
         }
     }
 

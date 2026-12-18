@@ -4508,6 +4508,45 @@
    },
    "state": {},
    "opts": {}
+  },
+  {
+   "id": "np-t1",
+   "scene": "nowplaying",
+   "world": null,
+   "t": 1,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3236,
+    "amb": 7236
+   },
+   "state": {},
+   "opts": {}
+  },
+  {
+   "id": "np-t6.25",
+   "scene": "nowplaying",
+   "world": null,
+   "t": 6.25,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3237,
+    "amb": 7237
+   },
+   "state": {},
+   "opts": {}
+  },
+  {
+   "id": "np-t41",
+   "scene": "nowplaying",
+   "world": null,
+   "t": 41,
+   "warmup": 0,
+   "seeds": {
+    "ev": 3238,
+    "amb": 7238
+   },
+   "state": {},
+   "opts": {}
   }
  ]
 }

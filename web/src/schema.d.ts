@@ -105,6 +105,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/lw/images/{slot}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["put_image"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/lw/settings": {
         parameters: {
             query?: never;
@@ -807,6 +823,8 @@ export interface components {
             /** Format: int64 */
             lights_on?: number | null;
             /** Format: int64 */
+            media?: number | null;
+            /** Format: int64 */
             night_force?: number | null;
             /** Format: int64 */
             site?: number | null;
@@ -1060,11 +1078,78 @@ export interface components {
             /** @default [] */
             windows: components["schemas"]["LwWindow"][];
         };
+        LwImageAck: {
+            /**
+             * Format: int64
+             * @description Revision the image gets once the unit has treated it.
+             */
+            rev: number;
+            slot: string;
+        };
+        LwImageInfo: {
+            /** Format: int64 */
+            age_s: number;
+            /** Format: int32 */
+            h: number;
+            /**
+             * Format: int64
+             * @description Revision to quote in `media.art_rev`.
+             */
+            rev: number;
+            /** Format: int32 */
+            w: number;
+        };
+        /** @description What each image slot holds (null while empty). */
+        LwImagesView: {
+            gallery?: components["schemas"]["LwImageInfo"] | null;
+            now_playing?: components["schemas"]["LwImageInfo"] | null;
+            printer?: components["schemas"]["LwImageInfo"] | null;
+        };
         LwLeak: {
             /** @default  */
             label: string;
             /** @default null */
             wet: boolean | null;
+        };
+        /**
+         * @description Now Playing. Art arrives separately (`PUT /lw/images/now_playing`); it is shown only while
+         *     that slot's revision equals `art_rev`.
+         */
+        LwMedia: {
+            /** @default null */
+            album: string | null;
+            /**
+             * Format: int64
+             * @description Revision of the `now_playing` image slot that holds this track's art.
+             * @default null
+             */
+            art_rev: number | null;
+            /** @default  */
+            artist: string;
+            /**
+             * Format: double
+             * @description Track length in seconds; unknown or 0 hides the bar.
+             * @default null
+             */
+            duration_s: number | null;
+            /**
+             * @description RFC 3339 time `position_s` was measured; the unit advances it while playing.
+             * @default null
+             */
+            position_at: string | null;
+            /**
+             * Format: double
+             * @description Position in seconds at `position_at`.
+             * @default null
+             */
+            position_s: number | null;
+            /**
+             * @description `playing|paused|idle|off`; free text is kept. Only `playing` is scheduled.
+             * @default null
+             */
+            state: string | null;
+            /** @default  */
+            title: string;
         };
         LwNight: {
             /**
@@ -1356,6 +1441,8 @@ export interface components {
             /** @default null */
             lights_on: boolean | null;
             /** @default null */
+            media: components["schemas"]["LwMedia"] | null;
+            /** @default null */
             night_force: boolean | null;
             /** @default null */
             site: components["schemas"]["LwSite"] | null;
@@ -1377,7 +1464,10 @@ export interface components {
             dryer?: components["schemas"]["LwDryer"] | null;
             energy?: components["schemas"]["LwEnergy"] | null;
             house?: components["schemas"]["LwHouse"] | null;
+            /** @description Treated images held in RAM, by slot. */
+            images: components["schemas"]["LwImagesView"];
             lights_on?: boolean | null;
+            media?: components["schemas"]["LwMedia"] | null;
             night_force?: boolean | null;
             /** Format: int64 */
             rev: number;
@@ -2432,6 +2522,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FieldError"];
+                };
+            };
+        };
+    };
+    put_image: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description now_playing, gallery or printer */
+                slot: string;
+            };
+            cookie?: never;
+        };
+        /** @description PNG, JPEG or GIF bytes, at most 4 MiB. Held in RAM only. */
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LwImageAck"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unknown slot */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description lw_disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
