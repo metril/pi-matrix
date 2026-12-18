@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { DotName } from './DotName';
-import { IconBell, IconGear, IconLayers, IconLock, IconMatrix, IconPulse, IconWifioff } from '../icons';
+import { IconBell, IconGear, IconSun, IconLayers, IconLock, IconMatrix, IconPulse, IconWifioff } from '../icons';
 import { href, openNotify, type Route } from '../lib/router';
 import { appStore, useApp, useOffline, useUnitName } from '../lib/store';
 import { cap1 } from '../lib/system';
@@ -11,6 +11,7 @@ import type { ConnStatus } from '../lib/ws';
 const NAV = [
   ['now', 'Now', IconMatrix, { name: 'now' }],
   ['library', 'Library', IconLayers, { name: 'library', tab: 'pages' }],
+  ['living', 'Living Window', IconSun, { name: 'living' }],
   ['health', 'Health', IconPulse, { name: 'health' }],
   ['system', 'System', IconGear, { name: 'system' }],
 ] as const;
