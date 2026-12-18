@@ -17,7 +17,7 @@ export function LivingWindow() {
   const [lw, setLw] = useState<LwSettings | null>(null);
   const [worlds, setWorlds] = useState<Worlds>([]);
   const ok = (caps?.api_version ?? 0) >= 2;
-  const { put } = useLw(setLw as (v: LwSettings) => void, unit);
+  const { put, err } = useLw(setLw as (v: LwSettings) => void, unit);
   useEffect(() => {
     if (!ok) return;
     void client.GET('/lw/settings').then((r) => r.data && setLw(r.data)).catch(() => {});
@@ -36,6 +36,7 @@ export function LivingWindow() {
           <Status lw={p.lw} worlds={worlds} />
           <Group footer={!p.lw.enabled ? 'Turn on to configure.' : undefined}>
             <Row label="Living Window"><Toggle label="Living Window" checked={p.lw.enabled} onChange={(a) => void put({ enabled: a })} /></Row>
+            {err && <div class="pad"><p class="errmsg" role="alert">{err}</p></div>}
           </Group>
           {p.lw.enabled && (
             <>

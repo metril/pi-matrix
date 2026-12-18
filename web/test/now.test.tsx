@@ -48,7 +48,7 @@ test('power scale and cap helpers', () => {
   expect(html(full({}, {}, {}, { scale: 0.82 }))).toMatch(/Dimmed to 82\s% to stay within the power budget/);
   const h = html();
   expect(h).toMatch(/Limited to 50\s% of the panels(?:'|&#39;) maximum\./);
-  expect(h).toContain('href="#/system"');
+  expect(h).toContain('href="#/hardware"');
   expect(h).not.toContain('Dimmed to');
 });
 
