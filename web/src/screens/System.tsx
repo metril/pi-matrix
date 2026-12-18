@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'preact/hooks';
 import { IconCopy, IconDownload, IconPower, IconReboot, IconUpload, IconWarning } from '../icons';
-import { Button, Group, Row, Select, Slider, Textarea, TextField, Toggle } from '../components/controls';
+import { Button, Group, Row, Slider, Textarea, Toggle } from '../components/controls';
 import { ConfirmInline } from '../components/ConfirmInline';
 import { Sheet } from '../components/Sheet';
 import { Skeleton } from '../components/misc';
@@ -10,6 +10,7 @@ import { setToken } from '../lib/auth';
 import { errorText } from '../lib/copy';
 import { countryOptions } from '../lib/country';
 import { TS } from '../lib/format';
+import { lines, putLw, type LwSettings } from '../lib/lw';
 import { putPanel } from '../lib/panel';
 import { AppCtx, useApp, useUnitName } from '../lib/store';
 import { backupName, capWarning, cap1, withGain, updateView, type ChannelStatus, type UpdateStatus } from '../lib/system';
@@ -18,8 +19,6 @@ import type { components } from '../schema.d.ts';
 type Net = components['schemas']['NetworkStatus'];
 type Ssh = components['schemas']['SshStatus'];
 type Backup = components['schemas']['Backup'];
-type LwSettings = components['schemas']['LwSettings'];
-type Worlds = components['schemas']['LwWorldInfo'][];
 
 export const connText = (n: Net) => (n.interface === 'wifi' ? `Wi-Fi ${n.ssid ?? ''}${n.signal_pct != null ? `, ${n.signal_pct}${TS}%` : ''}`.trim() : n.interface === 'ethernet' ? 'Ethernet' : 'Not connected');
 export const sshText = (s: Ssh) => (s.enabled ? `On, ${s.keys.length} ${s.keys.length === 1 ? 'key' : 'keys'}` : 'Off');
@@ -120,7 +119,7 @@ function Network({ unit }: { unit: string }) {
   );
 }
 
-function Display() {
+function Panel() {
   const st = useContext(AppCtx);
   const panel = useApp((s) => s.full?.panel);
   const [cap, setCap] = useState(panel?.brightness_cap ?? 50);
@@ -136,7 +135,7 @@ function Display() {
     try { await putPanel(st, { white_balance: latest.current }); } finally { pend.current--; if (pend.current === 0) latest.current = st.get().full?.panel.white_balance ?? latest.current; }
   };
   return (
-    <Group title="Display">
+    <Group title="Panel">
       <div class="pad">
         <Slider label="Brightness cap" unit="%" min={1} max={100} value={panel?.brightness_cap ?? 50} onInput={setCap} onCommit={async (v) => { if (!(await putPanel(st, { brightness_cap: v }))) setCap(st.get().full?.panel.brightness_cap ?? 50); }} />
         <p class="help">Maximum panel brightness. The brightness control on Now works within this limit.</p>
@@ -198,15 +197,6 @@ function Remote({ unit }: { unit: string }) {
   );
 }
 
-// Re-read the settings right before writing so another editor's change is not reverted.
-async function putLw(patch: Partial<LwSettings>) {
-  const cur = await client.GET('/lw/settings');
-  if (!cur.data) return cur;
-  return client.PUT('/lw/settings', { body: { ...cur.data, ...patch } });
-}
-
-const lines = (t: string) => t.split('\n').map((x) => x.trim()).filter(Boolean);
-
 function TimeServers({ unit }: { unit: string }) {
   const st = useContext(AppCtx);
   const [lw, setLw] = useState<LwSettings | null>(null);
@@ -244,245 +234,6 @@ function TimeServers({ unit }: { unit: string }) {
       </div>
       <Row label="Use servers from the network as backups"><Toggle label="Use servers from the network as backups" checked={dhcp} onChange={setDhcp} /></Row>
       <div class="pad"><Button kind="primary" busy={busy} onClick={() => void save()}>Save time servers</Button></div>
-    </Group>
-  );
-}
-
-const TUNE = [
-  ['brightness', 'Photo brightness', -0.2, 0.2, 0.01, 0],
-  ['contrast', 'Photo contrast', 0.5, 1.5, 0.05, 1],
-  ['saturation', 'Photo saturation', 0, 2, 0.05, 1],
-  ['warmth', 'Photo warmth', -1, 1, 0.05, 0],
-  ['tint', 'Photo tint', -1, 1, 0.05, 0],
-  ['sharpen', 'Photo sharpening', 0, 1, 0.05, 0.3],
-  ['colors', 'Palette colours', 8, 64, 1, 24],
-  ['auto_levels_strength', 'Auto contrast strength', 0, 1, 0.05, 1],
-  ['highlight_rolloff', 'Highlight roll-off', 0, 1, 0.05, 0],
-] as const;
-
-function GalleryPreview({ k }: { k: string }) {
-  const [u, setU] = useState('');
-  const [w, setW] = useState(0);
-  useEffect(() => {
-    let dead = false;
-    const t = setTimeout(() => {
-      void client.GET('/preview', { params: { query: { scale: 1 } }, parseAs: 'blob' }).then((r) => {
-        if (!dead && r.data) setU((o) => { if (o) URL.revokeObjectURL(o); return URL.createObjectURL(r.data as Blob); });
-      }).catch(() => {});
-    }, 1000);
-    return () => { dead = true; clearTimeout(t); };
-  }, [k]);
-  useEffect(() => () => setU((o) => { if (o) URL.revokeObjectURL(o); return ''; }), []);
-  if (!u) return null;
-  return <img src={u} alt="Panel preview" onLoad={(e) => setW(e.currentTarget.naturalWidth)} style={{ imageRendering: 'pixelated', width: w ? `${w * 2}px` : undefined, maxWidth: '100%' }} />;
-}
-
-function MosaicGallery({ unit }: { unit: string }) {
-  const st = useContext(AppCtx);
-  const [lw, setLw] = useState<LwSettings | null>(null);
-  const [d, setD] = useState({ base_url: '', group_id: '', endpoint_id: 'pi-matrix', key: '', hosts: '' });
-  const [err, setErr] = useState('');
-  const [busy, setBusy] = useState(false);
-  const load = (v: LwSettings) => {
-    setLw(v);
-    setD({ base_url: v.mosaic.base_url, group_id: v.mosaic.group_id, endpoint_id: v.mosaic.endpoint_id, key: '', hosts: v.images.allowed_hosts.join('\n') });
-  };
-  useEffect(() => {
-    void client.GET('/lw/settings').then((r) => r.data && load(r.data)).catch(() => {});
-  }, []);
-  if (!lw?.enabled) return null;
-  const save = async (extra: { clear_api_key?: boolean } = {}) => {
-    setBusy(true);
-    setErr('');
-    try {
-      const mosaic = { ...lw.mosaic, base_url: d.base_url.trim(), group_id: d.group_id.trim(), endpoint_id: d.endpoint_id.trim(), ...(d.key ? { api_key: d.key } : {}), ...extra };
-      const r = await putLw({ mosaic, images: { allowed_hosts: lines(d.hosts) } });
-      if (r.data) { load(r.data); st.set({ toast: 'Gallery saved' }); }
-      else if (r.response.status === 422) setErr((r.error as { message?: string } | undefined)?.message ?? 'Check the Mosaic settings.');
-      else setErr(errorText('generic', r.response.status, unit));
-    } catch { setErr(errorText('generic', 'network', unit)); }
-    setBusy(false);
-  };
-  type G = LwSettings['gallery'];
-  const setN = (k: 'shadow_gamma' | 'floor_day' | 'floor_night' | 'landscape_threshold' | 'bar_darken' | 'dither_strength' | 'min_hold_s' | 'motion_speed', v: string) => {
-    const n = Number(v);
-    if (v.trim() !== '' && Number.isFinite(n) && n !== lw.gallery[k]) void setG({ [k]: n });
-  };
-  const reset = async () => {
-    const r = await client.POST('/lw/gallery/reset');
-    if (r.data) { setLw(r.data); st.set({ toast: 'Gallery defaults restored' }); } else setErr(errorText('generic', r.response.status, unit));
-  };
-  const setG = async (g: Partial<LwSettings['gallery']>) => {
-    const r = await putLw({ gallery: { ...lw.gallery, ...g } });
-    if (r.data) { setLw(r.data); st.set({ toast: 'Saved' }); } else setErr(errorText('generic', r.response.status, unit));
-  };
-  return (
-    <Group title="Gallery">
-      <div class="pad">
-        <TextField label="Mosaic address" value={d.base_url} inputMode="url" spellcheck={false} autocapitalize="none" placeholder="http://mosaic.local:8000" onInput={(e) => setD({ ...d, base_url: e.currentTarget.value })} helper="Plain http works only on your own network. Empty turns the feed off." />
-        <TextField label="Mosaic group" value={d.group_id} spellcheck={false} autocapitalize="none" onInput={(e) => setD({ ...d, group_id: e.currentTarget.value })} />
-        <TextField label="Display name" value={d.endpoint_id} spellcheck={false} autocapitalize="none" onInput={(e) => setD({ ...d, endpoint_id: e.currentTarget.value })} helper="Letters, digits, - and _." />
-        <TextField label="Mosaic API key" type="password" autocomplete="new-password" value={d.key} placeholder={lw.mosaic.has_api_key ? 'Saved' : ''} onInput={(e) => setD({ ...d, key: e.currentTarget.value })} helper="Stored on the unit and never shown again. Leave blank to keep it." />
-        <Textarea class="mono" label="Other image hosts" rows={2} value={d.hosts} error={err} spellcheck={false} autocapitalize="none" onInput={(e) => setD({ ...d, hosts: e.currentTarget.value })} helper="One per line, up to 8. The Mosaic host is always allowed." />
-        <div class="acts">
-          <Button kind="primary" busy={busy} onClick={() => void save()}>Save gallery</Button>
-          {lw.mosaic.has_api_key && <Button disabled={busy} onClick={() => void save({ clear_api_key: true })}>Remove key</Button>}
-        </div>
-        <Select label="Gallery palette" value={lw.gallery.palette} onChange={(e) => void setG({ palette: e.currentTarget.value as 'fixed' | 'adaptive' })} helper="Adaptive picks 24 colours from each photo.">
-          <option value="fixed">Fixed</option>
-          <option value="adaptive">Adaptive</option>
-        </Select>
-        <Select label="Portrait photos" value={lw.gallery.portrait} onChange={(e) => void setG({ portrait: e.currentTarget.value as 'crop_fit' | 'skip' | 'fit' | 'crop' })} helper="Crop and fit: a square crop over a blurred copy. Skip keeps the last landscape photo.">
-          <option value="crop_fit">Crop and fit</option>
-          <option value="skip">Skip</option>
-          <option value="fit">Fit with bars</option>
-          <option value="crop">Wide crop</option>
-        </Select>
-        <Select label="Portrait crop shape" value={lw.gallery.portrait_crop_aspect} onChange={(e) => void setG({ portrait_crop_aspect: e.currentTarget.value as G['portrait_crop_aspect'] })} helper="Width over height of the crisp part.">
-          <option value="1:1">1:1</option>
-          <option value="4:5">4:5</option>
-          <option value="3:4">3:4</option>
-        </Select>
-        <Select label="Landscape photos" value={lw.gallery.landscape} onChange={(e) => void setG({ landscape: e.currentTarget.value as G['landscape'] })} helper="Crop fills the panel with a 2:1 slice; fit shows the whole photo with bars.">
-          <option value="crop">Crop to 2:1</option>
-          <option value="fit">Fit whole photo</option>
-        </Select>
-        <TextField label="Landscape threshold" type="number" inputMode="decimal" step={0.05} min={1} max={2} value={lw.gallery.landscape_threshold} onChange={(e) => setN('landscape_threshold', e.currentTarget.value)} helper="Photos wider than this (width over height) count as landscape (1 to 2)." />
-        <Select label="Bar fill" value={lw.gallery.bar_fill} onChange={(e) => void setG({ bar_fill: e.currentTarget.value as G['bar_fill'] })}>
-          <option value="blur">Blurred copy</option>
-          <option value="solid_dominant">Dominant colour</option>
-          <option value="black">Black</option>
-        </Select>
-        <TextField label="Bar darkening" type="number" inputMode="numeric" step={1} min={0} max={80} value={lw.gallery.bar_darken} onChange={(e) => setN('bar_darken', e.currentTarget.value)} helper="Percent (0 to 80)." />
-        <Select label="Crop focus" value={lw.gallery.focus} onChange={(e) => void setG({ focus: e.currentTarget.value as G['focus'] })} helper="Auto follows the detail in portraits and centres landscapes.">
-          <option value="auto">Auto</option>
-          <option value="center">Centre</option>
-          <option value="top">Top</option>
-          <option value="upper_third">Upper third</option>
-        </Select>
-        <Select label="Photo motion" value={lw.gallery.motion} onChange={(e) => void setG({ motion: e.currentTarget.value as G['motion'] })} helper="Off keeps the photo still. Follow Mosaic drifts only while Mosaic has Ken Burns on.">
-          <option value="off">Off</option>
-          <option value="ken_burns">Ken Burns</option>
-          <option value="follow_mosaic">Follow Mosaic</option>
-        </Select>
-        <TextField label="Motion speed" type="number" inputMode="decimal" step={0.05} min={0.25} max={4} value={lw.gallery.motion_speed} onChange={(e) => setN('motion_speed', e.currentTarget.value)} helper="0.25 to 4." />
-        <TextField label="Minimum hold" type="number" inputMode="numeric" step={1} min={0} max={3600} value={lw.gallery.min_hold_s} onChange={(e) => setN('min_hold_s', e.currentTarget.value)} helper="Seconds a photo stays up; a sooner Mosaic switch keeps it. 0 follows Mosaic exactly." />
-        <Row label="Photo auto contrast"><Toggle label="Photo auto contrast" checked={lw.gallery.auto_levels} onChange={(a) => void setG({ auto_levels: a })} /></Row>
-        <TextField label="Photo shadow lift" type="number" inputMode="decimal" step={0.05} min={0.4} max={1} value={lw.gallery.shadow_gamma} onChange={(e) => setN('shadow_gamma', e.currentTarget.value)} helper="Lower brightens shadows more (0.4 to 1)." />
-        <TextField label="Photo floor, day" type="number" inputMode="decimal" step={0.01} min={0} max={0.6} value={lw.gallery.floor_day} onChange={(e) => setN('floor_day', e.currentTarget.value)} helper="Darkest level of a photo by day (0 to 0.6)." />
-        <TextField label="Photo floor, night" type="number" inputMode="decimal" step={0.01} min={0} max={0.6} value={lw.gallery.floor_night} onChange={(e) => setN('floor_night', e.currentTarget.value)} />
-        <Select label="Gallery dither" value={lw.gallery.dither} onChange={(e) => void setG({ dither: e.currentTarget.value as G['dither'] })}>
-          <option value="bayer">Bayer</option>
-          <option value="floyd_steinberg">Floyd-Steinberg</option>
-          <option value="none">None</option>
-        </Select>
-        <TextField label="Dither strength" type="number" inputMode="decimal" step={0.05} min={0} max={1} value={lw.gallery.dither_strength} onChange={(e) => setN('dither_strength', e.currentTarget.value)} helper="0 to 1." />
-        <GalleryPreview k={JSON.stringify(lw.gallery)} />
-        {TUNE.map(([k, label, min, max, step, def]) => (
-          <Slider key={k} label={label} min={min} max={max} step={step} value={lw.gallery[k] ?? def} onInput={() => {}} onCommit={(v) => setG({ [k]: v })} />
-        ))}
-        <div class="acts"><Button disabled={busy} onClick={() => void reset()}>Reset gallery defaults</Button></div>
-      </div>
-    </Group>
-  );
-}
-
-const SEASON_DEFAULTS = {
-  winter: ['snowvillage', 'alpine', 'aurora', 'skyline'],
-  spring: ['lakeside', 'forest', 'terrace', 'marsh', 'farm'],
-  summer: ['coast', 'reef', 'desert', 'harbor', 'rail'],
-  autumn: ['forest', 'farm', 'lamp', 'tide', 'skyline'],
-};
-const MAX_WORLDS = 20;
-
-function WorldList({ title, value, defaults, worlds, error, onSave }: { title: string; error?: string; value: string[]; defaults: string[]; worlds: Worlds; onSave: (v: string[]) => void }) {
-  const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value.join(',')]);
-  const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
-  const toggle = (id: string, on: boolean) => setDraft(on ? [...draft, id] : draft.filter((x) => x !== id));
-  const bad = draft.length < 1 ? 'Pick at least one world.' : draft.length > MAX_WORLDS ? `At most ${MAX_WORLDS} worlds.` : '';
-  return (
-    <details class="wlist">
-      <summary>{title} <span class="chip">{value.length}</span></summary>
-      <div class="wgrid">
-        {worlds.map((w) => (
-          <label class="wopt">
-            <input type="checkbox" checked={draft.includes(w.id)} onChange={(e) => toggle(w.id, e.currentTarget.checked)} />
-            {w.name}{defaults.includes(w.id) && <span class="chip">default</span>}
-          </label>
-        ))}
-      </div>
-      {(bad || error) && <p class="errmsg" role="alert">{bad || error}</p>}
-      <div class="acts">
-        <Button kind="primary" disabled={!!bad || same(draft, value)} onClick={() => onSave(draft)}>Save</Button>
-        <Button disabled={same(value, defaults)} onClick={() => onSave(defaults)}>Reset to defaults</Button>
-      </div>
-    </details>
-  );
-}
-
-function LivingWindow({ unit }: { unit: string }) {
-  const st = useContext(AppCtx);
-  const [lw, setLw] = useState<LwSettings | null>(null);
-  const [worlds, setWorlds] = useState<Worlds>([]);
-  const [err, setErr] = useState('');
-  const [rotErr, setRotErr] = useState<{ field: string; message: string } | null>(null);
-  useEffect(() => {
-    void client.GET('/lw/settings').then((r) => r.data && setLw(r.data)).catch(() => {});
-    void client.GET('/lw/catalog').then((r) => r.data && setWorlds(r.data.worlds)).catch(() => {});
-  }, []);
-  if (!lw) return null;
-  const put = async (patch: Partial<LwSettings>) => {
-    setErr('');
-    setRotErr(null);
-    try {
-      const r = await putLw(patch);
-      if (r.data) { setLw(r.data); st.set({ toast: 'Saved' }); }
-      else if (r.response.status === 422 && (r.error as { field?: string } | undefined)?.field?.startsWith('rotation')) setRotErr(r.error as { field: string; message: string });
-      else setErr(errorText('generic', r.response.status, unit));
-    } catch { setErr(errorText('generic', 'network', unit)); }
-  };
-  const rot = lw.rotation ?? { mode: 'fixed' as const, fixed_world: 'skyline', pool: [], seasons: { winter: [], spring: [], summer: [], autumn: [] } };
-  const setRot = (p: Partial<typeof rot>) => void put({ rotation: { ...rot, ...p } });
-  const f0 = lw.floor ?? { day: 0.5, night: 0.22, chroma_boost: 1.6, spread: 0 };
-  const fl = { ...f0, adaptive: f0.adaptive ?? false, lux_low: f0.lux_low ?? 3, lux_high: f0.lux_high ?? 25 };
-  const setFloor = (k: 'day' | 'night' | 'chroma_boost' | 'spread' | 'lux_low' | 'lux_high', v: string) => {
-    const n = parseFloat(v);
-    if (Number.isFinite(n) && n !== fl[k]) void put({ floor: { ...fl, [k]: n } });
-  };
-  return (
-    <Group title="Living Window">
-      <div class="pad">
-        <Select label="World" value={rot.mode} onChange={(e) => setRot({ mode: e.currentTarget.value as typeof rot.mode })} helper="Changes at the start of each home loop.">
-          <option value="fixed">One world</option>
-          <option value="daily_shuffle">Different each day</option>
-          <option value="season">By season</option>
-          <option value="random_loop">Different each loop</option>
-        </Select>
-        {rot.mode === 'fixed' && (
-          <Select label="Fixed world" value={rot.fixed_world} onChange={(e) => setRot({ fixed_world: e.currentTarget.value })}>
-            {worlds.map((w) => <option value={w.id}>{w.name}</option>)}
-          </Select>
-        )}
-        {(rot.mode === 'daily_shuffle' || rot.mode === 'random_loop') && (
-          <WorldList title="Worlds to rotate through" error={rotErr?.field === 'rotation.pool' ? rotErr.message : undefined} value={rot.pool} defaults={worlds.map((w) => w.id)} worlds={worlds} onSave={(v) => setRot({ pool: v })} />
-        )}
-        {rot.mode === 'season' && (['winter', 'spring', 'summer', 'autumn'] as const).map((n) => (
-          <WorldList title={n[0]!.toUpperCase() + n.slice(1)} error={rotErr?.field === `rotation.seasons.${n}` ? rotErr.message : undefined} value={rot.seasons[n] ?? []} defaults={SEASON_DEFAULTS[n]} worlds={worlds} onSave={(v) => setRot({ seasons: { ...rot.seasons, [n]: v } })} />
-        ))}
-        <TextField label="Floor, day" type="number" inputMode="decimal" step={0.01} min={0} max={0.8} value={fl.day} onChange={(e) => setFloor('day', e.currentTarget.value)} helper="Brightness lift for dark pixels (0 to 0.8)." />
-        <TextField label="Floor, night" type="number" inputMode="decimal" step={0.01} min={0} max={0.8} value={fl.night} onChange={(e) => setFloor('night', e.currentTarget.value)} />
-        <TextField label="Floor chroma boost" type="number" inputMode="decimal" step={0.05} min={1} max={2} value={fl.chroma_boost} onChange={(e) => setFloor('chroma_boost', e.currentTarget.value)} helper="Colour saturation boost for lifted pixels (1 to 2)." />
-        <TextField label="Floor spread" type="number" inputMode="decimal" step={0.01} min={0} max={0.3} value={fl.spread} onChange={(e) => setFloor('spread', e.currentTarget.value)} helper="Keeps dark layers distinct instead of flattening them (0 to 0.3)." />
-        <Row label="Adaptive floor"><Toggle label="Adaptive floor" checked={fl.adaptive} onChange={(a) => void put({ floor: { ...fl, adaptive: a } })} /></Row>
-        <TextField label="Adaptive floor, night below (lux)" type="number" inputMode="decimal" step={1} min={0.1} max={100000} value={fl.lux_low} onChange={(e) => setFloor('lux_low', e.currentTarget.value)} helper="Needs an illuminance sensor in Home Assistant. Falls back to time of day without a fresh reading." />
-        <TextField label="Adaptive floor, day above (lux)" type="number" inputMode="decimal" step={10} min={0.1} max={100000} value={fl.lux_high} onChange={(e) => setFloor('lux_high', e.currentTarget.value)} helper="Between the two the floor blends smoothly (log scale)." />
-        <Select label="Temperature unit" value={lw.temp_unit} error={err} onChange={(e) => void put({ temp_unit: e.currentTarget.value as typeof lw.temp_unit })} helper="Automatic follows Home Assistant.">
-          <option value="auto">Automatic</option>
-          <option value="c">Celsius</option>
-          <option value="f">Fahrenheit</option>
-        </Select>
-      </div>
     </Group>
   );
 }
@@ -590,6 +341,16 @@ export function System() {
       else st.set({ toast: errorText('generic', r.response.status, unit) });
     } catch { st.set({ toast: errorText('generic', 'network', unit) }); }
   };
+  const licences = async () => {
+    try {
+      const r = await client.GET('/system/licenses', { parseAs: 'text' });
+      if (r.response.ok && typeof r.data === 'string') {
+        const url = URL.createObjectURL(new Blob([r.data], { type: 'text/plain' }));
+        window.open(url, '_blank');
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } else st.set({ toast: errorText('generic', r.response.status, unit) });
+    } catch { st.set({ toast: errorText('generic', 'network', unit) }); }
+  };
   const copy = async () => {
     try { await navigator.clipboard.writeText(host); setCopied('Copied'); } catch { setCopied("Couldn't copy"); }
   };
@@ -615,12 +376,11 @@ export function System() {
         <Row label="Serial"><span class="mono">{health?.unit_id ?? ''}</span></Row>
         <Row label="Version"><span class="num">{health?.version ?? ''}</span></Row>
         <Row label="API version"><span class="num">{caps?.api_version ?? ''}</span></Row>
+        <Row label="Licences"><Button onClick={() => void licences()}>View</Button></Row>
       </Group>
       <Updates unit={unit} installed={health?.version ?? ''} />
       <Network unit={unit} />
-      {full ? <Display /> : <Group title="Display"><div class="pad"><Skeleton rows={3} /></div></Group>}
-      {(caps?.api_version ?? 0) >= 2 && <LivingWindow unit={unit} />}
-      {(caps?.api_version ?? 0) >= 2 && <MosaicGallery unit={unit} />}
+      {full ? <Panel /> : <Group title="Panel"><div class="pad"><Skeleton rows={3} /></div></Group>}
       {(caps?.api_version ?? 0) >= 2 && <TimeServers unit={unit} />}
       <Remote unit={unit} />
       <BackupGroup unit={unit} name={name} />
