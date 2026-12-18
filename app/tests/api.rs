@@ -886,8 +886,12 @@ async fn challenge_proves_token_possession() {
     let v: Value = r.json().await.unwrap();
     assert_eq!(v["unit_id"], "unit-test");
     let key = hex::encode(Sha256::digest(t.as_bytes()));
-    let want = hmac_hex(&key, &format!("pi-matrix-challenge:{nonce}"));
+    // bound to the socket address the request arrived on
+    assert_eq!(v["addr"], s.addr.to_string());
+    let want = hmac_hex(&key, &format!("pi-matrix-challenge:{nonce}|{}", s.addr));
     assert_eq!(v["proofs"], json!([want]));
+    let other = hmac_hex(&key, &format!("pi-matrix-challenge:{nonce}|192.0.2.1:1"));
+    assert_ne!(v["proofs"], json!([other]));
     for bad in [
         "",
         "?nonce=abc",
