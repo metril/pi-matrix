@@ -226,6 +226,9 @@ fn tod_weight(tod: Tod) -> f64 {
 const LUX_TAU_S: f64 = 120.0;
 
 /// Smoothed adaptive-floor weight. Inactive (`None`) unless adaptive is on and lux is fresh.
+/// A render gap longer than this restarts the smoothing at the target.
+const LUX_GAP_S: f64 = 30.0;
+
 #[derive(Default)]
 struct LuxSmooth {
     ws: Option<f64>,
@@ -249,11 +252,15 @@ impl LuxSmooth {
         let w = lux_weight(l, f.lux_low, f.lux_high);
         let ws = match (self.ws, self.last) {
             (Some(ws), Some(t)) => {
-                let dt = now
-                    .saturating_duration_since(t)
-                    .as_secs_f64()
-                    .clamp(0.0, 5.0);
-                ws + (w - ws) * (1.0 - (-dt / LUX_TAU_S).exp())
+                let gap = now.saturating_duration_since(t).as_secs_f64();
+                if gap > LUX_GAP_S {
+                    // Not rendered for a while (panel off): nothing on screen to keep
+                    // continuous, so start at the current target.
+                    w
+                } else {
+                    let dt = gap.clamp(0.0, 5.0);
+                    ws + (w - ws) * (1.0 - (-dt / LUX_TAU_S).exp())
+                }
             }
             _ => tod_weight(tod),
         };
@@ -1189,6 +1196,18 @@ mod tests {
                 .unwrap();
         }
         assert!((w - 0.632).abs() < 0.02, "{w}");
+    }
+
+    #[test]
+    fn lux_smooth_long_gap_restarts_at_target() {
+        let f = adaptive_floor();
+        let t0 = Instant::now();
+        let mut s = LuxSmooth::default();
+        s.step(&f, Some(0.0), Tod::Night, t0); // init 0
+        let w = s
+            .step(&f, Some(1e5), Tod::Day, t0 + Duration::from_secs(8 * 3600))
+            .unwrap();
+        assert_eq!(w, 1.0);
     }
 
     #[test]
