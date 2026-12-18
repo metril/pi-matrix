@@ -502,7 +502,12 @@ where
                 return Err("no data from Mosaic".into());
             }
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
-            _ = beat.tick() => send(&mut ws, json!({"type": "HEARTBEAT"})).await?,
+            _ = beat.tick() => {
+                send(&mut ws, json!({"type": "HEARTBEAT"})).await?;
+                // The protocol-level Ping is answered by the server's stack, so a quiet but
+                // healthy link keeps producing inbound frames (Pong) for the idle deadline.
+                ws.send(Message::Ping(Vec::new().into())).await.map_err(|e| e.to_string())?;
+            }
             Some(d) = rx.recv() => match d {
                 Done::Preload(id, r) => {
                     if pending.as_ref().is_none_or(|p| p.0 != id) {
@@ -815,6 +820,46 @@ mod tests {
         .await;
         let store = Arc::new(ImageStore::default());
         let _m = start(port, &store);
+        until(|| {
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|x| x.contains("/ws/"))
+                .count()
+                >= 2
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn quiet_link_with_pongs_stays_up_and_without_them_reconnects() {
+        // The server says nothing for 3x the idle deadline but its stack answers Pings (it reads).
+        let (port, log) = fake(|_, mut ws| async move {
+            tx(&mut ws, json!({"type": "WELCOME"})).await;
+            let _ = tokio::time::timeout(Duration::from_millis(2200), async {
+                while ws.next().await.is_some() {}
+            })
+            .await;
+        })
+        .await;
+        let store = Arc::new(ImageStore::default());
+        let _m = start(port, &store);
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        assert_eq!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|x| x.contains("/ws/"))
+                .count(),
+            1
+        );
+        // A server that never reads sends no Pong: the deadline trips.
+        let (port, log) = fake(|_, mut ws| async move {
+            tx(&mut ws, json!({"type": "WELCOME"})).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        })
+        .await;
+        let _m2 = start(port, &store);
         until(|| {
             log.lock()
                 .unwrap()
