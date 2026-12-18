@@ -84,6 +84,7 @@ fn lw_playlist(id: &str) -> Option<LwPlaylist> {
         "lw-home" => Some(LwPlaylist::Home),
         "lw-night" => Some(LwPlaylist::Night),
         "lw-laundry" => Some(LwPlaylist::Laundry),
+        "lw-ride" => Some(LwPlaylist::Ride),
         _ => None,
     }
 }
@@ -741,6 +742,7 @@ mod tests {
             ("lw-home", LwPlaylist::Home),
             ("lw-night", LwPlaylist::Night),
             ("lw-laundry", LwPlaylist::Laundry),
+            ("lw-ride", LwPlaylist::Ride),
         ] {
             let base = Content::Playlist { id: id.into() };
             let mut d = Display::new();

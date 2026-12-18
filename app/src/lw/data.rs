@@ -25,6 +25,8 @@ const TTL_AIR: Duration = Duration::from_secs(30 * 60);
 const TTL_ENERGY: Duration = Duration::from_secs(5 * 60);
 const TTL_AMBIENT: Duration = Duration::from_secs(600);
 const TTL_MEDIA: Duration = Duration::from_secs(24 * 3600);
+/// The ride block expires fast: HA refreshes it every 4 s while the bike is active.
+pub const TTL_RIDE: Duration = Duration::from_secs(10);
 /// Forecast hour must be this close to now+3 h to count as the "future".
 const FUTURE_TOL_S: i64 = 90 * 60;
 const CAPTION_WINDOW_S: i64 = 12 * 3600;
@@ -227,6 +229,13 @@ pub struct LwSnapshot {
     )]
     #[schema(value_type = Option<LwVacuum>)]
     pub vacuum: Option<Option<LwVacuum>>,
+    /// The stationary bike shown by the Ride scene; `null` clears it. Expires after 10 s.
+    #[serde(
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<LwRide>)]
+    pub ride: Option<Option<LwRide>>,
 }
 
 /// Units pushed by Home Assistant.
@@ -294,6 +303,37 @@ pub struct LwPrinter {
     pub error: Option<String>,
     /// Revision of the `printer` image slot that holds this job's thumbnail.
     pub thumb_rev: Option<u64>,
+}
+
+/// Stationary bike. `active` alone decides whether a ride is on (idle sensors read unknown, which
+/// is null here, never 0). Speed and distance are metric; the unit converts for display. `started`
+/// is trusted only while `active`. On the falling edge `distance_km` and `kcal` carry the final
+/// values. The block expires after 10 s, so HA refreshes it every 4 s while a ride is on.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct LwRide {
+    #[serde(deserialize_with = "lenient_bool")]
+    #[schema(value_type = Option<bool>)]
+    pub active: Option<bool>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub watts: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub cadence_rpm: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub speed_kph: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub distance_km: Option<f64>,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub kcal: Option<f64>,
+    /// RFC 3339 start of the ride; read only while `active`.
+    #[serde(deserialize_with = "lenient_str")]
+    pub started: Option<String>,
+    /// Recent peak power; the summary's maximum when no samples were taken.
+    #[serde(deserialize_with = "lenient_f64")]
+    pub peak_w: Option<f64>,
+    /// Read only (ignored on input): estimated FTP of the current or last ride, the best 20
+    /// minute average times 0.95; null until a ride has lasted 20 minutes.
+    pub est_ftp_w: Option<u32>,
 }
 
 /// Robot vacuum. `state` is `cleaning|returning|docked|idle|paused|error`; `activity` is
@@ -516,6 +556,7 @@ pub struct LwData {
     media: Stamped<LwMedia>,
     printer: Stamped<LwPrinter>,
     vacuum: Stamped<LwVacuum>,
+    ride: Stamped<LwRide>,
     /// Handle to the RAM image store (shared by every clone; not part of the pushed data).
     pub images: ImageHandle,
 }
@@ -537,6 +578,7 @@ pub struct LwAges {
     pub media: Option<u64>,
     pub printer: Option<u64>,
     pub vacuum: Option<u64>,
+    pub ride: Option<u64>,
 }
 
 /// Weather reduced to what the scenes draw (all temperatures in Celsius).
@@ -956,6 +998,19 @@ impl LwSnapshot {
                 check_num(&format!("vacuum.{k}"), x)?;
             }
         }
+        if let Some(Some(r)) = &self.ride {
+            check_str("ride.started", r.started.as_deref().unwrap_or(""))?;
+            for (k, x) in [
+                ("watts", r.watts),
+                ("cadence_rpm", r.cadence_rpm),
+                ("speed_kph", r.speed_kph),
+                ("distance_km", r.distance_km),
+                ("kcal", r.kcal),
+                ("peak_w", r.peak_w),
+            ] {
+                check_num(&format!("ride.{k}"), x)?;
+            }
+        }
         if let Some(Some(c)) = &self.calendar {
             check_len("calendar.events", c.events.len(), MAX_LIST)?;
             for (i, e) in c.events.iter().enumerate() {
@@ -1012,6 +1067,7 @@ impl LwData {
         put(&mut self.media, &s.media, now, replace);
         put(&mut self.printer, &s.printer, now, replace);
         put(&mut self.vacuum, &s.vacuum, now, replace);
+        put(&mut self.ride, &s.ride, now, replace);
         self.sanitize();
     }
 
@@ -1052,6 +1108,21 @@ impl LwData {
             cl(&mut v.area_m2, 9_999.0);
             cl(&mut v.clean_min, 5_999.0);
             cl(&mut v.progress_pct, 100.0);
+        }
+        if let Some((r, _)) = &mut self.ride {
+            cl(&mut r.watts, 3_000.0);
+            cl(&mut r.cadence_rpm, 250.0);
+            cl(&mut r.speed_kph, 400.0);
+            cl(&mut r.distance_km, 9_999.0);
+            cl(&mut r.kcal, 99_999.0);
+            cl(&mut r.peak_w, 3_000.0);
+            r.est_ftp_w = None;
+            if r.started
+                .as_deref()
+                .is_some_and(|v| parse_rfc3339(v).is_none())
+            {
+                r.started = None;
+            }
         }
         if let Some((e, _)) = &mut self.energy {
             cl(&mut e.house_w, 100_000.0);
@@ -1128,6 +1199,11 @@ impl LwData {
         fresh(&self.vacuum, TTL_OTHER, now)
     }
 
+    /// Unexpired `ride` block (10 s).
+    pub fn ride(&self, now: Instant) -> Option<&LwRide> {
+        fresh(&self.ride, TTL_RIDE, now)
+    }
+
     /// Unexpired `air` block.
     pub fn air(&self, now: Instant) -> Option<&LwAir> {
         fresh(&self.air, TTL_AIR, now)
@@ -1176,6 +1252,7 @@ impl LwData {
             media: age(&self.media, now),
             printer: age(&self.printer, now),
             vacuum: age(&self.vacuum, now),
+            ride: age(&self.ride, now),
         }
     }
 
@@ -1197,6 +1274,7 @@ impl LwData {
             media: self.media.clone().map(|(v, _)| Some(v)),
             printer: self.printer.clone().map(|(v, _)| Some(v)),
             vacuum: self.vacuum.clone().map(|(v, _)| Some(v)),
+            ride: self.ride.clone().map(|(v, _)| Some(v)),
         }
     }
 
@@ -1715,6 +1793,45 @@ mod tests {
         assert_eq!(ev.len(), 1);
         assert_eq!(ev[0].title, "good");
     }
+    #[test]
+    fn ride_block_reads_unknown_as_null_expires_in_10_s_and_ignores_est() {
+        let now = Instant::now();
+        let snap: LwSnapshot = serde_json::from_str(
+            r#"{"ride":{"active":"on","watts":"unknown","cadence_rpm":88,"speed_kph":9999,
+                "distance_km":"unavailable","started":"not a time","est_ftp_w":300}}"#,
+        )
+        .unwrap();
+        snap.validate().unwrap();
+        let mut d = LwData::default();
+        d.apply(&snap, now, true);
+        let r = d.ride(now).unwrap();
+        assert_eq!(
+            (r.active, r.watts, r.cadence_rpm, r.speed_kph, r.distance_km),
+            (Some(true), None, Some(88.0), Some(400.0), None)
+        );
+        assert!(r.started.is_none() && r.est_ftp_w.is_none());
+        assert!(d.ride(now + Duration::from_secs(9)).is_some());
+        assert!(d.ride(now + Duration::from_secs(11)).is_none());
+        assert_eq!(d.ages(now).ride, Some(0));
+        let bad = LwSnapshot {
+            ride: Some(Some(LwRide {
+                started: Some("x".repeat(65)),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        assert_eq!(bad.validate().unwrap_err().field, "ride.started");
+        d.apply(
+            &LwSnapshot {
+                ride: Some(None),
+                ..Default::default()
+            },
+            now,
+            false,
+        );
+        assert!(d.ride(now).is_none());
+    }
+
     #[test]
     fn printer_and_vacuum_blocks_validate_clamp_and_clear() {
         let now = Instant::now();

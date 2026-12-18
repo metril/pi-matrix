@@ -14,6 +14,7 @@ use super::scenes::dryer::DryerView;
 use super::scenes::energy::EnergyView;
 use super::scenes::night::NightClock;
 use super::scenes::printer::PrinterView;
+use super::scenes::ride::{RideSumView, RideView};
 use super::scenes::vacuum::VacuumView;
 use super::scenes::washer::{WasherRaw, WasherSm, WasherView};
 use super::scenes::weather::WeatherCtx;
@@ -230,6 +231,14 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
             SceneInput::Printer(PrinterView::from_state(v).unwrap_or_else(PrinterView::demo))
         }
         "vacuum" => SceneInput::Vacuum(VacuumView::from_state(v).unwrap_or_else(VacuumView::demo)),
+        "ride" => {
+            SceneInput::Ride(RideView::from_state(v).unwrap_or_else(|| RideView::demo(t.floor())))
+        }
+        "ridesum" => SceneInput::RideSummary(if v.get("elapsed").is_some() {
+            RideSumView::from_state(v)
+        } else {
+            RideSumView::demo()
+        }),
         "banner" => SceneInput::Banner(BannerView::from_ref()),
         "alert" => SceneInput::Alert(AlertView::from_ref(v["n"].as_u64().unwrap_or(0) as usize)),
         "digest" => SceneInput::Digest(DigestView::from_ref()),

@@ -13,6 +13,7 @@ pub mod gallery;
 pub mod night;
 pub mod nowplaying;
 pub mod printer;
+pub mod ride;
 pub mod vacuum;
 pub mod washer;
 pub mod washer_programs;
@@ -81,6 +82,8 @@ pub enum SceneInput {
     Gallery(gallery::GalleryView),
     Printer(printer::PrinterView),
     Vacuum(vacuum::VacuumView),
+    Ride(ride::RideView),
+    RideSummary(ride::RideSumView),
 }
 
 /// Registry ids.
@@ -101,6 +104,8 @@ pub const IDS: &[&str] = &[
     "gallery",
     "printer",
     "vacuum",
+    "ride",
+    "ridesum",
 ];
 
 struct FontsScene;
@@ -187,6 +192,8 @@ pub fn make(id: &str, input: SceneInput) -> Option<Box<dyn Scene>> {
         ("gallery", SceneInput::Gallery(v)) => Some(Box::new(gallery::GalleryScene::new(v))),
         ("printer", SceneInput::Printer(v)) => Some(Box::new(printer::PrinterScene::new(v))),
         ("vacuum", SceneInput::Vacuum(v)) => Some(Box::new(vacuum::VacuumScene::new(v))),
+        ("ride", SceneInput::Ride(v)) => Some(Box::new(ride::RideScene::new(v))),
+        ("ridesum", SceneInput::RideSummary(v)) => Some(Box::new(ride::RideSumScene::new(v))),
         ("nowplaying", SceneInput::NowPlaying(v)) => {
             Some(Box::new(nowplaying::NowPlayingScene::new(v)))
         }
