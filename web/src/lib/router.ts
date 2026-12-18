@@ -4,7 +4,7 @@ export type Route =
   | { name: 'now' }
   | { name: 'library'; tab: 'pages' | 'playlists' | 'media'; id?: string }
   | { name: 'living' }
-  | { name: 'health' }
+  | { name: 'hardware' }
   | { name: 'system' };
 
 const TABS = ['pages', 'playlists', 'media'] as const;
@@ -20,7 +20,8 @@ export function parseRoute(hash: string, path: string): Route & { notify: boolea
     case 'setup': return r({ name: 'setup' });
     case 'pair': return r({ name: 'pair' });
     case 'living': return r({ name: 'living' });
-    case 'health': return r({ name: 'health' });
+    case 'health':
+    case 'hardware': return r({ name: 'hardware' });
     case 'system': return r({ name: 'system' });
     case 'library': {
       const tab = TABS.find((t) => t === segs[1]) ?? 'pages';

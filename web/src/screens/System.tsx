@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'preact/hooks';
 import { IconCopy, IconDownload, IconPower, IconReboot, IconUpload, IconWarning } from '../icons';
-import { Button, Group, Row, Slider, Textarea, Toggle } from '../components/controls';
+import { Button, Fold, Group, Row, Textarea, Toggle } from '../components/controls';
 import { ConfirmInline } from '../components/ConfirmInline';
 import { Sheet } from '../components/Sheet';
 import { Skeleton } from '../components/misc';
@@ -11,9 +11,8 @@ import { errorText } from '../lib/copy';
 import { countryOptions } from '../lib/country';
 import { TS } from '../lib/format';
 import { lines, putLw, type LwSettings } from '../lib/lw';
-import { putPanel } from '../lib/panel';
 import { AppCtx, useApp, useUnitName } from '../lib/store';
-import { backupName, capWarning, cap1, withGain, updateView, type ChannelStatus, type UpdateStatus } from '../lib/system';
+import { backupName, cap1, updateView, type ChannelStatus, type UpdateStatus } from '../lib/system';
 import type { components } from '../schema.d.ts';
 
 type Net = components['schemas']['NetworkStatus'];
@@ -102,7 +101,7 @@ function Network({ unit }: { unit: string }) {
   useEffect(load, []);
   const country = n?.country ? (countries.find(([c]) => c === n.country)?.[1] ?? n.country) : 'Not set';
   return (
-    <Group title="Network">
+    <Group title="Network and time">
       {n ? (
         <>
           <Row label="Connection"><span class="num">{connText(n)}</span></Row>
@@ -115,39 +114,6 @@ function Network({ unit }: { unit: string }) {
           </Sheet>
         </>
       ) : <div class="pad"><Skeleton rows={3} /></div>}
-    </Group>
-  );
-}
-
-function Panel() {
-  const st = useContext(AppCtx);
-  const panel = useApp((s) => s.full?.panel);
-  const [cap, setCap] = useState(panel?.brightness_cap ?? 50);
-  useEffect(() => { if (panel) setCap(panel.brightness_cap); }, [panel?.brightness_cap]);
-  const gains = panel?.white_balance ?? [1, 1, 1];
-  const latest = useRef<number[]>(gains);
-  const pend = useRef(0);
-  if (pend.current === 0) latest.current = gains;
-  const warn = capWarning(cap);
-  const commitWb = async (i: number, v: number) => {
-    latest.current = withGain(latest.current, i, v);
-    pend.current++;
-    try { await putPanel(st, { white_balance: latest.current }); } finally { pend.current--; if (pend.current === 0) latest.current = st.get().full?.panel.white_balance ?? latest.current; }
-  };
-  return (
-    <Group title="Panel">
-      <div class="pad">
-        <Slider label="Brightness cap" unit="%" min={1} max={100} value={panel?.brightness_cap ?? 50} onInput={setCap} onCommit={async (v) => { if (!(await putPanel(st, { brightness_cap: v }))) setCap(st.get().full?.panel.brightness_cap ?? 50); }} />
-        <p class="help">Maximum panel brightness. The brightness control on Now works within this limit.</p>
-        {warn && <div class="alert warn mt12"><IconWarning /><p>{warn}</p></div>}
-      </div>
-      <div class="pad">
-        {['Red', 'Green', 'Blue'].map((c, i) => (
-          <Slider key={c} label={`White balance ${c}`} unit="%" min={50} max={100} value={Math.round(gains[i] * 100)} onInput={() => {}} onCommit={(v) => void commitWb(i, v)} />
-        ))}
-        <p class="help">Evens out colour differences between panel batches.</p>
-        <Button class="mt12" onClick={() => { void putPanel(st, { white_balance: [1, 1, 1] }); }}>Reset</Button>
-      </div>
     </Group>
   );
 }
@@ -180,20 +146,20 @@ function Remote({ unit }: { unit: string }) {
     } catch { st.set({ toast: errorText('generic', 'network', unit) }); }
   };
   return (
-    <Group title="Remote access (SSH)">
+    <Fold title="Remote access (SSH)">
       {loadErr && !s && <div class="pad"><p class="errmsg" role="alert">{loadErr}</p></div>}
       {s && <Row label="Status"><span class="num">{sshText(s)}</span></Row>}
       {s?.keys.map((k) => (
         <Row key={k.fingerprint} label={`${k.type} ${k.comment}`.trim()} secondary={<span class="mono">{k.fingerprint}</span>} />
       ))}
-      <div class="pad">
+      <div>
         <Textarea class="mono" label="Public keys" rows={6} placeholder="ssh-ed25519 AAAA... you@laptop" value={text} error={err} spellcheck={false} autocapitalize="none" autocorrect="off" onInput={(e) => setText(e.currentTarget.value)} helper={`Saving replaces all keys on ${unit}. Key login only, port 48448, user root.`} />
         <div class="acts mt12">
           <Button kind="primary" busy={busy} disabled={!text.trim()} onClick={() => void save()}>Save keys</Button>
           {s?.enabled && <ConfirmInline label="Turn SSH off" question={`Turn SSH off on ${unit}?`} confirmLabel="Turn off" onConfirm={() => void off()} />}
         </div>
       </div>
-    </Group>
+    </Fold>
   );
 }
 
@@ -227,14 +193,14 @@ function TimeServers({ unit }: { unit: string }) {
     setBusy(false);
   };
   return (
-    <Group title="Time servers">
-      <div class="pad">
+    <Fold title="Time servers">
+      <div>
         <Textarea class="mono" label="Main servers" rows={2} value={pri} spellcheck={false} autocapitalize="none" onInput={(e) => setPri(e.currentTarget.value)} helper="One per line, up to 4." />
         <Textarea class="mono" label="Backup servers" rows={3} value={bak} error={err} spellcheck={false} autocapitalize="none" onInput={(e) => setBak(e.currentTarget.value)} helper="One per line, up to 8. Empty lists use Google time." />
       </div>
       <Row label="Use servers from the network as backups"><Toggle label="Use servers from the network as backups" checked={dhcp} onChange={setDhcp} /></Row>
-      <div class="pad"><Button kind="primary" busy={busy} onClick={() => void save()}>Save time servers</Button></div>
-    </Group>
+      <Button kind="primary" busy={busy} onClick={() => void save()}>Save time servers</Button>
+    </Fold>
   );
 }
 
@@ -306,7 +272,6 @@ export function System() {
   const health = useApp((s) => s.health);
   const caps = useApp((s) => s.caps);
   const conn = useApp((s) => s.conn.kind);
-  const full = useApp((s) => s.full);
   const unit = health?.hostname || 'this unit';
   const [askReboot, setAskReboot] = useState(false);
   const [askOff, setAskOff] = useState(false);
@@ -373,27 +338,30 @@ export function System() {
           <span class="num">{host}</span>
           <button type="button" class="iconbtn" aria-label="Copy address" title="Copy address" onClick={() => void copy()}><IconCopy /></button>
         </Row>
-        <Row label="Serial"><span class="mono">{health?.unit_id ?? ''}</span></Row>
         <Row label="Version"><span class="num">{health?.version ?? ''}</span></Row>
+      </Group>
+      <Fold title="Unit details">
+        <Row label="Serial"><span class="mono">{health?.unit_id ?? ''}</span></Row>
         <Row label="API version"><span class="num">{caps?.api_version ?? ''}</span></Row>
         <Row label="Licences"><Button onClick={() => void licences()}>View</Button></Row>
-      </Group>
+      </Fold>
       <Updates unit={unit} installed={health?.version ?? ''} />
       <Network unit={unit} />
-      {full ? <Panel /> : <Group title="Panel"><div class="pad"><Skeleton rows={3} /></div></Group>}
       {(caps?.api_version ?? 0) >= 2 && <TimeServers unit={unit} />}
-      <Remote unit={unit} />
       <BackupGroup unit={unit} name={name} />
+      <Remote unit={unit} />
       <Group title="This browser">
         <div class="pad">
           <Button onClick={() => setToken(null)}>Forget this browser</Button>
           <p class="help">The unit keeps the pairing until it is reset.</p>
         </div>
       </Group>
-      <div class="pad">
-        <Button kind="danger" icon={<IconReboot />} onClick={() => setAskReboot(true)}>Reboot {unit}</Button>
-        <Button kind="danger" icon={<IconPower />} onClick={() => setAskOff(true)}>Shut down {unit}</Button>
-      </div>
+      <Group title="Restart">
+        <div class="pad acts">
+          <Button kind="danger" icon={<IconReboot />} onClick={() => setAskReboot(true)}>Reboot {unit}</Button>
+          <Button kind="danger" icon={<IconPower />} onClick={() => setAskOff(true)}>Shut down {unit}</Button>
+        </div>
+      </Group>
       <Sheet open={askReboot} onClose={() => setAskReboot(false)} title={`Reboot ${unit}?`}>
         <p>{cap1(unit)} is offline for about a minute while it restarts.</p>
         <div class="acts"><Button kind="danger" onClick={() => void reboot()}>Reboot {unit}</Button><Button onClick={() => setAskReboot(false)}>Cancel</Button></div>
