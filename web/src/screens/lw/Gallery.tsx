@@ -115,6 +115,7 @@ export function Advanced({ lw, setLw, unit }: P) {
         <Slider label="Palette colours" min={8} max={64} step={1} value={g.colors ?? 24} onInput={() => {}} onCommit={(v) => setG({ colors: v })} />
         <Select label="Gallery dither" value={g.dither} onChange={(e) => void setG({ dither: e.currentTarget.value as Gallery['dither'] })}>
           <option value="bayer">Bayer</option>
+          <option value="blue_noise">Blue noise</option>
           <option value="floyd_steinberg">Floyd-Steinberg</option>
           <option value="none">None</option>
         </Select>

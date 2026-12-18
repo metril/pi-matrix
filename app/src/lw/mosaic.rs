@@ -823,7 +823,7 @@ mod tests {
                 assert_eq!(recv(&mut ws).await["type"], "HEARTBEAT");
                 // A failed preload is reported; a switch without a staged image fails too.
                 tx(&mut ws, json!({"type": "PRELOAD", "image_id": "b", "image_url": "/api/image/missing.png"})).await;
-                let f = recv(&mut ws).await;
+                let f = recv_msg(&mut ws).await;
                 assert_eq!((f["type"].as_str(), f["image_id"].as_str()), (Some("IMAGE_LOAD_FAILED"), Some("b")));
                 tx(&mut ws, json!({"type": "SWITCH"})).await;
                 assert_eq!(recv_msg(&mut ws).await["type"], "IMAGE_LOAD_FAILED");
