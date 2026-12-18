@@ -274,7 +274,19 @@ impl Supervisor {
         !matches!(self.phase, Phase::Boot | Phase::Off)
     }
 
-    fn go_off(&mut self, available: bool, out: &mut Vec<Action>) {
+    fn go_off(&mut self, now: Instant, available: bool, out: &mut Vec<Action>) {
+        if matches!(self.phase, Phase::Locking | Phase::Ptp) {
+            // The link went away mid-handover: hold like a fallback so a flap cannot re-handover at once.
+            if self.phase == Phase::Ptp
+                && self
+                    .since
+                    .is_some_and(|s| now.duration_since(s) >= STABLE_RESET)
+            {
+                self.backoff = HOLD_MIN;
+            }
+            self.hold_until = Some(now + self.backoff);
+            self.backoff = (self.backoff * 2).min(HOLD_MAX);
+        }
         if available {
             out.push(Action::StopPtp);
         }
@@ -285,7 +297,6 @@ impl Supervisor {
         self.phase = Phase::Off;
         self.good_since = None;
         self.bad_since = None;
-        self.hold_until = None;
     }
 
     fn fall_back(&mut self, now: Instant, out: &mut Vec<Action>) {
@@ -331,7 +342,7 @@ impl Supervisor {
                 self.finish(o);
                 return out;
             } else {
-                self.go_off(o.available, &mut out);
+                self.go_off(now, o.available, &mut out);
             }
         }
         let changed = self.cfg.as_ref().is_some_and(|c| {
@@ -340,7 +351,12 @@ impl Supervisor {
                 || c.transport != o.cfg.transport
         });
         if self.phase != Phase::Off && (!want || changed) {
-            self.go_off(o.available, &mut out);
+            self.go_off(now, o.available, &mut out);
+        }
+        if !o.cfg.enabled || changed {
+            // Explicit user action: forget the hold.
+            self.hold_until = None;
+            self.backoff = HOLD_MIN;
         }
         self.cfg = Some(o.cfg.clone());
         if want && self.phase == Phase::Off {
@@ -473,10 +489,24 @@ impl PtpPaths {
 
     /// (wired and up, wireless)
     fn link(&self, iface: &str) -> (bool, bool) {
+        let carrier = |d: &std::path::Path| {
+            std::fs::read_to_string(d.join("carrier")).is_ok_and(|c| c.trim() == "1")
+        };
+        let is_wifi =
+            |d: &std::path::Path| d.join("wireless").exists() || d.join("phy80211").exists();
         let d = self.sys_net.join(iface);
-        let wifi = d.join("wireless").exists() || d.join("phy80211").exists();
-        let up = std::fs::read_to_string(d.join("carrier")).is_ok_and(|c| c.trim() == "1");
-        (up && !wifi, wifi)
+        let wifi = is_wifi(&d);
+        let up = carrier(&d);
+        if up && !wifi {
+            return (true, false);
+        }
+        // The configured port has no carrier: report wifi when some wireless interface is up.
+        let other_wifi = std::fs::read_dir(&self.sys_net).is_ok_and(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .any(|p| p.join("wireless").exists() && carrier(&p))
+        });
+        (false, wifi || other_wifi)
     }
 }
 
@@ -871,6 +901,84 @@ mod tests {
         assert_eq!(r.at(f1 + 300, &good)[0], Action::ChronyNoDiscipline);
     }
 
+    fn unplugged(o: &Obs) -> Obs {
+        Obs {
+            wired: false,
+            ..o.clone()
+        }
+    }
+
+    #[test]
+    fn link_flap_holds_and_doubles() {
+        let mut r = Rig::new();
+        let end = r.reach_ptp();
+        let good = obs(view(true, PortState::Slave, 100));
+        let down = unplugged(&good);
+        // flap 1: hold 300 s from the drop
+        let t = end + 10;
+        r.at(t, &down);
+        assert_eq!(r.state(), PtpState::Off);
+        r.at(t + 1, &good);
+        for dt in [2, 100, 299] {
+            assert!(
+                r.at(t + dt, &good)
+                    .iter()
+                    .all(|a| *a != Action::ChronyNoDiscipline),
+                "dt {dt}"
+            );
+        }
+        assert_ne!(r.state(), PtpState::Locking);
+        assert_eq!(r.at(t + 300, &good)[0], Action::ChronyNoDiscipline);
+        r.at(t + 305, &good);
+        assert_eq!(r.state(), PtpState::Ptp);
+        // flap 2: hold doubles to 600 s
+        let t2 = t + 310;
+        r.at(t2, &down);
+        r.at(t2 + 1, &good);
+        for dt in [20, 300, 599] {
+            assert!(
+                r.at(t2 + dt, &good)
+                    .iter()
+                    .all(|a| *a != Action::ChronyNoDiscipline),
+                "dt {dt}"
+            );
+        }
+        assert_eq!(r.at(t2 + 600, &good)[0], Action::ChronyNoDiscipline);
+    }
+
+    #[test]
+    fn user_disable_enable_clears_hold() {
+        let mut r = Rig::new();
+        let end = r.reach_ptp();
+        let good = obs(view(true, PortState::Slave, 100));
+        let t = end + 10;
+        r.at(t, &unplugged(&good));
+        let mut off = good.clone();
+        off.cfg.enabled = false;
+        r.at(t + 1, &off);
+        r.at(t + 2, &good);
+        r.at(t + 3, &good);
+        assert_eq!(r.at(t + 22, &good)[0], Action::ChronyNoDiscipline);
+        assert_eq!(r.s.backoff, HOLD_MIN);
+    }
+
+    #[test]
+    fn fallback_hold_survives_link_flap() {
+        let mut r = Rig::new();
+        let end = r.reach_ptp();
+        let good = obs(view(true, PortState::Slave, 100));
+        let lost = obs(view(false, PortState::Listening, 0));
+        r.at(end + 1, &lost);
+        r.at(end + 61, &lost); // fallback, hold until end+361
+        r.at(end + 70, &unplugged(&good));
+        r.at(end + 80, &good);
+        assert!(r
+            .at(end + 200, &good)
+            .iter()
+            .all(|a| *a != Action::ChronyNoDiscipline));
+        assert_eq!(r.at(end + 361, &good)[0], Action::ChronyNoDiscipline);
+    }
+
     #[test]
     fn backoff_doubles_and_caps_at_one_hour() {
         let mut r = Rig::new();
@@ -1233,6 +1341,19 @@ mod tests {
             "PIM_CHRONY_ARGS=\n"
         );
         assert!(d.chrony_retry);
+    }
+
+    #[test]
+    fn wifi_reported_when_wired_down_and_wlan_up() {
+        let (_d, p) = rig_paths(true, "0\n", false);
+        let w = p.sys_net.join("wlan0");
+        std::fs::create_dir_all(w.join("wireless")).unwrap();
+        std::fs::write(w.join("carrier"), "0\n").unwrap();
+        assert_eq!(p.link("eth0"), (false, false));
+        std::fs::write(w.join("carrier"), "1\n").unwrap();
+        assert_eq!(p.link("eth0"), (false, true));
+        std::fs::write(p.sys_net.join("eth0/carrier"), "1\n").unwrap();
+        assert_eq!(p.link("eth0"), (true, false));
     }
 
     #[test]
