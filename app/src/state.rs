@@ -52,6 +52,27 @@ pub struct FullState {
     pub time: TimeStatus,
     /// Director status; null unless Living Window (or a test card) is running.
     pub lw: Option<LwStatus>,
+    /// The `GET /lw/settings` view (Mosaic key redacted).
+    pub lw_settings: Option<Value>,
+}
+
+/// Minimum gap between `time` events that differ only in offsets or ages.
+const TIME_REPUBLISH: Duration = Duration::from_secs(60);
+
+/// Whether the `time` status key fields differ (these always publish at once).
+fn time_key_changed(a: &TimeStatus, b: &TimeStatus) -> bool {
+    a.source != b.source
+        || a.state != b.state
+        || a.synced != b.synced
+        || a.server != b.server
+        || a.ptp.state != b.ptp.state
+        || a.ptp.port_state != b.ptp.port_state
+        || a.ptp.gm_identity != b.ptp.gm_identity
+}
+
+/// Whether `new` should be published given the last published status and when it went out.
+fn time_due(last: &(TimeStatus, Instant), new: &TimeStatus, now: Instant) -> bool {
+    time_key_changed(&last.0, new) || (*new != last.0 && now >= last.1 + TIME_REPUBLISH)
 }
 
 /// Built-in Living Window playlists (valid panel content only while enabled).
@@ -179,8 +200,18 @@ pub enum Event {
     Power(PowerStatus),
     PowerSettings(PowerSettings),
     Display(DisplayStatus),
-    Library { revision: u64 },
+    Library {
+        revision: u64,
+    },
     Update(UpdateStatus),
+    /// Same JSON as `GET /lw/time`.
+    Time(TimeStatus),
+    /// Same JSON as `GET /lw/settings` (Mosaic key redacted).
+    LwSettings(Value),
+    /// The ride FTP estimate changed.
+    LwRide {
+        est_ftp_w: Option<u32>,
+    },
 }
 
 /// Why `AppState::delete_media` failed.
@@ -240,6 +271,8 @@ struct Live {
     lib_rev: u64,
     update: UpdateStatus,
     time: TimeStatus,
+    /// Last published `Event::Time` and when.
+    time_pub: (TimeStatus, Instant),
     lw: Option<LwStatus>,
 }
 
@@ -342,6 +375,7 @@ impl AppState {
             lib_rev: library.revision(),
             update: UpdateStatus::default(),
             time: TimeStatus::default(),
+            time_pub: (TimeStatus::default(), Instant::now()),
             lw: None,
         };
         Arc::new(AppState {
@@ -387,6 +421,7 @@ impl AppState {
             boot_id: self.boot_id.clone(),
             time: l.time.clone(),
             lw: l.lw.clone(),
+            lw_settings: Some(crate::api::lw_settings_view(&s.living_window)),
         }
     }
 
@@ -899,6 +934,10 @@ impl AppState {
         if s.strip != before.strip {
             self.publish(Event::Strip(s.strip.clone()));
         }
+        let view = crate::api::lw_settings_view(&s.living_window);
+        if view != crate::api::lw_settings_view(&before.living_window) {
+            self.publish(Event::LwSettings(view));
+        }
         Ok(s.living_window)
     }
 
@@ -1071,6 +1110,10 @@ impl AppState {
         let time = lock(&self.time).poll(Instant::now(), &tcfg, &ptp).clone();
         let mut l = lock(&self.live);
         l.time = time;
+        if time_due(&l.time_pub, &l.time, Instant::now()) {
+            l.time_pub = (l.time.clone(), Instant::now());
+            self.publish(Event::Time(l.time.clone()));
+        }
         let rev = self.library.revision();
         if rev != l.lib_rev {
             l.lib_rev = rev;
@@ -1239,7 +1282,14 @@ impl EngineInputs for AppState {
     }
 
     fn publish_lw(&self, st: &LwStatus) {
-        lock(&self.live).lw = Some(st.clone());
+        let mut l = lock(&self.live);
+        let before = l.lw.as_ref().and_then(|s| s.est_ftp_w);
+        l.lw = Some(st.clone());
+        if st.est_ftp_w != before {
+            self.publish(Event::LwRide {
+                est_ftp_w: st.est_ftp_w,
+            });
+        }
     }
 
     fn media(&self) -> &dyn MediaSource {
@@ -1340,6 +1390,9 @@ mod tests {
         s.start_pollers(Duration::from_millis(20));
         let sub = s.subscribe();
         sub.recv_timeout(T);
+        sleep(Duration::from_millis(100));
+        // drop the settled-clock event of the first poll
+        sub.try_iter().for_each(drop);
         // uptime ticks and sub-0.5C jitter are ignored
         put(&d.path().join("root"), "proc/uptime", "99.0 5.0\n");
         put(
@@ -1627,7 +1680,9 @@ mod tests {
         let sub = s.subscribe();
         sub.recv_timeout(T);
         s.library.put_page(text_page("a"), &|_| true).unwrap();
-        assert_eq!(sub.recv_timeout(T), Some(Event::Library { revision: 1 }));
+        // The first poll may publish the settled clock status first.
+        let ev = std::iter::from_fn(|| sub.recv_timeout(T)).find(|e| !matches!(e, Event::Time(_)));
+        assert_eq!(ev, Some(Event::Library { revision: 1 }));
         assert_eq!(s.snapshot().library_revision, 1);
         let mut f = Frame::blank();
         f.px[3] = [1, 2, 3];
@@ -1718,5 +1773,90 @@ mod tests {
             before
         );
         assert!(b.media.exists(&om.id) && !b.media.exists(&m.id));
+    }
+
+    #[test]
+    fn time_event_gate_is_throttled_and_keyed() {
+        let t0 = Instant::now();
+        let base = TimeStatus::default();
+        let last = (base.clone(), t0);
+        // identical: never
+        assert!(!time_due(&last, &base, t0 + Duration::from_secs(600)));
+        // offsets only: throttled to 60 s
+        let mut off = base.clone();
+        off.offset_ms = Some(1.5);
+        off.last_update_s = Some(3);
+        assert!(!time_due(&last, &off, t0 + Duration::from_secs(59)));
+        assert!(time_due(&last, &off, t0 + Duration::from_secs(60)));
+        // key fields: immediate
+        let mut k = base.clone();
+        k.synced = true;
+        assert!(time_due(&last, &k, t0));
+        let mut k = base.clone();
+        k.server = Some("pool".into());
+        assert!(time_due(&last, &k, t0));
+        let mut k = base.clone();
+        k.ptp.port_state = Some("slave".into());
+        assert!(time_due(&last, &k, t0));
+        let mut k = base.clone();
+        k.ptp.gm_identity = Some("aa".into());
+        assert!(time_due(&last, &k, t0));
+        let mut k = base;
+        k.ptp.state = crate::lw::ptp::PtpState::Ptp;
+        assert!(time_due(&last, &k, t0));
+    }
+
+    #[test]
+    fn lw_settings_event_on_change_only_and_full_has_view() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let sub = s.subscribe();
+        let Some(Event::Full(f)) = sub.recv_timeout(T) else {
+            panic!("no full")
+        };
+        let lw = s.settings.get().living_window;
+        assert_eq!(f.lw_settings, Some(crate::api::lw_settings_view(&lw)));
+        // no change -> no event
+        s.set_lw_settings(lw.clone()).unwrap();
+        assert!(sub.try_iter().next().is_none());
+        let mut n = lw;
+        n.enabled = !n.enabled;
+        let out = s.set_lw_settings(n).unwrap();
+        let evs: Vec<_> = sub.try_iter().collect();
+        assert!(evs.contains(&Event::LwSettings(crate::api::lw_settings_view(&out))));
+        // patch path emits too, once
+        s.patch_lw_settings(serde_json::json!({"enabled": !out.enabled}))
+            .unwrap();
+        let n = sub
+            .try_iter()
+            .filter(|e| matches!(e, Event::LwSettings(_)))
+            .count();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn lw_ride_event_on_estimate_change_only() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let sub = s.subscribe();
+        sub.recv_timeout(T);
+        let mut st = LwStatus::default();
+        s.publish_lw(&st);
+        assert!(sub.try_iter().next().is_none());
+        st.est_ftp_w = Some(210);
+        s.publish_lw(&st);
+        s.publish_lw(&st);
+        assert_eq!(
+            sub.try_iter().collect::<Vec<_>>(),
+            vec![Event::LwRide {
+                est_ftp_w: Some(210)
+            }]
+        );
+        st.est_ftp_w = None;
+        s.publish_lw(&st);
+        assert_eq!(
+            sub.try_iter().collect::<Vec<_>>(),
+            vec![Event::LwRide { est_ftp_w: None }]
+        );
     }
 }
