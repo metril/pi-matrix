@@ -1,10 +1,10 @@
 import { useContext, useEffect, useState } from 'preact/hooks';
-import { Button, Fold, Group, Row, Select, Slider, TextField, Textarea, Toggle } from '../../components/controls';
+import { Button, Fold, Group, Row, Select, SegField, Slider, TextField, Textarea, Toggle } from '../../components/controls';
 import { ConfirmInline } from '../../components/ConfirmInline';
 import { Sheet } from '../../components/Sheet';
 import { client } from '../../lib/api';
 import { errorText } from '../../lib/copy';
-import { GDEF, lines, putLw, useLw, useLwState, type Gallery, type LwSettings } from '../../lib/lw';
+import { GDEF, lines, putLw, useLw, useLwState, type Gallery, type Looks, type LwSettings } from '../../lib/lw';
 import { AppCtx } from '../../lib/store';
 import { mosaicText } from './Status';
 
@@ -127,7 +127,7 @@ function Connection({ lw, setLw, unit, done }: P & { done: () => void }) {
   );
 }
 
-export function Photos({ lw, setLw, unit }: P) {
+export function Photos({ lw, setLw, unit, looks = [] }: P & { looks?: Looks }) {
   const st = useContext(AppCtx);
   const { put, err } = useLw(setLw, unit);
   const m = useLwState()?.mosaic;
@@ -141,6 +141,7 @@ export function Photos({ lw, setLw, unit }: P) {
   return (
     <>
       <Group title="Photos">
+        {looks.length > 0 && <div class="pad"><SegField name="look" label="Look" value={g.look ?? 'pixel_art'} options={looks.map((l) => [l.id, l.name])} onChange={(v) => setG({ look: v as Gallery['look'] })} /></div>}
         <Row label="Photo source" secondary={m?.last_error ?? undefined}><span class="num">{lw.mosaic.base_url ? mosaicText(m) : 'Not set up'}</span></Row>
         <div class="pad">
           <Button onClick={() => setEdit(true)}>Edit connection</Button>

@@ -929,6 +929,7 @@ export interface components {
             title: string;
         };
         LwCatalog: {
+            looks: components["schemas"]["LwLookInfo"][];
             playlists: components["schemas"]["LwPlaylistInfo"][];
             scenes: string[];
             test_cards: components["schemas"]["LwCardInfo"][];
@@ -983,6 +984,11 @@ export interface components {
         } | {
             /** @enum {string} */
             action: "pause_events";
+            /**
+             * Format: int32
+             * @description 1-1440; resume by itself after this long. Ignored when `on` is false.
+             */
+            minutes?: number | null;
             on: boolean;
         } | {
             /** @enum {string} */
@@ -1179,6 +1185,12 @@ export interface components {
              */
             landscape_threshold: number;
             /**
+             * @description Named set of the tone, palette and dither fields (see `LW_LOOK_FIELDS`). Choosing one
+             *     writes its fields; any other value of a covered field makes this `custom`.
+             * @default pixel_art
+             */
+            look: components["schemas"]["LwLook"];
+            /**
              * Format: int32
              * @description Minimum seconds a photo stays up; a sooner Mosaic switch keeps it (0-3600, 0 = synced).
              * @default 0
@@ -1355,6 +1367,17 @@ export interface components {
             label: string;
             /** @default null */
             wet: boolean | null;
+        };
+        /**
+         * @description Photo look presets, owned by the unit.
+         * @enum {string}
+         */
+        LwLook: "natural" | "vivid" | "pixel_art" | "custom";
+        /** @description A photo look preset: its id, name and the gallery fields it writes (null for `custom`). */
+        LwLookInfo: {
+            fields?: Record<string, never> | null;
+            id: string;
+            name: string;
         };
         /**
          * @description Now Playing. Art arrives separately (`PUT /lw/images/now_playing`); it is shown only while
@@ -1644,6 +1667,7 @@ export interface components {
              *       "highlight_rolloff": 0,
              *       "landscape": "crop",
              *       "landscape_threshold": 1.2,
+             *       "look": "pixel_art",
              *       "min_hold_s": 0,
              *       "motion": "off",
              *       "motion_speed": 1,

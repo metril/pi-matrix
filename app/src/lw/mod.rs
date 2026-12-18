@@ -66,6 +66,8 @@ pub enum LwControl {
     },
     PauseEvents {
         on: bool,
+        /// Resume by itself after this many minutes.
+        minutes: Option<u32>,
     },
     TestCard {
         id: String,
