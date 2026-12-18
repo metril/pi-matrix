@@ -736,12 +736,25 @@ async fn gallery_group_new_settings_validate_and_reset() {
     let (c, _) = lw_put(
         &s,
         &t,
-        json!({"enabled": true, "gallery": {"motion": "ken_burns"}}),
+        json!({"enabled": true, "gallery": {"motion": "ken_burns", "brightness": 0.1, "saturation": 1.5, "colors": 40, "sharpen": 0.6}}),
     )
     .await;
     assert_eq!(c, 200);
+    for bad in [
+        json!({"colors": 4}),
+        json!({"brightness": 0.5}),
+        json!({"saturation": 3.0}),
+    ] {
+        let (c, _) = lw_put(&s, &t, json!({"enabled": true, "gallery": bad})).await;
+        assert_eq!(c, 422);
+    }
     let (c, v) = call(&s, &t, Method::POST, "/lw/gallery/reset", None).await;
     assert_eq!(c, 200);
+    for k in ["brightness", "saturation", "colors", "sharpen"] {
+        assert!(v["gallery"].get(k).is_some(), "{k}");
+    }
+    assert_eq!(v["gallery"]["colors"], 24);
+    assert_eq!(v["gallery"]["saturation"], 1.0);
     assert_eq!(
         (v["enabled"].clone(), v["gallery"]["motion"].as_str()),
         (json!(true), Some("off"))

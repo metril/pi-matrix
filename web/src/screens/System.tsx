@@ -248,6 +248,35 @@ function TimeServers({ unit }: { unit: string }) {
   );
 }
 
+const TUNE = [
+  ['brightness', 'Photo brightness', -0.2, 0.2, 0.01, 0],
+  ['contrast', 'Photo contrast', 0.5, 1.5, 0.05, 1],
+  ['saturation', 'Photo saturation', 0, 2, 0.05, 1],
+  ['warmth', 'Photo warmth', -1, 1, 0.05, 0],
+  ['tint', 'Photo tint', -1, 1, 0.05, 0],
+  ['sharpen', 'Photo sharpening', 0, 1, 0.05, 0.3],
+  ['colors', 'Palette colours', 8, 64, 1, 24],
+  ['auto_levels_strength', 'Auto contrast strength', 0, 1, 0.05, 1],
+  ['highlight_rolloff', 'Highlight roll-off', 0, 1, 0.05, 0],
+] as const;
+
+function GalleryPreview({ k }: { k: string }) {
+  const [u, setU] = useState('');
+  const [w, setW] = useState(0);
+  useEffect(() => {
+    let dead = false;
+    const t = setTimeout(() => {
+      void client.GET('/preview', { params: { query: { scale: 1 } }, parseAs: 'blob' }).then((r) => {
+        if (!dead && r.data) setU((o) => { if (o) URL.revokeObjectURL(o); return URL.createObjectURL(r.data as Blob); });
+      }).catch(() => {});
+    }, 1000);
+    return () => { dead = true; clearTimeout(t); };
+  }, [k]);
+  useEffect(() => () => setU((o) => { if (o) URL.revokeObjectURL(o); return ''; }), []);
+  if (!u) return null;
+  return <img src={u} alt="Panel preview" onLoad={(e) => setW(e.currentTarget.naturalWidth)} style={{ imageRendering: 'pixelated', width: w ? `${w * 2}px` : undefined, maxWidth: '100%' }} />;
+}
+
 function MosaicGallery({ unit }: { unit: string }) {
   const st = useContext(AppCtx);
   const [lw, setLw] = useState<LwSettings | null>(null);
@@ -348,6 +377,10 @@ function MosaicGallery({ unit }: { unit: string }) {
           <option value="none">None</option>
         </Select>
         <TextField label="Dither strength" type="number" inputMode="decimal" step={0.05} min={0} max={1} value={lw.gallery.dither_strength} onChange={(e) => setN('dither_strength', e.currentTarget.value)} helper="0 to 1." />
+        <GalleryPreview k={JSON.stringify(lw.gallery)} />
+        {TUNE.map(([k, label, min, max, step, def]) => (
+          <Slider key={k} label={label} min={min} max={max} step={step} value={lw.gallery[k] ?? def} onInput={() => {}} onCommit={(v) => setG({ [k]: v })} />
+        ))}
         <div class="acts"><Button disabled={busy} onClick={() => void reset()}>Reset gallery defaults</Button></div>
       </div>
     </Group>

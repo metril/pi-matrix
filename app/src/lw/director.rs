@@ -315,6 +315,7 @@ fn photo_tone(g: &crate::models::LwGallery, w: f64) -> PhotoTone {
     PhotoTone {
         f: g.floor_night + (g.floor_day - g.floor_night) * w,
         gamma: g.shadow_gamma,
+        sat: g.saturation,
     }
 }
 
