@@ -8,7 +8,7 @@ const health = { hostname: 'unit', ok: true, setup_mode: false, unit_id: 'u1', v
 function html(conn: unknown = { kind: 'live' }, path = 'now') {
   const st = createStore();
   st.set({ health, conn: conn as never });
-  const route = path === 'now' ? { name: 'now' as const } : { name: 'health' as const };
+  const route = path === 'now' ? { name: 'now' as const } : { name: 'hardware' as const };
   return render(
     <AppCtx.Provider value={st}>
       <Shell route={route} retryNow={() => {}}>
@@ -22,16 +22,16 @@ test('shell_renders_nav_name_and_no_inline_style_strings', () => {
   const h = html();
   expect(h).toMatch(/<a[^>]*aria-current="page"[^>]*>(?:(?!<\/a>).)*Now/);
   expect(h).toContain('role="img" aria-label="unit"');
-  for (const l of ['Now', 'Library', 'Living Window', 'Health', 'System']) expect(h).toContain(`>${l}<`);
+  for (const l of ['Now', 'Library', 'Living Window', 'Hardware', 'System']) expect(h).toContain(`>${l}<`);
   expect(h).toContain('unit.local');
   expect(h).toContain('v1.4.0');
   expect(h).not.toMatch(/style="(?![^"]*--)/);
 });
 
 test('shell_current_follows_route', () => {
-  const h = html({ kind: 'live' }, 'health');
+  const h = html({ kind: 'live' }, 'hardware');
   expect(h.match(/aria-current="page"/g)!.length).toBe(2);
-  expect(h).toMatch(/aria-current="page"[^>]*>(?:(?!<\/a>).)*Health/);
+  expect(h).toMatch(/aria-current="page"[^>]*>(?:(?!<\/a>).)*Hardware/);
 });
 
 test('banner_offline_and_unresponsive_and_busy', () => {

@@ -12,7 +12,7 @@ const NAV = [
   ['now', 'Now', IconMatrix, { name: 'now' }],
   ['library', 'Library', IconLayers, { name: 'library', tab: 'pages' }],
   ['living', 'Living Window', IconSun, { name: 'living' }],
-  ['health', 'Health', IconPulse, { name: 'health' }],
+  ['hardware', 'Hardware', IconPulse, { name: 'hardware' }],
   ['system', 'System', IconGear, { name: 'system' }],
 ] as const;
 
