@@ -609,8 +609,9 @@ pub fn draw_clock(
             let cur = core::str::from_utf8(&cb[i..=i]).unwrap_or(" ");
             let w = measure(FontId::Slab, cur, sc);
             let prev = rk[i].map(|_| {
-                let j = (i + pl).saturating_sub(cl);
-                core::str::from_utf8(&pb[j..=j]).unwrap_or(" ")
+                (i + pl)
+                    .checked_sub(cl)
+                    .map_or(" ", |j| core::str::from_utf8(&pb[j..=j]).unwrap_or(" "))
             });
             let p = rk[i].map_or(1.0, prog);
             roll_cell(cv, FontId::Slab, cur, prev, cx, y, (w, ch), col, &op, p);
@@ -704,6 +705,23 @@ mod tests {
         let s2 = |since| clock_frame(10, 5, 0, &ClockOpts { since, ..sc });
         assert_ne!(s2(0.1), clock_frame(10, 5, 0, &sc));
         assert_eq!(s2(0.5), clock_frame(10, 5, 0, &sc));
+    }
+
+    #[test]
+    fn odometer_hour_gains_digit() {
+        // 9:59:59 -> 10:00:00: the new leading "1" cell rolls in from blank, not from a stale "9".
+        let at0 = ClockOpts {
+            since: 0.0,
+            ..ClockOpts::default()
+        };
+        let fb = clock_frame(10, 0, 0, &at0);
+        let (w, h) = (measure(FontId::Slab, "1", 1), font(FontId::Slab).h);
+        for y in 4..4 + h {
+            for x in 4..4 + w {
+                let i = (y * crate::lw::gfx::canvas::W + x) * 3;
+                assert_eq!(&fb[i..i + 3], &[0, 0, 0], "leading cell lit at ({x},{y})");
+            }
+        }
     }
 
     #[test]
