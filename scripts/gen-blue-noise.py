@@ -3,12 +3,18 @@
 major), made here from scratch with the void-and-cluster method (R. Ulichney, 1993), Gaussian
 sigma 1.5 on a torus, fixed seed. Rank r (0..4095) is stored as r >> 4, so every level 0..255
 occurs 16 times. No third-party texture is used. Run: python3 scripts/gen-blue-noise.py"""
-import math, random, pathlib
+
+import math
+import pathlib
+import random
 
 N = 64
 SIG = 1.5
 R = 6
-K = [[math.exp(-(dx * dx + dy * dy) / (2 * SIG * SIG)) for dx in range(-R, R + 1)] for dy in range(-R, R + 1)]
+K = [
+    [math.exp(-(dx * dx + dy * dy) / (2 * SIG * SIG)) for dx in range(-R, R + 1)]
+    for dy in range(-R, R + 1)
+]
 energy = [0.0] * (N * N)
 
 
