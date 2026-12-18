@@ -6,6 +6,7 @@ use crate::lw::data::{days_from_civil, parse_event_time, LwData};
 use crate::lw::gfx::canvas::{strip_color, Canvas};
 use crate::lw::gfx::color::{clamp, hex, p, scl, Rgb};
 use crate::lw::gfx::font::{clock_small, marquee, text, Align, ClockCfg, FontId, TextOpts};
+use crate::lw::gfx::text::display_text;
 use crate::lw::m;
 use crate::lw::Wall;
 use std::f64::consts::TAU;
@@ -74,8 +75,11 @@ impl CalendarView {
             end.is_none_or(|t| t as f64 > now)
         })?;
         let mut v = Self::from_ref(0);
-        v.title = e.title.clone();
-        v.title2 = evs.get(i + 1).map(|n| n.title.clone()).unwrap_or_default();
+        v.title = display_text(&e.title).unwrap_or_else(|| "Event".into());
+        v.title2 = evs
+            .get(i + 1)
+            .and_then(|n| display_text(&n.title))
+            .unwrap_or_default();
         v.clk = ClockCfg::default();
         if e.all_day {
             v.all_day = true;

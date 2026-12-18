@@ -1,6 +1,6 @@
 [package]
 name = "pi-matrix"
-version = "0.1.30"
+version = "0.1.31"
 edition = "2021"
 license = "GPL-2.0-only"
 description = "Controller for the pi-matrix LED case (Raspberry Pi 4)"
@@ -47,6 +47,7 @@ panic = "abort"
 strip = true
 
 [dependencies]
+unicode-normalization = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 embedded-graphics = "0.8"
 getrandom = "0.3"

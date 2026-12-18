@@ -9,6 +9,7 @@ use crate::lw::data::{parse_rfc3339, LwData};
 use crate::lw::gfx::canvas::{strip_fill, Canvas};
 use crate::lw::gfx::color::{hex, mix, mix_lab, p, Rgb};
 use crate::lw::gfx::font::{fmt_time, marquee, text, Align, FontId, TextOpts};
+use crate::lw::gfx::text::display_text;
 use crate::lw::image::{Indexed, Slot, Swatches};
 use crate::lw::m;
 use std::sync::Arc;
@@ -76,10 +77,18 @@ impl NowPlayingView {
                 .filter(|(rev, _)| *rev == r)
                 .map(|(_, i)| i)
         });
+        let artist = display_text(&m.artist);
+        let title = display_text(&m.title)
+            .or_else(|| artist.clone())
+            .unwrap_or_else(|| "NOW PLAYING".into());
         Some(Self {
-            title: m.title.clone(),
-            artist: m.artist.clone(),
-            album: m.album.clone().unwrap_or_default(),
+            title,
+            artist: artist.unwrap_or_default(),
+            album: m
+                .album
+                .as_deref()
+                .and_then(display_text)
+                .unwrap_or_default(),
             duration_s: dur,
             position_s: pos,
             playing,
