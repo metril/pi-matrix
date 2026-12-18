@@ -92,7 +92,15 @@ fn cjk_idx(c: char) -> Option<usize> {
     None
 }
 
+/// Cheap pre-check so plain text never inflates the emoji blob.
+fn emoji_range(c: char) -> bool {
+    matches!(c as u32, 0x203C..=0x3299 | 0x1F000..=0x1FAFF)
+}
+
 fn emoji_idx(c: char) -> Option<usize> {
+    if !emoji_range(c) {
+        return None;
+    }
     emoji().cps.binary_search(&(c as u32)).ok()
 }
 
@@ -121,7 +129,7 @@ fn adv(c: char) -> usize {
     } else if c == ' ' {
         4
     } else {
-        super::font::measure(FontId::Glyph, &c.to_string(), 1) + 1
+        super::font::measure(FontId::Glyph, c.encode_utf8(&mut [0; 4]), 1) + 1
     }
 }
 
@@ -175,7 +183,7 @@ pub fn text(cv: &mut Canvas, s: &str, x: f64, y: f64, col: Rgb, o: &TextOpts) ->
             super::font::text(
                 cv,
                 FontId::Glyph,
-                &c.to_string(),
+                c.encode_utf8(&mut [0; 4]),
                 px,
                 py + (BASE - 6) as f64,
                 col,

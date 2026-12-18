@@ -6,7 +6,7 @@ use crate::models::{
 use crate::settings::SettingsError;
 use crate::state::FullState;
 use axum::extract::{FromRequest, Path, Request, State};
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::Json;
 use serde::Serialize;
 use std::time::Duration;
@@ -189,6 +189,18 @@ pub async fn put_fan(
     };
     let Body(f) = Body::<FanSettings>::from_request(req, &()).await?;
     blocking(move || c.state.set_fan(n - 1, f)).await
+}
+
+/// Third-party notices (fonts, emoji) embedded in the binary so they travel with the device.
+#[utoipa::path(get, path = "/system/licenses", tag = "system", security(("bearer" = [])),
+    responses((status = 200, content_type = "text/plain", body = String,
+        description = "THIRD_PARTY.md: licences and attributions of the bundled fonts and emoji"),
+        (status = 401, body = ErrorBody)))]
+pub async fn licenses() -> ([(header::HeaderName, &'static str); 1], &'static str) {
+    (
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        include_str!("../../assets/THIRD_PARTY.md"),
+    )
 }
 
 #[utoipa::path(post, path = "/system/reboot", tag = "system", security(("bearer" = [])),

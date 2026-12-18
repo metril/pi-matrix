@@ -144,6 +144,20 @@ const MO: [&str; 12] = [
     "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
 ];
 
+/// Top rows of (title, next title, STARTS line). ASCII rows are 3, 13 and 25 (REF). A 12 px line
+/// (CJK / emoji) is 13 rows tall with descenders on its last row, so the rows are chosen so that
+/// no line's descender row can reach the next line: 12 px title 1 at y 1 (ends 13), next plain row
+/// 14; plain title 1 above a 12 px next title at 12 (ends 24); both 12 px: 0..12 and 13..25 with
+/// STARTS pushed to 26.
+fn title_rows(w1: bool, w2: bool) -> (f64, f64, f64) {
+    match (w1, w2) {
+        (false, false) => (3.0, 13.0, 25.0),
+        (false, true) => (3.0, 12.0, 25.0),
+        (true, false) => (1.0, 14.0, 25.0),
+        (true, true) => (0.0, 13.0, 26.0),
+    }
+}
+
 /// REF `scenes.calendar.draw`.
 pub fn render(cv: &mut Canvas, t: f64, v: &CalendarView) {
     let mins = v.mins;
@@ -201,19 +215,12 @@ pub fn render(cv: &mut Canvas, t: f64, v: &CalendarView) {
     let mo = MO[usize::from(v.month.clamp(1, 12)) - 1];
     text(cv, FontId::Mote, mo, 22.0 + dx, 46.0, hex("#7484a8"), &ctr);
     cv.rect(57.0, 4.0, 2, 56, uc, 1.0);
-    // ASCII rows: title 3, next title 13. 12 px rows (CJK / emoji) start a row higher; the second
-    // row drops to 14 under a 12 px title and a plain next row.
     let (w1, w2) = (wide::needs_wide(&v.title), wide::needs_wide(&v.title2));
-    let y2 = match (w1, w2) {
-        (false, false) => 13.0,
-        (false, true) => 12.0,
-        (true, false) => 14.0,
-        (true, true) => 13.0,
-    };
+    let (y1, y2, ys) = title_rows(w1, w2);
     if w1 {
-        wide::marquee(cv, &v.title, 66.0, 1.0, 60.0, p::TEXT, t, &d);
+        wide::marquee(cv, &v.title, 66.0, y1, 60.0, p::TEXT, t, &d);
     } else {
-        marquee(cv, FontId::Glyph, &v.title, 66.0, 3.0, 60.0, p::TEXT, t, &d);
+        marquee(cv, FontId::Glyph, &v.title, 66.0, y1, 60.0, p::TEXT, t, &d);
     }
     if w2 {
         wide::marquee(cv, &v.title2, 66.0, y2, 60.0, p::TEXT2, t, &d);
@@ -235,7 +242,7 @@ pub fn render(cv: &mut Canvas, t: f64, v: &CalendarView) {
     } else {
         format!("STARTS {}", clock_small(v.start_min, &v.clk))
     };
-    text(cv, FontId::Mote, &starts, 66.0, 25.0, p::TEXT2, &d);
+    text(cv, FontId::Mote, &starts, 66.0, ys, p::TEXT2, &d);
     let big = if mins <= 0 {
         "NOW".to_string()
     } else if mins >= 100 {
@@ -474,5 +481,76 @@ mod i18n_tests {
         render(&mut cw, 0.0, &wide_v);
         // Everything below the two title rows (y >= 25) is identical.
         assert_eq!(cv.fb[25 * 128 * 3..], cw.fb[25 * 128 * 3..]);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use crate::lw::gfx::font::text;
+
+    /// Lit pixel rows of one element drawn alone.
+    fn rows(draw: impl Fn(&mut Canvas)) -> Vec<usize> {
+        let mut cv = Canvas::new();
+        draw(&mut cv);
+        let mut r: Vec<usize> = (0..64)
+            .filter(|y| {
+                cv.fb[y * 128 * 3..(y + 1) * 128 * 3]
+                    .iter()
+                    .any(|v| *v != 0)
+            })
+            .collect();
+        r.dedup();
+        r
+    }
+
+    #[test]
+    fn descenders_never_collide() {
+        let o = TextOpts::default();
+        // Tall and descending glyphs on every line.
+        let (a, b) = ("gjpqy,;_ 東京ｇ", "gjpqy,;_ 会議 ⭐");
+        for (w1, w2) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (y1, y2, ys) = title_rows(w1, w2);
+            let l1 = rows(|cv| {
+                if w1 {
+                    wide::text(cv, a, 66.0, y1, [255; 3], &o);
+                } else {
+                    text(cv, FontId::Glyph, "Ag jpqy,;_", 66.0, y1, [255; 3], &o);
+                }
+            });
+            let l2 = rows(|cv| {
+                if w2 {
+                    wide::text(cv, b, 66.0, y2, [255; 3], &o);
+                } else {
+                    text(cv, FontId::Glyph, "Ag jpqy,;_", 66.0, y2, [255; 3], &o);
+                }
+            });
+            let st = rows(|cv| {
+                text(cv, FontId::Mote, "STARTS 2:30PM", 66.0, ys, [255; 3], &o);
+            });
+            let last = |r: &Vec<usize>| *r.last().unwrap();
+            assert!(
+                last(&l1) < l2[0],
+                "title1 hits title2 {w1} {w2}: {l1:?} {l2:?}"
+            );
+            assert!(
+                last(&l2) < st[0],
+                "title2 hits STARTS {w1} {w2}: {l2:?} {st:?}"
+            );
+            // STARTS clears the big countdown (Slab at y 32).
+            assert!(last(&st) < 32, "{w1} {w2}");
+        }
+    }
+
+    #[test]
+    fn full_render_with_descenders_keeps_the_seam() {
+        use crate::lw::gfx::font::{seamlog_start, seamlog_take};
+        let mut v = CalendarView::from_ref(5);
+        v.title = "gjpqy,;_ 設計".into();
+        v.title2 = "gjpqy,;_ 会議".into();
+        seamlog_start();
+        let mut cv = Canvas::new();
+        render(&mut cv, 0.0, &v);
+        assert!(seamlog_take().is_empty());
     }
 }

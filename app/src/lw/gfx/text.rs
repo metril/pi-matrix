@@ -105,7 +105,29 @@ pub fn clean(s: &str) -> Option<String> {
     if out.chars().all(ok) {
         return (wide || has_alnum(&out)).then_some(out);
     }
-    display_text(&out)
+    // Chars no font covers: fold them (accents, compatibility forms) when the fold is drawable,
+    // otherwise drop just them; everything covered (CJK, emoji, Latin) stays.
+    let mut kept = String::new();
+    for c in out.chars() {
+        if ok(c) {
+            kept.push(c);
+        } else {
+            let f: String = c
+                .to_string()
+                .nfkd()
+                .filter(|&x| !is_combining_mark(x))
+                .collect();
+            if f.chars().all(ok) {
+                kept.push_str(&f);
+            } else {
+                kept.push(' ');
+            }
+        }
+    }
+    let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    let kept = kept.trim_matches(|c: char| c == ' ' || c.is_ascii_punctuation());
+    let wide = needs_wide(kept);
+    (wide || has_alnum(kept)).then(|| kept.to_string())
 }
 
 #[cfg(test)]
@@ -230,9 +252,15 @@ mod tests {
         assert_eq!(clean("1\u{fe0f}\u{20e3}").as_deref(), Some("1"));
         assert_eq!(clean("🫠 Hi").as_deref(), Some("Hi"));
         assert_eq!(clean("🫠"), None);
-        // Chars no font covers: display_text decides.
+        // Chars no font covers are dropped on their own; the rest stays.
         assert_eq!(clean("שלום Hello").as_deref(), Some("Hello"));
         assert_eq!(clean("Rock @ Night").as_deref(), Some("Rock Night"));
+        assert_eq!(clean("Hello ﬁsh").as_deref(), Some("Hello fish"));
+        assert_eq!(clean("Привет | שלום"), Some("Привет".into()));
+        assert_eq!(clean("東京 שלום 🔥").as_deref(), Some("東京 🔥"));
+        // "똠" is not among the 2,350 KS X 1001 syllables.
+        assert!(!in_cjk('똠'));
+        assert_eq!(clean("안녕 똠양꿍").as_deref(), Some("안녕 양꿍"));
         assert_eq!(clean("  "), None);
         assert_eq!(clean("",), None);
     }

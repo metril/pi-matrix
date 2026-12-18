@@ -54,12 +54,12 @@ jobs:
           openssl pkey -in "$key" -pubout | diff - os/board/rootfs-overlay/etc/pi-matrix/app-signing.pub
           umask 022
           mkdir pkg out
-          cp app/dist/pi-matrix app/dist/pi-matrix-fans pkg/
+          cp app/dist/pi-matrix app/dist/pi-matrix-fans app/assets/THIRD_PARTY.md pkg/
           max=$(tr -d '[:space:]' <app/dist/MAX_GLIBC)
           jq -n --arg version "${GITHUB_REF_NAME#v}" --arg min_os "$(tr -d '[:space:]' <app/MIN_OS)" \
             --arg max_glibc "${max#GLIBC_}" '{version: $version, min_os: $min_os, max_glibc: $max_glibc}' >pkg/manifest.json
           cat pkg/manifest.json
-          tar --owner=0 --group=0 --numeric-owner -czf out/pi-matrix-app-aarch64.tar.gz -C pkg pi-matrix pi-matrix-fans manifest.json
+          tar --owner=0 --group=0 --numeric-owner -czf out/pi-matrix-app-aarch64.tar.gz -C pkg pi-matrix pi-matrix-fans THIRD_PARTY.md manifest.json
           openssl pkeyutl -sign -rawin -inkey "$key" -in out/pi-matrix-app-aarch64.tar.gz -out out/pi-matrix-app-aarch64.tar.gz.sig
           rm -f "$key"
           openssl pkey -pubin -in os/board/rootfs-overlay/etc/pi-matrix/app-signing.pub -noout
