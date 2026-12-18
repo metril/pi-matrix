@@ -3,8 +3,8 @@
 use super::data::days_from_civil;
 use super::ephem;
 use super::gfx::canvas::{Canvas, W};
-use super::gfx::color::PhotoTone;
 use super::gfx::color::{p, FloorMemo, Rgb};
+use super::gfx::color::{Faith, PhotoTone};
 use super::gfx::font::{ClockCfg, Colon};
 use super::image::Slot;
 use super::m;
@@ -316,6 +316,13 @@ fn photo_tone(g: &crate::models::LwGallery, w: f64) -> PhotoTone {
         f: g.floor_night + (g.floor_day - g.floor_night) * w,
         gamma: g.shadow_gamma,
         sat: g.saturation,
+        faith: (g.style == crate::models::LwStyle::Faithful).then_some(Faith {
+            map: g.tone_map,
+            black_l: g.display_black_l,
+            reflect: g.reflectance,
+            peak: g.peak,
+            amb: w,
+        }),
     }
 }
 

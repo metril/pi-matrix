@@ -1003,7 +1003,12 @@ export interface components {
          */
         LwCropAspect: "1:1" | "4:5" | "3:4";
         /** @enum {string} */
-        LwDither: "bayer" | "floyd_steinberg" | "none";
+        LwDither: "bayer" | "floyd_steinberg" | "none" | "blue_noise";
+        /**
+         * @description Pixel-art downscale.
+         * @enum {string}
+         */
+        LwDownscale: "area" | "feature";
         LwDryer: {
             /** @default null */
             running: boolean | null;
@@ -1120,6 +1125,12 @@ export interface components {
              * @default 1
              */
             contrast: number;
+            /**
+             * Format: double
+             * @description Faithful: effective black of the panel behind its diffuser (OKLab L, 0-0.4, default 0.12).
+             * @default 0.12
+             */
+            display_black_l: number;
             /** @default bayer */
             dither: components["schemas"]["LwDither"];
             /**
@@ -1128,6 +1139,11 @@ export interface components {
              * @default 1
              */
             dither_strength: number;
+            /**
+             * @description Pixel art downscale (area or feature-preserving).
+             * @default area
+             */
+            downscale: components["schemas"]["LwDownscale"];
             /**
              * Format: double
              * @description Lightness floor by day (OKLab L, 0-0.6, default 0.40).
@@ -1182,6 +1198,12 @@ export interface components {
             /** @default adaptive */
             palette: components["schemas"]["LwPalette"];
             /**
+             * Format: double
+             * @description Faithful: relative peak luminance (0.3-1, default 1).
+             * @default 1
+             */
+            peak: number;
+            /**
              * @description What to do with portrait photos.
              * @default crop_fit
              */
@@ -1191,6 +1213,12 @@ export interface components {
              * @default 1:1
              */
             portrait_crop_aspect: components["schemas"]["LwCropAspect"];
+            /**
+             * Format: double
+             * @description Faithful: ambient light reflected off the diffuser (0-0.3, default 0.05).
+             * @default 0.05
+             */
+            reflectance: number;
             /**
              * Format: double
              * @description Chroma scale on top of the tone curve (0-2, default 1).
@@ -1210,11 +1238,21 @@ export interface components {
              */
             sharpen: number;
             /**
+             * @description Pixel art (palette, dither) or faithful (full colour, display-adaptive tone curve).
+             * @default pixel_art
+             */
+            style: components["schemas"]["LwStyle"];
+            /**
              * Format: double
              * @description Green to magenta shift (-1 to 1, default 0).
              * @default 0
              */
             tint: number;
+            /**
+             * @description Faithful: tone curve.
+             * @default mantiuk_simple
+             */
+            tone_map: components["schemas"]["LwToneMap"];
             /**
              * Format: double
              * @description Blue to yellow shift (-1 to 1, default 0).
@@ -1596,8 +1634,10 @@ export interface components {
              *       "brightness": 0,
              *       "colors": 24,
              *       "contrast": 1,
+             *       "display_black_l": 0.12,
              *       "dither": "bayer",
              *       "dither_strength": 1,
+             *       "downscale": "area",
              *       "floor_day": 0.4,
              *       "floor_night": 0.2,
              *       "focus": "auto",
@@ -1608,12 +1648,16 @@ export interface components {
              *       "motion": "off",
              *       "motion_speed": 1,
              *       "palette": "adaptive",
+             *       "peak": 1,
              *       "portrait": "crop_fit",
              *       "portrait_crop_aspect": "1:1",
+             *       "reflectance": 0.05,
              *       "saturation": 1,
              *       "shadow_gamma": 0.85,
              *       "sharpen": 0.3,
+             *       "style": "pixel_art",
              *       "tint": 0,
+             *       "tone_map": "mantiuk_simple",
              *       "warmth": 0
              *     }
              */
@@ -1808,6 +1852,11 @@ export interface components {
             washer?: string | null;
             world?: string | null;
         };
+        /**
+         * @description How the Gallery turns a photo into pixels.
+         * @enum {string}
+         */
+        LwStyle: "pixel_art" | "faithful";
         /** @enum {string} */
         LwTempUnit: "auto" | "c" | "f";
         /**
@@ -1858,6 +1907,11 @@ export interface components {
              */
             hi_c: number | null;
         };
+        /**
+         * @description Faithful tone curve.
+         * @enum {string}
+         */
+        LwToneMap: "mantiuk_simple" | "reinhard" | "aces" | "hable";
         /** @description Units pushed by Home Assistant. */
         LwUnits: {
             /** @description `c` or `f` (not `auto`). */

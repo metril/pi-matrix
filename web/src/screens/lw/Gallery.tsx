@@ -107,6 +107,7 @@ export function Tone({ lw, setLw, unit }: P) {
 
 export function Advanced({ lw, setLw, unit }: P) {
   const { setG, setN, reset, err } = useGallery(lw, setLw, unit);
+  const [busy, setBusy] = useState(false);
   const g = lw.gallery;
   return (
     <Fold title="Gallery: Advanced">
@@ -114,12 +115,13 @@ export function Advanced({ lw, setLw, unit }: P) {
         <Slider label="Palette colours" min={8} max={64} step={1} value={g.colors ?? 24} onInput={() => {}} onCommit={(v) => setG({ colors: v })} />
         <Select label="Gallery dither" value={g.dither} onChange={(e) => void setG({ dither: e.currentTarget.value as Gallery['dither'] })}>
           <option value="bayer">Bayer</option>
+          <option value="blue_noise">Blue noise</option>
           <option value="floyd_steinberg">Floyd-Steinberg</option>
           <option value="none">None</option>
         </Select>
         <TextField label="Dither strength" type="number" inputMode="decimal" step={0.05} min={0} max={1} value={g.dither_strength} onChange={(e) => setN('dither_strength', e.currentTarget.value)} helper="0 to 1." />
         {err && <p class="errmsg" role="alert">{err}</p>}
-        <div class="acts"><Button onClick={() => void reset()}>Reset gallery defaults</Button></div>
+        <div class="acts"><Button disabled={busy} onClick={() => { setBusy(true); void reset().finally(() => setBusy(false)); }}>Reset gallery defaults</Button></div>
       </div>
     </Fold>
   );
