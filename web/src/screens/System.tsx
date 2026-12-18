@@ -306,7 +306,7 @@ function LivingWindow({ unit }: { unit: string }) {
   const rot = lw.rotation ?? { mode: 'fixed' as const, fixed_world: 'skyline', pool: [], seasons: { winter: [], spring: [], summer: [], autumn: [] } };
   const setRot = (p: Partial<typeof rot>) => void put({ rotation: { ...rot, ...p } });
   const f0 = lw.floor ?? { day: 0.5, night: 0.22, chroma_boost: 1.6, spread: 0 };
-  const fl = { ...f0, adaptive: f0.adaptive ?? false, lux_low: f0.lux_low ?? 5, lux_high: f0.lux_high ?? 400 };
+  const fl = { ...f0, adaptive: f0.adaptive ?? false, lux_low: f0.lux_low ?? 3, lux_high: f0.lux_high ?? 25 };
   const setFloor = (k: 'day' | 'night' | 'chroma_boost' | 'spread' | 'lux_low' | 'lux_high', v: string) => {
     const n = parseFloat(v);
     if (Number.isFinite(n) && n !== fl[k]) void put({ floor: { ...fl, [k]: n } });
