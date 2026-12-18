@@ -570,7 +570,15 @@ where
                 };
                 let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
                 match v["type"].as_str().unwrap_or("") {
-                    "WELCOME" => set(c.st, "connected", true),
+                    "WELCOME" => {
+                        set(c.st, "connected", true);
+                        c.store.set_mosaic_kb(v["settings"]["ken_burns"].as_bool() == Some(true));
+                    }
+                    "SETTINGS_CHANGED" => {
+                        if let Some(b) = v["settings"]["ken_burns"].as_bool() {
+                            c.store.set_mosaic_kb(b);
+                        }
+                    }
                     "ASSIGN" => {
                         if let Some(a) = assign.take() { a.abort(); }
                         let raw = v["image_url"].as_str().unwrap_or("");
@@ -590,8 +598,14 @@ where
                     }
                     "SWITCH" => match staged.take() {
                         Some((_, p)) => {
-                            // A skipped portrait leaves the last photo up; the switch still counts.
-                            if let Some(p) = p {
+                            // A skipped portrait, or a switch inside `min_hold_s`, leaves the last
+                            // photo up; the switch still counts.
+                            let hold = u64::from(c.store.gallery_opts().min_hold_s);
+                            let held = hold > 0
+                                && c.store
+                                    .info(super::image::Slot::Gallery)
+                                    .is_some_and(|i| i.age_s < hold);
+                            if let (Some(p), false) = (p, held) {
                                 c.install(p);
                             }
                             counter += 1;
@@ -607,7 +621,7 @@ where
                         let why = v["reason"].as_str().unwrap_or("").chars().take(80).collect::<String>();
                         return Ok(End::Err(format!("disconnected by Mosaic {why}").trim().to_string()));
                     }
-                    // NIGHT_MODE, SETTINGS_CHANGED, ANNOUNCEMENT, CLEAR_ANNOUNCEMENT and unknown types.
+                    // NIGHT_MODE, ANNOUNCEMENT, CLEAR_ANNOUNCEMENT and unknown types.
                     _ => {}
                 }
             }
@@ -890,6 +904,59 @@ mod tests {
             !req.contains("height") && !req.contains("mode") && !req.contains("pad_color"),
             "{req}"
         );
+    }
+
+    #[tokio::test]
+    async fn min_hold_keeps_the_photo_but_completes_the_switch_and_welcome_sets_ken_burns() {
+        let (port, _) = fake(|_, mut ws| async move {
+            tx(
+                &mut ws,
+                json!({"type": "WELCOME", "settings": {"ken_burns": true}}),
+            )
+            .await;
+            for id in ["a", "b"] {
+                tx(
+                    &mut ws,
+                    json!({"type": "PRELOAD", "image_id": id, "image_url": "/api/image/ok1.png"}),
+                )
+                .await;
+                loop {
+                    let m = recv(&mut ws).await;
+                    if m["type"] != "HEARTBEAT" {
+                        assert_eq!(m["type"], "PRELOAD_READY");
+                        break;
+                    }
+                }
+                tx(&mut ws, json!({"type": "SWITCH"})).await;
+                loop {
+                    let m = recv(&mut ws).await;
+                    if m["type"] != "HEARTBEAT" {
+                        assert_eq!(m["type"], "SWITCH_COMPLETE", "{m}");
+                        break;
+                    }
+                }
+            }
+            tx(
+                &mut ws,
+                json!({"type": "SETTINGS_CHANGED", "settings": {"ken_burns": false}}),
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        })
+        .await;
+        let store = Arc::new(ImageStore::default());
+        store.set_gallery_opts(crate::models::LwGallery {
+            min_hold_s: 3600,
+            ..Default::default()
+        });
+        let _m = start(port, &store);
+        let g = super::super::image::Slot::Gallery;
+        until(|| store.mosaic_kb()).await;
+        until(|| store.get(g).is_some()).await;
+        let rev = store.get(g).unwrap().0;
+        // The second switch completed (the fake asserts it) without replacing the photo.
+        until(|| !store.mosaic_kb()).await;
+        assert_eq!(store.get(g).unwrap().0, rev);
     }
 
     #[tokio::test]

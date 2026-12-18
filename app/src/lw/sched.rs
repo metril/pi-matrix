@@ -1545,7 +1545,14 @@ mod tests {
         let f = vec![120f32; GAL_W * GAL_H * 3];
         (
             std::sync::Arc::new(quant_gallery(&f, Default::default())),
-            std::sync::Arc::new(f),
+            std::sync::Arc::new(crate::lw::image::GalSrc {
+                f,
+                orig: std::sync::Arc::new(crate::lw::image::Rgb8 {
+                    w: 1,
+                    h: 1,
+                    px: vec![0; 3],
+                }),
+            }),
         )
     }
 
