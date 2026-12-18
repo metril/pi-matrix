@@ -193,6 +193,7 @@ mod tests {
                 px,
                 pal,
                 sw,
+                rgb: Vec::new(),
             }),
             photo: true,
             mo,

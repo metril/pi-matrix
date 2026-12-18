@@ -17,6 +17,8 @@ type F = {
   n?: [min: number, max: number, step: number]; // number box
 };
 
+const px = (g: Gallery) => g.style !== 'faithful';
+const fa = (g: Gallery) => g.style === 'faithful';
 const fit = (g: Gallery) => g.portrait === 'crop_fit' || g.portrait === 'fit' || g.landscape === 'fit';
 const FOLDS: [id: string, title: string, open: boolean, fields: F[]][] = [
   ['adjust', 'Adjust', true, [
@@ -44,10 +46,16 @@ const FOLDS: [id: string, title: string, open: boolean, fields: F[]][] = [
     { k: 'min_hold_s', l: 'Minimum hold (seconds)', n: [0, 3600, 1], h: 'A sooner Mosaic switch keeps the current photo. 0 follows Mosaic exactly.' },
   ]],
   ['advanced', 'Advanced', false, [
-    { k: 'palette', l: 'Photo palette', h: 'Adaptive picks colours from each photo.', o: [['fixed', 'Fixed'], ['adaptive', 'Adaptive']] },
-    { k: 'colors', l: 'Palette colours', r: [8, 64, 1, 1], w: (g) => g.palette === 'adaptive' },
-    { k: 'dither', l: 'Photo dither', o: [['bayer', 'Bayer'], ['floyd_steinberg', 'Floyd-Steinberg'], ['none', 'None']] },
-    { k: 'dither_strength', l: 'Dither strength', r: [0, 100, 5, 100, '%'], w: (g) => g.dither !== 'none' },
+    { k: 'style', l: 'Photo style', h: 'Pixel art uses a limited palette; faithful keeps full colour and adapts to the panel.', o: [['pixel_art', 'Pixel art'], ['faithful', 'Faithful']] },
+    { k: 'tone_map', l: 'Photo tone curve', o: [['mantiuk_simple', 'Mantiuk'], ['reinhard', 'Reinhard'], ['aces', 'ACES'], ['hable', 'Hable']], w: fa },
+    { k: 'display_black_l', l: 'Panel black level (L)', n: [0, 0.4, 0.01], h: 'How dark the panel looks behind its diffuser.', w: fa },
+    { k: 'reflectance', l: 'Diffuser reflectance', n: [0, 0.3, 0.01], h: 'Room light reflected off the diffuser.', w: fa },
+    { k: 'peak', l: 'Peak brightness', n: [0.3, 1, 0.05], h: 'Relative to the panel maximum.', w: fa },
+    { k: 'downscale', l: 'Photo downscale', o: [['area', 'Area'], ['feature', 'Keep features']], w: px },
+    { k: 'palette', l: 'Photo palette', h: 'Adaptive picks colours from each photo.', o: [['fixed', 'Fixed'], ['adaptive', 'Adaptive']], w: px },
+    { k: 'colors', l: 'Palette colours', r: [8, 64, 1, 1], w: (g) => px(g) && g.palette === 'adaptive' },
+    { k: 'dither', l: 'Photo dither', o: [['bayer', 'Bayer'], ['blue_noise', 'Blue noise'], ['floyd_steinberg', 'Floyd-Steinberg'], ['none', 'None']], w: px },
+    { k: 'dither_strength', l: 'Dither strength', r: [0, 100, 5, 100, '%'], w: (g) => px(g) && g.dither !== 'none' },
     { k: 'shadow_gamma', l: 'Photo shadow lift', r: [0.4, 1, 0.05, 1], h: 'Lower brightens shadows more.' },
     { k: 'floor_day', l: 'Photo black level, day', r: [0, 60, 1, 100, '%'], h: 'The darkest a photo gets by day.' },
     { k: 'floor_night', l: 'Photo black level, night', r: [0, 60, 1, 100, '%'] },

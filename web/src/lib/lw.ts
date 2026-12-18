@@ -23,6 +23,7 @@ export const GDEF: Partial<Gallery> = {
   brightness: 0, contrast: 1, saturation: 1, warmth: 0, tint: 0, sharpen: 0.3, highlight_rolloff: 0, auto_levels: true, auto_levels_strength: 1,
   portrait: 'crop_fit', portrait_crop_aspect: '1:1', landscape: 'crop', focus: 'auto', bar_fill: 'blur', bar_darken: 40,
   motion: 'off', motion_speed: 1, min_hold_s: 0,
+  style: 'pixel_art', downscale: 'area', tone_map: 'mantiuk_simple', display_black_l: 0.12, reflectance: 0.05, peak: 1,
   palette: 'adaptive', colors: 24, dither: 'bayer', dither_strength: 1, shadow_gamma: 0.85, floor_day: 0.4, floor_night: 0.2, landscape_threshold: 1.2,
 };
 export const FDEF = { day: 0.5, night: 0.22, chroma_boost: 1.6, spread: 0, adaptive: false, lux_low: 3, lux_high: 25 };
