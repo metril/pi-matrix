@@ -5,12 +5,14 @@ use super::gfx::color::{hex, p, Rgb};
 use super::gfx::font::{
     draw_clock, marquee, text, Align, ClockCfg, ClockOpts, Colon, FontId, TextOpts,
 };
+use super::gfx::text::clean;
+use super::gfx::wide;
 use super::m;
 use super::scenes::night::{self, NightClock};
 use super::scenes::{fonts, FrameCtx, Scene, SceneFlags};
 use super::world::skyline::sky_at;
 
-pub const IDS: [&str; 8] = [
+pub const IDS: [&str; 9] = [
     "seam",
     "floor",
     "palette",
@@ -19,6 +21,7 @@ pub const IDS: [&str; 8] = [
     "clock",
     "night",
     "strip-map",
+    "text_i18n",
 ];
 
 /// Panel brightness the night card forces (fraction of the user's brightness).
@@ -79,6 +82,7 @@ impl Scene for Card {
             "fonts" => fonts::render(cv, c.t),
             "clock" => clock(cv, c.t, &self.clock, &self.now),
             "night" => night::render(cv, c.t, &self.now),
+            "text_i18n" => text_i18n(cv, c.t),
             _ => strip_map(cv, c.t),
         }
     }
@@ -277,6 +281,48 @@ fn clock(cv: &mut Canvas, t: f64, user: &ClockCfg, now: &NightClock) {
     }
 }
 
+/// Seconds each text_i18n page is held.
+const I18N_HOLD: f64 = 4.0;
+
+/// Left-half / right-half lines of each text_i18n page; every line stays inside one panel.
+pub const I18N_PAGES: [([&str; 4], [&str; 4]); 3] = [
+    (
+        ["「まぁいっか」", "東京 晴れ", "你好世界", "안녕하세요"],
+        ["Привет", "Ελλάδα", "Café Müller", "21°C €5"],
+    ),
+    (
+        ["❤️ 🔥 ⭐", "🎵 😊 ☀️", "🌧️ 🎉 👍", "🍕"],
+        ["Café ❤️ 東京", "まぁ 🎵 Hi", "👍🏽 Ok 👨‍👩‍👧", "Ωmega Ж ñ ÿ"],
+    ),
+    (
+        [
+            "Zażółć gęślą",
+            "Žluťoučký kůň",
+            "Ünïcödé ß œ",
+            "Go ← ↑ → ↓ • …",
+        ],
+        ["“Quote” ‘it’s’", "£5 ¥100 €9", "Ærø Øl Ð þ", "ı İ ł Ł ħ Ħ"],
+    ),
+];
+
+/// Pages of mixed-script text: the 12 px CJK / emoji line and the extended 5x7 font.
+fn text_i18n(cv: &mut Canvas, t: f64) {
+    let page = (m::floor(t.max(0.0) / I18N_HOLD) as usize) % I18N_PAGES.len();
+    let (left, right) = &I18N_PAGES[page];
+    let o = TextOpts::default();
+    for (x, lines) in [(2.0, left), (66.0, right)] {
+        for (i, s) in lines.iter().enumerate() {
+            let y = 2.0 + 15.0 * i as f64;
+            let s = clean(s).unwrap_or_default();
+            if wide::needs_wide(&s) {
+                wide::marquee(cv, &s, x, y, 60.0, p::TEXT, t, &o);
+            } else {
+                marquee(cv, FontId::Glyph, &s, x, y + 2.0, 60.0, p::TEXT, t, &o);
+            }
+        }
+    }
+}
+
 const SWEEP_W: f64 = 4.0;
 
 fn sweep_x(t: f64) -> f64 {
@@ -327,6 +373,37 @@ mod tests {
             }
         }
         assert!(make("nope", ClockCfg::default(), NightClock::reference(0.0)).is_none());
+    }
+
+    #[test]
+    fn text_i18n_pages_stay_inside_their_panel() {
+        use crate::lw::gfx::font::{seamlog_start, seamlog_take};
+        let mut cv;
+        for page in 0..I18N_PAGES.len() {
+            for dt in [0.0, 1.0, 2.5, 3.9] {
+                let t = page as f64 * I18N_HOLD + dt;
+                cv = Canvas::new();
+                seamlog_start();
+                text_i18n(&mut cv, t);
+                assert!(seamlog_take().is_empty(), "page {page} t={t}");
+                assert!(cv.fb.iter().any(|v| *v != 0));
+                // Clear of the seam: columns 62..66 stay black.
+                for y in 0..H {
+                    for x in 62..66 {
+                        assert_eq!(
+                            cv.fb[(y * W + x) * 3..][..3],
+                            [0, 0, 0],
+                            "page {page} x={x}"
+                        );
+                    }
+                }
+            }
+        }
+        // The pages differ and the page index wraps.
+        let (mut a, mut b) = (Canvas::new(), Canvas::new());
+        text_i18n(&mut a, 0.0);
+        text_i18n(&mut b, I18N_HOLD);
+        assert!(a.fb != b.fb);
     }
 
     #[test]

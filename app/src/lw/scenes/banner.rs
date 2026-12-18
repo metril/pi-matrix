@@ -13,6 +13,7 @@ use crate::lw::gfx::canvas::{strip_fill, Canvas, STRIPN, W};
 use crate::lw::gfx::color::{hex, p, scl, Rgb};
 use crate::lw::gfx::font::{measure, text, FontId, TextOpts};
 use crate::lw::gfx::tween::ease;
+use crate::lw::gfx::wide;
 use crate::lw::m;
 use crate::lw::world::{Tod, WorldIn, Wx};
 
@@ -101,11 +102,11 @@ pub fn fit(id: FontId, s: &str, w: usize) -> String {
 }
 
 /// Slide offset (REF `yo`) at `ph` seconds into a banner shown for `dur`.
-fn slide(ph: f64, dur: f64) -> f64 {
+fn slide(ph: f64, dur: f64, bh: f64) -> f64 {
     if ph < SLIDE_S {
-        -12.0 + 12.0 * ease(ph / SLIDE_S)
+        -bh + bh * ease(ph / SLIDE_S)
     } else if ph > dur - SLIDE_S {
-        -12.0 * ease((ph - (dur - SLIDE_S)) / SLIDE_S)
+        -bh * ease((ph - (dur - SLIDE_S)) / SLIDE_S)
     } else {
         0.0
     }
@@ -113,8 +114,11 @@ fn slide(ph: f64, dur: f64) -> f64 {
 
 /// REF `banner(yo)` with the slide from `t - v.t0`.
 pub fn overlay(cv: &mut Canvas, t: f64, v: &BannerView) {
-    let yo = m::round(slide(t - v.t0, v.dur));
-    cv.rect(0.0, yo, W as i32, 12, p::WARN, 1.0);
+    // A 12 px text line (CJK / emoji) needs a 14 px bar; the ASCII bar stays 12 px.
+    let tall = wide::needs_wide(&v.label) || wide::needs_wide(&v.detail);
+    let bh = if tall { 14 } else { 12 };
+    let yo = m::round(slide(t - v.t0, v.dur, f64::from(bh)));
+    cv.rect(0.0, yo, W as i32, bh, p::WARN, 1.0);
     let black = [('#', BLACK)];
     match v.kind {
         BannerKind::Garage => cv.sprite(&GARAGE, &black, 3.0, yo + 1.0, false, 1.0),
@@ -124,10 +128,15 @@ pub fn overlay(cv: &mut Canvas, t: f64, v: &BannerView) {
     }
     // Columns: 18..62 left (clear of the seam), 70..120 right (clear of the corner dot).
     let o = TextOpts::default();
-    let l = fit(FontId::Glyph, &v.label, 44);
-    text(cv, FontId::Glyph, &l, 18.0, yo + 2.0, BLACK, &o);
-    let d = fit(FontId::Glyph, &v.detail, 50);
-    text(cv, FontId::Glyph, &d, 70.0, yo + 2.0, BLACK, &o);
+    if tall {
+        wide::marquee(cv, &v.label, 18.0, yo + 1.0, 44.0, BLACK, t, &o);
+        wide::marquee(cv, &v.detail, 70.0, yo + 1.0, 50.0, BLACK, t, &o);
+    } else {
+        let l = fit(FontId::Glyph, &v.label, 44);
+        text(cv, FontId::Glyph, &l, 18.0, yo + 2.0, BLACK, &o);
+        let d = fit(FontId::Glyph, &v.detail, 50);
+        text(cv, FontId::Glyph, &d, 70.0, yo + 2.0, BLACK, &o);
+    }
     cv.rect((W - 6) as f64, yo + 4.0, 3, 3, BLACK, 1.0);
 }
 
@@ -175,5 +184,38 @@ impl Scene for BannerScene {
     }
     fn strip(&self, _cv: &Canvas) -> Vec<Rgb> {
         strip_p1()
+    }
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    use super::*;
+    use crate::lw::gfx::font::{seamlog_start, seamlog_take};
+
+    #[test]
+    fn wide_banner_is_taller_and_clear_of_the_seam() {
+        let mut v = BannerView::from_ref();
+        v.t0 = 0.0;
+        v.dur = 6.0;
+        v.label = "ガレージ 🚗 ドアが開いています".into();
+        v.detail = "open 12m".into();
+        for t in [0.0, 0.2, 3.0, 5.9] {
+            let mut cv = Canvas::new();
+            seamlog_start();
+            overlay(&mut cv, t, &v);
+            assert!(seamlog_take().is_empty(), "t={t}");
+        }
+        // Mid-banner the bar is 14 px (12 px for ASCII).
+        let mut cv = Canvas::new();
+        overlay(&mut cv, 3.0, &v);
+        let px = |y: usize| cv.fb[(y * 128 + 100) * 3..][..3].to_vec();
+        assert_ne!(px(13), [0, 0, 0]);
+        assert_eq!(px(14), [0, 0, 0]);
+        let mut a = BannerView::from_ref();
+        a.t0 = 0.0;
+        a.dur = 6.0;
+        let mut cv = Canvas::new();
+        overlay(&mut cv, 3.0, &a);
+        assert_eq!(cv.fb[(12 * 128 + 100) * 3..][..3], [0, 0, 0]);
     }
 }

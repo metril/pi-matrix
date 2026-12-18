@@ -227,7 +227,7 @@ async fn enable_disable_restores_content_and_strip() {
     .await;
     assert_eq!(c, 200);
     let (_, cat) = call(&s, &t, Method::GET, "/lw/catalog", None).await;
-    assert_eq!(cat["test_cards"].as_array().unwrap().len(), 8);
+    assert_eq!(cat["test_cards"].as_array().unwrap().len(), 9);
     assert_eq!(cat["playlists"][0]["id"], "lw-auto");
     let worlds = cat["worlds"].as_array().unwrap();
     assert_eq!(worlds.len(), 20);
