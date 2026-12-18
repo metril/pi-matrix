@@ -24,6 +24,7 @@ use crate::settings::{SettingsError, SettingsStore};
 use crate::stats::{Stats, StatsReader};
 use crate::update::UpdateStatus;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -203,6 +204,21 @@ impl Subscription {
     pub fn try_iter(&self) -> impl Iterator<Item = Event> + '_ {
         self.rx.try_iter()
     }
+}
+
+/// RFC 7396 merge of `patch` into the JSON view of `cur`, deserialized back to `T`.
+/// Any failure is a 422-style `body` error, as for a malformed full body.
+fn apply_patch<C: Serialize, T: serde::de::DeserializeOwned>(
+    cur: &C,
+    patch: Value,
+) -> Result<T, SettingsError> {
+    let bad = |m: String| SettingsError::Invalid(FieldError::new("body", &m));
+    if !patch.is_object() {
+        return Err(bad("expected a JSON object".into()));
+    }
+    let mut v = serde_json::to_value(cur).map_err(|e| bad(e.to_string()))?;
+    crate::models::merge_patch(&mut v, patch);
+    serde_json::from_value(v).map_err(|e| bad(e.to_string()))
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -392,6 +408,17 @@ impl AppState {
 
     pub fn set_update_settings(&self, u: UpdateSettings) -> Result<UpdateStatus, SettingsError> {
         let _o = lock(&self.order);
+        self.set_update_settings_locked(u)
+    }
+
+    /// Merge-patch (RFC 7396) of the stored update settings, under the setter lock.
+    pub fn patch_update_settings(&self, patch: Value) -> Result<UpdateStatus, SettingsError> {
+        let _o = lock(&self.order);
+        let u = apply_patch(&self.settings.get().update, patch)?;
+        self.set_update_settings_locked(u)
+    }
+
+    fn set_update_settings_locked(&self, u: UpdateSettings) -> Result<UpdateStatus, SettingsError> {
         let before = self.update_status();
         self.settings.update(|s| s.update = u)?;
         let after = self.update_status();
@@ -428,6 +455,14 @@ impl AppState {
     pub fn update_panel(&self, u: PanelUpdate) -> Result<PanelSettings, SettingsError> {
         let _o = lock(&self.order);
         let cur = self.settings.get().panel;
+        self.set_panel_locked(u.into_settings(&cur))
+    }
+
+    /// Merge-patch (RFC 7396) of the stored panel settings, under the setter lock.
+    pub fn patch_panel(&self, patch: Value) -> Result<PanelSettings, SettingsError> {
+        let _o = lock(&self.order);
+        let cur = self.settings.get().panel;
+        let u: PanelUpdate = apply_patch(&cur, patch)?;
         self.set_panel_locked(u.into_settings(&cur))
     }
 
@@ -553,6 +588,17 @@ impl AppState {
 
     pub fn set_strip(&self, p: StripSettings) -> Result<StripSettings, SettingsError> {
         let _o = lock(&self.order);
+        self.set_strip_locked(p)
+    }
+
+    /// Merge-patch (RFC 7396) of the stored strip settings, under the setter lock.
+    pub fn patch_strip(&self, patch: Value) -> Result<StripSettings, SettingsError> {
+        let _o = lock(&self.order);
+        let p = apply_patch(&self.settings.get().strip, patch)?;
+        self.set_strip_locked(p)
+    }
+
+    fn set_strip_locked(&self, p: StripSettings) -> Result<StripSettings, SettingsError> {
         if p.effect == StripEffect::Scene && !self.settings.get().living_window.enabled {
             return Err(SettingsError::Invalid(FieldError::new(
                 "effect",
@@ -564,21 +610,49 @@ impl AppState {
         Ok(s.strip)
     }
 
+    /// Merge-patch (RFC 7396) of the stored power settings, under the setter lock.
+    pub fn patch_power(&self, patch: Value) -> Result<PowerSettings, SettingsError> {
+        let _o = lock(&self.order);
+        let p = apply_patch(&self.settings.get().power, patch)?;
+        self.set_power_locked(p)
+    }
+
     pub fn set_power(&self, p: PowerSettings) -> Result<PowerSettings, SettingsError> {
         let _o = lock(&self.order);
+        self.set_power_locked(p)
+    }
+
+    fn set_power_locked(&self, p: PowerSettings) -> Result<PowerSettings, SettingsError> {
         let s = self.settings.update(|s| s.power = p)?;
         self.publish(Event::PowerSettings(s.power.clone()));
         Ok(s.power)
     }
 
     pub fn set_fan(&self, index: usize, f: FanSettings) -> Result<FanSettings, SettingsError> {
+        Self::check_fan(index)?;
+        let _o = lock(&self.order);
+        self.set_fan_locked(index, f)
+    }
+
+    /// Merge-patch (RFC 7396) of one fan's stored settings, under the setter lock.
+    pub fn patch_fan(&self, index: usize, patch: Value) -> Result<FanSettings, SettingsError> {
+        Self::check_fan(index)?;
+        let _o = lock(&self.order);
+        let f = apply_patch(&self.settings.get().fans[index], patch)?;
+        self.set_fan_locked(index, f)
+    }
+
+    fn check_fan(index: usize) -> Result<(), SettingsError> {
         if index > 1 {
             return Err(SettingsError::Invalid(FieldError::new(
                 "fan",
                 "index must be 0 or 1",
             )));
         }
-        let _o = lock(&self.order);
+        Ok(())
+    }
+
+    fn set_fan_locked(&self, index: usize, f: FanSettings) -> Result<FanSettings, SettingsError> {
         let s = self.settings.update(|s| s.fans[index] = f)?;
         // A disconnected link is fine: settings are pushed again on reconnect.
         let _ = self.fans.set(s.fans.clone());
@@ -763,8 +837,23 @@ impl AppState {
 
     /// `PUT /lw/settings`. Disabling restores the content saved before an `lw-*` playlist was
     /// picked (else Blank) and turns a `scene` strip effect into `solid`.
-    pub fn set_lw_settings(&self, mut new: LwSettings) -> Result<LwSettings, SettingsError> {
+    pub fn set_lw_settings(&self, new: LwSettings) -> Result<LwSettings, SettingsError> {
         let _o = lock(&self.order);
+        self.set_lw_settings_locked(new)
+    }
+
+    /// `PUT /lw/settings` as a merge-patch (RFC 7396) of the stored settings, under the setter
+    /// lock. The Mosaic key is never part of the merge base, so it is kept unless the patch
+    /// sets `api_key` or `clear_api_key`.
+    pub fn patch_lw_settings(&self, patch: Value) -> Result<LwSettings, SettingsError> {
+        let _o = lock(&self.order);
+        let mut cur = self.settings.get().living_window;
+        cur.mosaic = cur.mosaic.redacted();
+        let new = apply_patch(&cur, patch)?;
+        self.set_lw_settings_locked(new)
+    }
+
+    fn set_lw_settings_locked(&self, mut new: LwSettings) -> Result<LwSettings, SettingsError> {
         let before = self.settings.get();
         new.mosaic = new.mosaic.merged(&before.living_window.mosaic);
         // Validate first: a preset must not mask an invalid covered field.

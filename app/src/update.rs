@@ -545,6 +545,10 @@ impl UpdaterHandle {
         self.0.state.update_status()
     }
 
+    pub fn patch_settings(&self, p: serde_json::Value) -> Result<UpdateStatus, SettingsError> {
+        self.0.state.patch_update_settings(p)
+    }
+
     pub fn set_settings(&self, s: UpdateSettings) -> Result<UpdateStatus, SettingsError> {
         self.0.state.set_update_settings(s)
     }
