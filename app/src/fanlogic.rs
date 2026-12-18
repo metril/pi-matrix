@@ -24,6 +24,35 @@ pub fn rpm_from(pulses: u64, secs: f64) -> u32 {
     (pulses as f64 / secs * 30.0).round() as u32
 }
 
+/// RPM is averaged over this many seconds of pulses (like ESPHome `pulse_counter` at 10 s).
+pub const RPM_WINDOW: Duration = Duration::from_secs(10);
+
+/// Rolling pulse count: rpm over the last `RPM_WINDOW` (shorter right after start).
+pub struct RpmWindow {
+    samples: std::collections::VecDeque<(Instant, u64)>,
+}
+
+impl RpmWindow {
+    pub fn new(now: Instant, pulses: u64) -> Self {
+        Self {
+            samples: [(now, pulses)].into(),
+        }
+    }
+
+    pub fn push(&mut self, now: Instant, pulses: u64) -> u32 {
+        self.samples.push_back((now, pulses));
+        // Keep the newest sample at or before the window start as the baseline.
+        while self.samples.len() > 2 && now.duration_since(self.samples[1].0) >= RPM_WINDOW {
+            self.samples.pop_front();
+        }
+        let (t0, p0) = self.samples[0];
+        rpm_from(
+            pulses.saturating_sub(p0),
+            now.duration_since(t0).as_secs_f64(),
+        )
+    }
+}
+
 /// Drops falling edges closer than 4 ms to the last accepted one, by event timestamp.
 /// Removes bounce and the 0-4 ms crosstalk glitches seen on the bench when both fans
 /// run at the same speed. Real periods are >= 6 ms up to 5000 rpm; ceiling 7500 rpm.
@@ -154,6 +183,23 @@ mod tests {
         assert_eq!(rpm_from(100, 2.0), 1500);
         assert_eq!(rpm_from(0, 2.0), 0);
         assert_eq!(rpm_from(5, 0.0), 0);
+    }
+
+    #[test]
+    fn rpm_window_averages_over_ten_seconds() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut w = RpmWindow::new(t0, 0);
+        // 50 pulses/s = 1500 rpm, with one jittery second.
+        let mut p = 0;
+        let mut last = 0;
+        for k in 1..=10u64 {
+            p += if k == 5 { 55 } else { 50 };
+            last = w.push(t0 + s(k), p);
+        }
+        assert_eq!(last, 1515); // 505 pulses in 10 s
+                                // Speed doubles: the oldest second drops out, the new one counts.
+        assert_eq!(w.push(t0 + s(11), p + 100), 1665); // 555 pulses in 10 s
     }
 
     #[test]

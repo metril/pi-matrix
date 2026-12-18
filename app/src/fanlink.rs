@@ -3,7 +3,7 @@
 //! Requests: `{"get":true}`, `{"set":[FanSettings, FanSettings]}`.
 //! Replies: a `FanStatus`, or `{"error":"..."}` for a rejected request.
 
-use crate::fanlogic::{curve_percent, rpm_from, tenths};
+use crate::fanlogic::{curve_percent, tenths, RpmWindow};
 use crate::hw::FanIo;
 use crate::models::{FanMode, FanSettings, Validate};
 use crate::settings::write_json_atomic;
@@ -216,7 +216,7 @@ pub fn run_daemon(
     };
 
     let mut last_pulses = [0, 1].map(|i| io.pulses(i));
-    let mut last_t = Instant::now();
+    let mut windows = [0, 1].map(|i| RpmWindow::new(Instant::now(), last_pulses[i]));
     let mut zero_since: [Option<Instant>; 2] = [None, None];
     let slice = cfg.tick.min(Duration::from_millis(10));
     while !stop.load(Relaxed) {
@@ -224,8 +224,6 @@ pub fn run_daemon(
         // Unreadable sensor: Auto runs at full speed.
         let temp = cfg.stats.temp_c();
         let now = Instant::now();
-        let dt = now.duration_since(last_t).as_secs_f64();
-        last_t = now;
         let mut g = lock(&shared.state);
         for i in 0..2 {
             let s = &g.settings[i];
@@ -236,9 +234,11 @@ pub fn run_daemon(
             let mode = s.mode;
             io.set_tenths(i, tenths(u32::from(percent)));
             let p = io.pulses(i);
-            let rpm = rpm_from(p.saturating_sub(last_pulses[i]), dt);
+            // Reported rpm is a rolling 10 s count; stall detection uses this tick alone.
+            let rpm = windows[i].push(now, p);
+            let stalled = p == last_pulses[i];
             last_pulses[i] = p;
-            let fault = if percent > 0 && rpm == 0 {
+            let fault = if percent > 0 && stalled {
                 let since = *zero_since[i].get_or_insert(now);
                 now.duration_since(since) >= cfg.fault_after
             } else {
@@ -248,7 +248,7 @@ pub fn run_daemon(
             g.status.fans[i] = FanReading {
                 mode,
                 percent,
-                rpm,
+                rpm: if fault { 0 } else { rpm },
                 fault,
             };
         }
