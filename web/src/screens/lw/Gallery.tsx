@@ -131,6 +131,7 @@ export function Tone({ lw, setLw, unit }: P) {
 
 export function Advanced({ lw, setLw, unit }: P) {
   const { setG, setN, reset, err } = useGallery(lw, setLw, unit);
+  const [busy, setBusy] = useState(false);
   const g = lw.gallery;
   return (
     <Fold title="Gallery: Advanced">
@@ -152,7 +153,7 @@ export function Advanced({ lw, setLw, unit }: P) {
           </>
         )}
         {err && <p class="errmsg" role="alert">{err}</p>}
-        <div class="acts"><Button onClick={() => void reset()}>Reset gallery defaults</Button></div>
+        <div class="acts"><Button disabled={busy} onClick={() => { setBusy(true); void reset().finally(() => setBusy(false)); }}>Reset gallery defaults</Button></div>
       </div>
     </Fold>
   );

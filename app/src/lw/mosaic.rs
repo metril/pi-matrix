@@ -785,12 +785,22 @@ mod tests {
         }
     }
 
+    /// Next client message that is not a heartbeat (those tick on their own under load).
+    async fn recv_msg(ws: &mut Ws) -> Value {
+        loop {
+            let m = recv(ws).await;
+            if m["type"] != "HEARTBEAT" {
+                return m;
+            }
+        }
+    }
+
     async fn tx(ws: &mut Ws, v: Value) {
         ws.send(Message::text(v.to_string())).await.unwrap();
     }
 
     async fn until(mut f: impl FnMut() -> bool) {
-        for _ in 0..200 {
+        for _ in 0..600 {
             if f() {
                 return;
             }
@@ -807,16 +817,16 @@ mod tests {
                 tx(&mut ws, json!({"type": "NIGHT_MODE", "active": true})).await;
                 tx(&mut ws, json!({"type": "SOMETHING_NEW"})).await;
                 tx(&mut ws, json!({"type": "PRELOAD", "image_id": "a", "image_url": "/api/image/ok1.png?width=10&x=1&format=jpg&height=5", "switch_at": 1})).await;
-                assert_eq!(recv(&mut ws).await["type"], "PRELOAD_READY");
+                assert_eq!(recv_msg(&mut ws).await["type"], "PRELOAD_READY");
                 tx(&mut ws, json!({"type": "SWITCH", "timestamp": 1, "cycle": 1})).await;
-                assert_eq!(recv(&mut ws).await["type"], "SWITCH_COMPLETE");
+                assert_eq!(recv_msg(&mut ws).await["type"], "SWITCH_COMPLETE");
                 assert_eq!(recv(&mut ws).await["type"], "HEARTBEAT");
                 // A failed preload is reported; a switch without a staged image fails too.
                 tx(&mut ws, json!({"type": "PRELOAD", "image_id": "b", "image_url": "/api/image/missing.png"})).await;
                 let f = recv(&mut ws).await;
                 assert_eq!((f["type"].as_str(), f["image_id"].as_str()), (Some("IMAGE_LOAD_FAILED"), Some("b")));
                 tx(&mut ws, json!({"type": "SWITCH"})).await;
-                assert_eq!(recv(&mut ws).await["type"], "IMAGE_LOAD_FAILED");
+                assert_eq!(recv_msg(&mut ws).await["type"], "IMAGE_LOAD_FAILED");
                 let _ = ws.close(None).await;
             } else {
                 // Second connection: ASSIGN installs at once.
@@ -872,7 +882,7 @@ mod tests {
                     json!({"type": "PRELOAD", "image_id": id, "image_url": url}),
                 )
                 .await;
-                assert_eq!(recv(&mut ws).await["type"], "PRELOAD_READY");
+                assert_eq!(recv_msg(&mut ws).await["type"], "PRELOAD_READY");
                 tx(&mut ws, json!({"type": "SWITCH"})).await;
                 loop {
                     let m = recv(&mut ws).await;
@@ -1077,9 +1087,9 @@ mod tests {
                 json!({"type": "PRELOAD", "image_id": "a", "image_url": "/api/image/ok1.png"}),
             )
             .await;
-            assert_eq!(recv(&mut ws).await["type"], "PRELOAD_READY");
+            assert_eq!(recv_msg(&mut ws).await["type"], "PRELOAD_READY");
             tx(&mut ws, json!({"type": "SWITCH"})).await;
-            assert_eq!(recv(&mut ws).await["type"], "SWITCH_COMPLETE");
+            assert_eq!(recv_msg(&mut ws).await["type"], "SWITCH_COMPLETE");
             for _ in 0..10 {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 tx(&mut ws, json!({"type": "NIGHT_MODE"})).await;

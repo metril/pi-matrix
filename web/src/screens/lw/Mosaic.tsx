@@ -16,9 +16,17 @@ function Status() {
   const [m, setM] = useState<View | null>(null);
   useEffect(() => {
     const load = () => void client.GET('/lw/state').then((r) => setM(r.data?.mosaic ?? null)).catch(() => {});
-    load();
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
+    let t: ReturnType<typeof setInterval> | undefined;
+    const sync = () => {
+      clearInterval(t);
+      t = undefined;
+      if (document.visibilityState === 'hidden') return;
+      load();
+      t = setInterval(load, 5000);
+    };
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => { document.removeEventListener('visibilitychange', sync); clearInterval(t); };
   }, []);
   return (
     <>
