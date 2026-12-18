@@ -6,9 +6,11 @@ pub mod director;
 pub mod energy_hist;
 pub mod ephem;
 pub mod events;
+pub mod fetch;
 pub mod gfx;
 pub mod image;
 pub mod m;
+pub mod mosaic;
 #[cfg(test)]
 mod parity;
 pub mod rng;

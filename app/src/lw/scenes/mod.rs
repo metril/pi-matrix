@@ -9,6 +9,7 @@ pub mod digest;
 pub mod dryer;
 pub mod energy;
 pub mod fonts;
+pub mod gallery;
 pub mod night;
 pub mod nowplaying;
 pub mod washer;
@@ -72,6 +73,7 @@ pub enum SceneInput {
     Alert(alert::AlertView),
     Digest(digest::DigestView),
     NowPlaying(nowplaying::NowPlayingView),
+    Gallery(gallery::GalleryView),
 }
 
 /// Registry ids.
@@ -89,6 +91,7 @@ pub const IDS: &[&str] = &[
     "alert",
     "digest",
     "nowplaying",
+    "gallery",
 ];
 
 struct FontsScene;
@@ -171,6 +174,7 @@ pub fn make(id: &str, input: SceneInput) -> Option<Box<dyn Scene>> {
         ("banner", SceneInput::Banner(v)) => Some(Box::new(banner::BannerScene::new(v))),
         ("alert", SceneInput::Alert(v)) => Some(Box::new(alert::AlertScene::new(v))),
         ("digest", SceneInput::Digest(v)) => Some(Box::new(digest::DigestScene::new(v))),
+        ("gallery", SceneInput::Gallery(v)) => Some(Box::new(gallery::GalleryScene::new(v))),
         ("nowplaying", SceneInput::NowPlaying(v)) => {
             Some(Box::new(nowplaying::NowPlayingScene::new(v)))
         }
