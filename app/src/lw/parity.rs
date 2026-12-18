@@ -15,6 +15,8 @@ use super::scenes::energy::EnergyView;
 use super::scenes::gallery::GalleryView;
 use super::scenes::night::NightClock;
 use super::scenes::nowplaying::NowPlayingView;
+use super::scenes::printer::{PrinterState, PrinterView};
+use super::scenes::vacuum::{VacActivity, VacState, VacuumView};
 use super::scenes::washer::WasherView;
 use super::scenes::weather::{Overlay, WeatherCtx};
 use super::scenes::{make, render_frame, FrameCtx, SceneInput};
@@ -249,6 +251,8 @@ fn render(sc: &Value) -> Out {
             mo: Default::default(),
         }),
         "nowplaying" => SceneInput::NowPlaying(NowPlayingView::from_ref(Some(Arc::new(np_art())))),
+        "printer" => SceneInput::Printer(PrinterView::from_state(st).unwrap()),
+        "vacuum" => SceneInput::Vacuum(VacuumView::from_state(st).unwrap()),
         // REF sentinel cycles 18 s: banner 0-6, alert 6-12 (kind n % 3), digest 12-18.
         "sentinel" => match sentinel_part(t) {
             "banner" => SceneInput::Banner(BannerView::from_ref()),
@@ -745,6 +749,69 @@ fn seam_guard() {
                 })
             }),
         ));
+    }
+    // Printer and vacuum: every state, worst-case numbers and 64-character free text.
+    for state in [
+        PrinterState::Prepare,
+        PrinterState::Printing,
+        PrinterState::Paused,
+        PrinterState::Finish,
+        PrinterState::Failed,
+    ] {
+        for (big, f) in [(false, false), (true, false), (true, true)] {
+            cases.push((
+                "printer",
+                Box::new(move |_| {
+                    let mut v = PrinterView::demo();
+                    v.state = state;
+                    v.fahrenheit = f;
+                    if big {
+                        v.progress = 100.0;
+                        v.eta_s = Some(1e9);
+                        v.layer = Some(99999.0);
+                        v.layers = Some(99999.0);
+                        v.nozzle_c = Some(999.0);
+                        v.bed_c = Some(-50.0);
+                        v.stage = "W".repeat(64);
+                        v.error = "W".repeat(64);
+                    }
+                    SceneInput::Printer(v)
+                }),
+            ));
+        }
+    }
+    for state in [
+        VacState::Cleaning,
+        VacState::Returning,
+        VacState::Docked,
+        VacState::Idle,
+        VacState::Paused,
+        VacState::Error,
+    ] {
+        for (big, act) in [
+            (false, None),
+            (true, Some(VacActivity::Emptying)),
+            (true, Some(VacActivity::WashingMop)),
+            (true, Some(VacActivity::Charging)),
+        ] {
+            cases.push((
+                "vacuum",
+                Box::new(move |_| {
+                    let mut v = VacuumView::demo();
+                    v.state = state;
+                    v.activity = act;
+                    if big {
+                        v.battery_pct = Some(100.0);
+                        v.area_m2 = Some(999.0);
+                        v.clean_min = Some(5999.0);
+                        v.progress_pct = None;
+                        v.room = "W".repeat(64);
+                        v.error = "W".repeat(64);
+                    }
+                    SceneInput::Vacuum(v)
+                }),
+            ));
+        }
     }
     for (id, mk) in &cases {
         for t in [0.0, 2.5, 7.0] {

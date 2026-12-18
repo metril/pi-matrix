@@ -1,5 +1,5 @@
 // Regenerates the world and event scenarios in scenarios.json (deterministic, idempotent).
-// Hand-authored scenarios (ids not starting with "w-", "ev-", "sc-", "np-" or "gal-") are kept as they are.
+// Hand-authored scenarios (ids not starting with "w-", "ev-", "sc-", "np-", "gal-", "printer-" or "vacuum-") are kept as they are.
 //   node app/lw-ref/gen-scenarios.mjs && node app/lw-ref/render.mjs
 // Per world: w-<id>-{day-clear,dusk-cloudy,night-clear,day-rain,night-snow,dusk-storm}, w-<id>-fut
 //   (day clear, +3h rain, future wind 25), w-<id>-np (skyline, tide, aurora: night playlist).
@@ -13,7 +13,7 @@ import { load } from './render.mjs';
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const file = path.join(dir, 'scenarios.json');
 const { lw } = load({ ev: 1, amb: 1 });
-const kept = JSON.parse(fs.readFileSync(file, 'utf8')).scenarios.filter((s) => !/^(w|ev|sc|np|gal)-/.test(s.id));
+const kept = JSON.parse(fs.readFileSync(file, 'utf8')).scenarios.filter((s) => !/^(w|ev|sc|np|gal|printer|vacuum)-/.test(s.id));
 
 const out = [];
 let n = 0;
@@ -75,5 +75,18 @@ for (const t of [1, 6.25, 41]) sc(`np-t${t}`, 'nowplaying', {}, t);
 for (const [i, k, w] of [[0, 'f', 100], [0, 'a', 20], [1, 'f', 400], [1, 'a', 300], [2, 'f', 10], [2, 'a', 200]]) {
   sc(`gal-${i}-${k}`, 'gallery', { palette: k === 'a' ? 'adaptive' : 'fixed', photo: i }, 25, w);
 }
+// printer-*, vacuum-*: S6 printer and S7 vacuum, driven by the pushed fields (temperatures in Celsius).
+const PR = { progress: 62, eta: 5400, layer: 192, layers: 310, nozzle: 215, bed: 60 };
+sc('printer-62', 'printer', { state: 'printing', ...PR }, 3.1);
+sc('printer-f', 'printer', { state: 'printing', ...PR, unit: 'f' }, 7.4);
+sc('printer-paused', 'printer', { state: 'paused', ...PR }, 3.1);
+sc('printer-prep', 'printer', { state: 'prepare', progress: 0, eta: null, layer: null, layers: null, nozzle: 140, bed: 35, stage: 'Heatbed preheating' }, 2);
+sc('printer-done', 'printer', { state: 'finish', progress: 100, eta: 0, layer: 310, layers: 310, nozzle: 30, bed: 28 }, 5);
+sc('printer-fail', 'printer', { state: 'failed', progress: 41, eta: null, layer: 127, layers: 310, nozzle: 20, bed: 20, error: 'Filament ran out' }, 5);
+const VC = { battery: 76, area: 18, min: 26, progress: 58, room: 'Kitchen' };
+sc('vacuum-clean', 'vacuum', { state: 'cleaning', activity: 'segment', ...VC }, 4.5);
+sc('vacuum-return', 'vacuum', { state: 'returning', activity: null, ...VC, battery: 41, progress: 100 }, 6);
+sc('vacuum-dock', 'vacuum', { state: 'docked', activity: 'emptying', battery: 64, area: 112, min: 74, progress: 100, room: null }, 3);
+sc('vacuum-err', 'vacuum', { state: 'error', activity: null, ...VC, error: 'Main brush jammed' }, 8);
 fs.writeFileSync(file, JSON.stringify({ scenarios: [...kept, ...out] }, null, 1) + '\n');
 console.log(`${kept.length} kept, ${out.length} generated`);
