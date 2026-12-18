@@ -465,7 +465,7 @@ Each milestone shipped on its own. Living Window stays behind `lw.enabled=false`
   - v0.1.44: Printer and Vacuum scenes.
   - v0.1.45: Ride with its summary card, FTP setting and estimate.
   - v0.1.46: odometer digit roll (weather overlay clock only), night mode switch, HA child device, unit-prefixed new entity ids.
-  - v0.1.47 (with os-v0.4.0): software PTP client, off by default. chrony keeps the clock until a grandmaster is stable for 20 s, takes it back after 60 s without one, with a 5 min hold doubling to 1 h. Domain 0, UDPv4 by default; interface fixed at eth0.
+  - v0.1.47 (with os-v0.4.0): software PTP client, off by default. chrony keeps the clock until a grandmaster is stable for 20 s, takes it back after 60 s without one, with a 5 min hold doubling to 1 h. Domain 0, UDPv4 by default; interface auto (first wired port; eth0 or end0).
 
 Each milestone bumps `Cargo.toml` and `manifest.json` together and ships through the signed updater. chrony arrived with the M2 OS image.
 
