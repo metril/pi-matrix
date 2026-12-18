@@ -7,7 +7,8 @@
 //! - Server: `WELCOME`, `ASSIGN`, `NO_IMAGES`, `PRELOAD`, `SWITCH`, `NIGHT_MODE`,
 //!   `SETTINGS_CHANGED`, `ANNOUNCEMENT`, `CLEAR_ANNOUNCEMENT`, `DISCONNECT`; unknown types are ignored.
 //! - Client: `PRELOAD_READY`, `SWITCH_COMPLETE`, `IMAGE_LOAD_FAILED`, and `HEARTBEAT` every 20 s.
-//! - `image_url` is root-relative; the client asks for `width=272&height=136&format=png`.
+//! - `image_url` is root-relative; the client asks for `width=272&format=png`; with the width alone Mosaic scales without padding, so the
+//!   photo's own aspect decides portrait handling.
 //!
 //! The Bearer key travels only in the header, never in a URL, a log line or the status.
 
@@ -28,8 +29,9 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{client_async_with_config, tungstenite, WebSocketStream};
 
-/// Width and height asked of Mosaic (twice the 136x68 treatment size).
-const ASK: &str = "width=272&height=136&format=png";
+/// Width asked of Mosaic (twice the 136x68 treatment size). No height: with one dimension the
+/// server keeps the aspect and adds no padding bars.
+const ASK: &str = "width=272&format=png";
 
 /// Everything that makes the client restart when it changes.
 #[derive(Clone, PartialEq, Eq)]
@@ -324,7 +326,10 @@ pub fn image_url(base: &Url, raw: &str) -> Option<String> {
         .filter(|kv| !kv.is_empty())
         .filter(|kv| {
             let k = kv.split('=').next().unwrap_or("");
-            !matches!(k, "width" | "height" | "format")
+            !matches!(
+                k,
+                "width" | "height" | "format" | "preserve_aspect" | "mode" | "pad_color"
+            )
         })
         .collect();
     let mut out = format!("{path}?");
@@ -337,13 +342,13 @@ pub fn image_url(base: &Url, raw: &str) -> Option<String> {
 }
 
 enum Done {
-    Preload(String, Result<Photo, String>),
+    Preload(String, Result<Option<Photo>, String>),
     /// Sequence number of the ASSIGN it answers.
-    Assign(u64, Result<Photo, String>),
+    Assign(u64, Result<Option<Photo>, String>),
 }
 
 /// Treats `bytes` on a low-priority thread (a decode never delays the render loop).
-async fn treat(bytes: Vec<u8>, o: crate::models::LwGallery) -> Result<Photo, String> {
+async fn treat(bytes: Vec<u8>, o: crate::models::LwGallery) -> Result<Option<Photo>, String> {
     let (tx, rx) = oneshot::channel();
     std::thread::spawn(move || {
         nice_thread();
@@ -355,7 +360,11 @@ async fn treat(bytes: Vec<u8>, o: crate::models::LwGallery) -> Result<Photo, Str
     rx.await.map_err(|_| "decoder stopped".to_string())?
 }
 
-async fn load(f: Fetcher, url: String, o: crate::models::LwGallery) -> Result<Photo, String> {
+async fn load(
+    f: Fetcher,
+    url: String,
+    o: crate::models::LwGallery,
+) -> Result<Option<Photo>, String> {
     let bytes = f.fetch(&url).await.map_err(|e| e.to_string())?;
     treat(bytes, o).await
 }
@@ -491,7 +500,7 @@ where
     let mut tasks: JoinSet<()> = JoinSet::new();
     // The photo being fetched for the next SWITCH, and the one ready for it.
     let mut pending: Option<(String, AbortHandle)> = None;
-    let mut staged: Option<(String, Photo)> = None;
+    let mut staged: Option<(String, Option<Photo>)> = None;
     let mut assign: Option<AbortHandle> = None;
     let mut beat = tokio::time::interval(c.o.timing.heartbeat);
     beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -499,7 +508,7 @@ where
     let spawn_load =
         |tasks: &mut JoinSet<()>,
          raw: &str,
-         mk: Box<dyn FnOnce(Result<Photo, String>) -> Done + Send>| {
+         mk: Box<dyn FnOnce(Result<Option<Photo>, String>) -> Done + Send>| {
             let url = image_url(c.base, raw);
             let (f, o, tx) = (c.fetcher.clone(), c.store.gallery_opts(), tx.clone());
             tasks.spawn(async move {
@@ -541,7 +550,7 @@ where
                 }
                 Done::Assign(seq, r) => match r {
                     Ok(p) => {
-                        if seq > floor {
+                        if let (true, Some(p)) = (seq > floor, p) {
                             c.install(p);
                         }
                     }
@@ -581,7 +590,10 @@ where
                     }
                     "SWITCH" => match staged.take() {
                         Some((_, p)) => {
-                            c.install(p);
+                            // A skipped portrait leaves the last photo up; the switch still counts.
+                            if let Some(p) = p {
+                                c.install(p);
+                            }
                             counter += 1;
                             floor = counter;
                             send(&mut ws, json!({"type": "SWITCH_COMPLETE"})).await?;
@@ -646,6 +658,15 @@ mod tests {
         out
     }
 
+    fn portrait_png() -> Vec<u8> {
+        let img =
+            image::RgbImage::from_fn(136, 272, |x, y| image::Rgb([200, (y % 256) as u8, x as u8]));
+        let mut out = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
     /// One listener serving the WebSocket (`/ws/display/...`, `script` per connection number)
     /// and the images (`/api/image/ok*` is a PNG, everything else 404). `log` gets the upgrade
     /// request line with its Authorization header and every image request line.
@@ -686,8 +707,14 @@ mod tests {
                         if line.contains("slow") {
                             tokio::time::sleep(Duration::from_millis(500)).await;
                         }
-                        let r = if line.contains("/api/image/ok") {
-                            let p = png();
+                        let r = if line.contains("/api/image/ok")
+                            || line.contains("/api/image/port")
+                        {
+                            let p = if line.contains("/api/image/port") {
+                                portrait_png()
+                            } else {
+                                png()
+                            };
                             let mut r = format!("HTTP/1.0 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n", p.len()).into_bytes();
                             r.extend(p);
                             r
@@ -811,9 +838,74 @@ mod tests {
             "{l:?}"
         );
         let img = l.iter().find(|x| x.contains("ok1.png")).unwrap();
-        assert!(img.contains("x=1&width=272&height=136&format=png"), "{img}");
+        assert!(img.contains("x=1&width=272&format=png"), "{img}");
         assert!(!img.contains("width=10") && !img.contains("jpg"), "{img}");
         assert!(!format!("{:?}", m.status()).contains(KEY));
+    }
+
+    #[tokio::test]
+    async fn skipped_portrait_keeps_the_photo_and_still_completes_the_switch() {
+        let (port, log) = fake(|_, mut ws| async move {
+            for (id, url) in [
+                ("a", "/api/image/ok1.png"),
+                (
+                    "b",
+                    "/api/image/port1.png?height=9&mode=crop&preserve_aspect=false&pad_color=red",
+                ),
+            ] {
+                tx(
+                    &mut ws,
+                    json!({"type": "PRELOAD", "image_id": id, "image_url": url}),
+                )
+                .await;
+                assert_eq!(recv(&mut ws).await["type"], "PRELOAD_READY");
+                tx(&mut ws, json!({"type": "SWITCH"})).await;
+                loop {
+                    let m = recv(&mut ws).await;
+                    if m["type"] != "HEARTBEAT" {
+                        assert_eq!(m["type"], "SWITCH_COMPLETE", "{m}");
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        })
+        .await;
+        let store = Arc::new(ImageStore::default());
+        store.set_gallery_opts(crate::models::LwGallery {
+            portrait: crate::models::LwPortrait::Skip,
+            ..Default::default()
+        });
+        let _m = start(port, &store);
+        let g = super::super::image::Slot::Gallery;
+        until(|| store.get(g).is_some()).await;
+        let rev = store.get(g).unwrap().0;
+        until(|| log.lock().unwrap().iter().any(|l| l.contains("port1"))).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(store.get(g).unwrap().0, rev);
+        let l = log.lock().unwrap().clone();
+        let req = l.iter().find(|x| x.contains("port1")).unwrap();
+        assert!(req.contains("?width=272&format=png "), "{req}");
+        assert!(
+            !req.contains("height") && !req.contains("mode") && !req.contains("pad_color"),
+            "{req}"
+        );
+    }
+
+    #[tokio::test]
+    async fn portrait_is_installed_by_default_with_crop_fit() {
+        let (port, _) = fake(|_, mut ws| async move {
+            tx(
+                &mut ws,
+                json!({"type": "ASSIGN", "image_id": "p", "image_url": "/api/image/port2.png"}),
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        })
+        .await;
+        let store = Arc::new(ImageStore::default());
+        let _m = start(port, &store);
+        until(|| store.get(super::super::image::Slot::Gallery).is_some()).await;
     }
 
     #[tokio::test]
@@ -974,7 +1066,7 @@ mod tests {
         let b = parse_url("https://mosaic.invalid").unwrap();
         assert_eq!(
             image_url(&b, "/api/image/a.png?width=1&k=v").unwrap(),
-            "https://mosaic.invalid:443/api/image/a.png?k=v&width=272&height=136&format=png"
+            "https://mosaic.invalid:443/api/image/a.png?k=v&width=272&format=png"
         );
         assert_eq!(image_url(&b, "rel/x").as_deref(), None);
         assert_eq!(image_url(&b, "//evil.invalid/x"), None);

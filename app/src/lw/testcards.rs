@@ -61,11 +61,13 @@ impl Scene for Card {
                 bright: NIGHT_CARD_SCALE,
                 lint: night::LINT,
                 nofloor: night::NOFLOOR,
+                photo: false,
             },
             // Raw rows: the floor pass and lint would lift every row to the floor and hide
             // which ones are visible.
             "floor" => SceneFlags {
                 nofloor: true,
+                photo: false,
                 lint: 0,
                 ..SceneFlags::default()
             },
