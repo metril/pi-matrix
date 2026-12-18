@@ -620,6 +620,12 @@ pub struct LwFloor {
     pub chroma_boost: f64,
     /// Spread dark pixels over `floor..floor+spread` instead of clamping (0-0.3, default 0).
     pub spread: f64,
+    /// Drive the day/night weight from the pushed illuminance (`ambient.lux`) instead of the clock.
+    pub adaptive: bool,
+    /// Lux at or below which the night floor applies (adaptive only).
+    pub lux_low: f64,
+    /// Lux at or above which the day floor applies (adaptive only).
+    pub lux_high: f64,
 }
 
 impl Default for LwFloor {
@@ -629,6 +635,9 @@ impl Default for LwFloor {
             night: 0.22,
             chroma_boost: 1.6,
             spread: 0.0,
+            adaptive: false,
+            lux_low: 5.0,
+            lux_high: 400.0,
         }
     }
 }
@@ -651,6 +660,16 @@ impl Validate for LwFloor {
         }
         if !(self.spread.is_finite() && (0.0..=0.3).contains(&self.spread)) {
             return Err(FieldError::new("spread", "must be 0 to 0.3"));
+        }
+        if !(self.lux_low.is_finite()
+            && self.lux_low > 0.0
+            && self.lux_low < self.lux_high
+            && self.lux_high <= 100_000.0)
+        {
+            return Err(FieldError::new(
+                "lux_low",
+                "must satisfy 0 < lux_low < lux_high <= 100000",
+            ));
         }
         // The remap targets lightness up to floor + spread; keep it inside OKLab L < 1.
         for (f, v) in [("day", self.day), ("night", self.night)] {
@@ -937,6 +956,34 @@ mod tests {
             s.floor.spread = bad;
             assert_eq!(s.validate().unwrap_err().field, "floor.spread");
         }
+    }
+
+    #[test]
+    fn lw_floor_adaptive_validation_and_default_omitted() {
+        let mut s = LwSettings::default();
+        s.floor.adaptive = true;
+        assert!(serde_json::to_string(&s).unwrap().contains("adaptive"));
+        assert!(s.validate().is_ok());
+        s.floor = LwFloor::default();
+        s.floor.lux_high = 1000.0;
+        assert!(serde_json::to_string(&s).unwrap().contains("lux_high"));
+        assert!(s.validate().is_ok());
+        for (lo, hi) in [
+            (0.0, 400.0),
+            (-1.0, 400.0),
+            (400.0, 400.0),
+            (500.0, 400.0),
+            (5.0, 100_001.0),
+            (f64::NAN, 400.0),
+            (5.0, f64::INFINITY),
+        ] {
+            s.floor.lux_low = lo;
+            s.floor.lux_high = hi;
+            assert_eq!(s.validate().unwrap_err().field, "floor.lux_low");
+        }
+        s.floor.lux_low = 5.0;
+        s.floor.lux_high = 100_000.0;
+        assert!(s.validate().is_ok());
     }
 
     #[test]

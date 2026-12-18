@@ -2,8 +2,8 @@
 
 use super::{ApiError, Body, ErrorBody, Shared};
 use crate::lw::data::{
-    LwAges, LwAir, LwCalendar, LwDryer, LwEnergy, LwHouse, LwSnapshot, LwWasher, LwWeather,
-    WxDerived,
+    LwAges, LwAir, LwAmbient, LwCalendar, LwDryer, LwEnergy, LwHouse, LwSnapshot, LwWasher,
+    LwWeather, WxDerived,
 };
 use crate::lw::world::{world_events, WORLD_META};
 use crate::lw::{LwStatus, TimeStatus};
@@ -35,6 +35,7 @@ pub struct LwStateView {
     pub energy: Option<LwEnergy>,
     pub house: Option<LwHouse>,
     pub calendar: Option<LwCalendar>,
+    pub ambient: Option<LwAmbient>,
     /// Null when the weather block is absent or expired (3 h).
     pub derived: Option<WxDerived>,
     /// Seconds since each block was received.
@@ -142,6 +143,7 @@ fn view(c: &Shared) -> LwStateView {
         energy: raw.energy.flatten(),
         house: raw.house.flatten(),
         calendar: raw.calendar.flatten(),
+        ambient: raw.ambient.flatten(),
         derived: data.derived(now, crate::state::utc_now_s()),
         ages: data.ages(now),
         status: c.state.snapshot().lw,
