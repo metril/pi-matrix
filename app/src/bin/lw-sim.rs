@@ -104,12 +104,19 @@ fn run() -> Result<(), String> {
                 o.entry("world").or_insert(w.into());
             }
             let seed: u32 = a.num("--seed", 1)?;
-            let mut run = Run::new(
-                registry_id(scene, t),
-                input_from_state(scene, &st, t)?,
-                st["synced"].as_bool().unwrap_or(true),
-                (seed, seed.wrapping_add(4000)),
-            )?;
+            let mut run = if let Some(card) = scene.strip_prefix("card:") {
+                use pi_matrix::lw::{scenes::night::NightClock, testcards};
+                let sc = testcards::make(card, Default::default(), NightClock::reference(t))
+                    .ok_or("unknown card")?;
+                Run::from_scene(sc, true, (seed, seed.wrapping_add(4000)))
+            } else {
+                Run::new(
+                    registry_id(scene, t),
+                    input_from_state(scene, &st, t)?,
+                    st["synced"].as_bool().unwrap_or(true),
+                    (seed, seed.wrapping_add(4000)),
+                )?
+            };
             let look = |fb: &[u8], b: f64| {
                 if led {
                     led_look(fb, b, zoom)

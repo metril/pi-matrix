@@ -1,0 +1,1 @@
+app/assets/THIRD_PARTY.md

@@ -185,7 +185,7 @@ impl Modify for Security {
     paths(
         routes::health, auth::pair_start, auth::pair, routes::state, routes::capabilities,
         routes::put_panel, routes::put_strip, routes::get_fan, routes::put_fan, routes::put_power,
-        events::events, routes::reboot, routes::shutdown, update::get_update, update::post_update, update::put_update,
+        events::events, routes::licenses, routes::reboot, routes::shutdown, update::get_update, update::post_update, update::put_update,
         setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key,
         setup::get_ssh_key, setup::get_network,
         library::list_pages, library::put_page, library::patch_page_data, library::delete_page,
@@ -297,6 +297,7 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
             "/system/restore",
             post(backup::restore).layer(DefaultBodyLimit::max(backup::MAX_RESTORE)),
         )
+        .route("/system/licenses", get(routes::licenses))
         .route("/system/reboot", post(routes::reboot))
         .route("/system/shutdown", post(routes::shutdown))
         .route(
