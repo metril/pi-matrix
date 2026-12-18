@@ -534,6 +534,10 @@ impl Default for LwClock {
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case", default)]
 pub struct LwNight {
+    /// Night mode on (default). Off: the night window never applies (`night_force` still does).
+    /// Omitted from settings.json while on.
+    #[serde(skip_serializing_if = "is_true")]
+    pub enabled: bool,
     /// "HH:MM", local time.
     pub start: String,
     /// "HH:MM", local time.
@@ -545,6 +549,7 @@ pub struct LwNight {
 impl Default for LwNight {
     fn default() -> Self {
         Self {
+            enabled: true,
             start: "21:30".into(),
             end: "07:00".into(),
             brightness_pct: 15,
@@ -610,6 +615,41 @@ pub struct LwSettings {
     /// Image fetch policy. Omitted from settings.json while default.
     #[serde(skip_serializing_if = "LwImages::is_default")]
     pub images: LwImages,
+    /// Ride scene settings. Omitted from settings.json while default.
+    #[serde(skip_serializing_if = "LwRideSettings::is_default")]
+    pub ride: LwRideSettings,
+}
+
+/// Ride scene settings.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(default)]
+pub struct LwRideSettings {
+    /// Functional threshold power in watts (50-1000, default 200). Power zones are fractions of it.
+    pub ftp_w: u32,
+}
+
+/// Default functional threshold power, watts.
+pub const RIDE_FTP_W: u32 = 200;
+
+impl Default for LwRideSettings {
+    fn default() -> Self {
+        Self { ftp_w: RIDE_FTP_W }
+    }
+}
+
+impl LwRideSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Validate for LwRideSettings {
+    fn validate(&self) -> Result<(), FieldError> {
+        if !(50..=1000).contains(&self.ftp_w) {
+            return Err(FieldError::new("ftp_w", "must be 50 to 1000"));
+        }
+        Ok(())
+    }
 }
 
 /// Mosaic display client. The unit connects only while Living Window is enabled and `base_url`,
@@ -631,6 +671,10 @@ pub struct LwMosaic {
     /// Write-only: forget the stored key.
     #[serde(skip_serializing_if = "is_false")]
     pub clear_api_key: bool,
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 fn is_false(v: &bool) -> bool {
@@ -1508,6 +1552,7 @@ impl Default for LwSettings {
             mosaic: LwMosaic::default(),
             gallery: LwGallery::default(),
             images: LwImages::default(),
+            ride: LwRideSettings::default(),
         }
     }
 }
@@ -1548,6 +1593,7 @@ impl Validate for LwSettings {
         self.mosaic.validate().map_err(|e| e.under("mosaic"))?;
         self.gallery.validate().map_err(|e| e.under("gallery"))?;
         self.images.validate().map_err(|e| e.under("images"))?;
+        self.ride.validate().map_err(|e| e.under("ride"))?;
         Ok(())
     }
 }
@@ -1806,6 +1852,44 @@ mod tests {
             s.dryer_typical_min = bad;
             assert!(s.validate().is_err());
         }
+    }
+
+    #[test]
+    fn lw_ride_ftp_default_omitted_and_range_checked() {
+        let mut s = LwSettings::default();
+        assert_eq!(s.ride.ftp_w, 200);
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("ride"));
+        assert_eq!(serde_json::from_str::<LwSettings>("{}").unwrap(), s);
+        s.ride.ftp_w = 250;
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"ride\":{\"ftp_w\":250}"));
+        assert_eq!(serde_json::from_str::<LwSettings>(&json).unwrap(), s);
+        assert!(s.validate().is_ok());
+        for ok in [50, 1000] {
+            s.ride.ftp_w = ok;
+            assert!(s.validate().is_ok());
+        }
+        for bad in [0, 49, 1001] {
+            s.ride.ftp_w = bad;
+            assert_eq!(s.validate().unwrap_err().field, "ride.ftp_w");
+        }
+    }
+
+    #[test]
+    fn lw_night_enabled_default_omitted() {
+        let mut s = LwSettings::default();
+        assert!(s.night.enabled);
+        assert!(!serde_json::to_string(&s)
+            .unwrap()
+            .contains("enabled\":true,\"start"));
+        let json = serde_json::to_string(&s.night).unwrap();
+        assert!(!json.contains("enabled"));
+        assert!(serde_json::from_str::<LwNight>("{}").unwrap().enabled);
+        s.night.enabled = false;
+        let json = serde_json::to_string(&s.night).unwrap();
+        assert!(json.contains("\"enabled\":false"));
+        assert_eq!(serde_json::from_str::<LwNight>(&json).unwrap(), s.night);
     }
 
     #[test]

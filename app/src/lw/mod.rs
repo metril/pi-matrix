@@ -41,6 +41,7 @@ pub enum LwPlaylist {
     Home,
     Night,
     Laundry,
+    Ride,
 }
 
 /// What the Director is asked to show.
@@ -123,4 +124,8 @@ pub struct LwStatus {
     /// Active P1 interrupts (`garage|window|event|laundry`).
     #[serde(default)]
     pub p1: Vec<String>,
+    /// Estimated FTP of the current or last ride, watts: the best 20 minute average times 0.95.
+    /// Null until a ride has lasted 20 minutes.
+    #[serde(default)]
+    pub est_ftp_w: Option<u32>,
 }

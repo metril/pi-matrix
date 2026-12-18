@@ -2,7 +2,7 @@
 
 use super::{ApiError, Body, ErrorBody, Shared};
 use crate::lw::data::{
-    LwAges, LwAir, LwAmbient, LwCalendar, LwDryer, LwEnergy, LwHouse, LwMedia, LwPrinter,
+    LwAges, LwAir, LwAmbient, LwCalendar, LwDryer, LwEnergy, LwHouse, LwMedia, LwPrinter, LwRide,
     LwSnapshot, LwVacuum, LwWasher, LwWeather, WxDerived,
 };
 use crate::lw::image::{ImageStore, Slot};
@@ -42,6 +42,9 @@ pub struct LwStateView {
     pub media: Option<LwMedia>,
     pub printer: Option<LwPrinter>,
     pub vacuum: Option<LwVacuum>,
+    /// The stored ride block; `est_ftp_w` is the unit's estimate for the current or last ride
+    /// (present even after the block has expired).
+    pub ride: Option<LwRide>,
     /// Treated images held in RAM, by slot.
     pub images: LwImagesView,
     /// Mosaic display client; null while none runs (disabled or not configured). Never holds the key.
@@ -196,6 +199,7 @@ pub(crate) fn catalog() -> LwCatalog {
                     "lw-auto" => "Living Window: auto",
                     "lw-home" => "Living Window: home",
                     "lw-laundry" => "Living Window: laundry",
+                    "lw-ride" => "Living Window: ride",
                     _ => "Living Window: night",
                 }
                 .into(),
@@ -209,6 +213,8 @@ fn view(c: &Shared) -> LwStateView {
     let (data, rev) = c.state.lw_data();
     let now = Instant::now();
     let raw = data.raw();
+    let status = c.state.snapshot().lw;
+    let est = status.as_ref().and_then(|s| s.est_ftp_w);
     LwStateView {
         rev,
         site: raw.site.flatten(),
@@ -225,6 +231,7 @@ fn view(c: &Shared) -> LwStateView {
         media: raw.media.flatten(),
         printer: raw.printer.flatten(),
         vacuum: raw.vacuum.flatten(),
+        ride: ride_view(raw.ride.flatten(), est),
         images: images_view(&data.images.0),
         mosaic: c.state.lw_mosaic_status().map(|m| LwMosaicView {
             connected: m.connected,
@@ -234,7 +241,19 @@ fn view(c: &Shared) -> LwStateView {
         }),
         derived: data.derived(now, crate::state::utc_now_s()),
         ages: data.ages(now),
-        status: c.state.snapshot().lw,
+        status,
+    }
+}
+
+/// The stored ride block with the unit's FTP estimate; the estimate alone when the block is gone.
+fn ride_view(r: Option<LwRide>, est: Option<u32>) -> Option<LwRide> {
+    match (r, est) {
+        (Some(r), e) => Some(LwRide { est_ftp_w: e, ..r }),
+        (None, Some(e)) => Some(LwRide {
+            est_ftp_w: Some(e),
+            ..LwRide::default()
+        }),
+        (None, None) => None,
     }
 }
 
