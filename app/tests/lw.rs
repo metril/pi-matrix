@@ -790,7 +790,7 @@ async fn look_presets_in_catalog_and_applied_on_put() {
     let (_, v) = lw_put(
         &s,
         &t,
-        json!({"enabled": true, "gallery": {"look": "natural", "style": "faithful", "tone_map": "aces", "sharpen": 0.2, "highlight_rolloff": 0.2, "auto_levels_strength": 0.6, "saturation": 1.1}}),
+        json!({"enabled": true, "gallery": {"look": "natural", "style": "faithful", "tone_map": "hable", "sharpen": 0.2, "highlight_rolloff": 0.2, "auto_levels_strength": 0.6, "saturation": 1.1}}),
     )
     .await;
     assert_eq!(v["gallery"]["look"], "custom");
