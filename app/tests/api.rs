@@ -342,6 +342,7 @@ async fn capabilities_lists_content_types() {
             "api_version": 2,
             "living_window": true,
             "unit_id": "unit-test",
+            "settings_patch": true,
             "page_types": ["text", "value", "icon", "image", "progress", "graph", "clock"],
             "limits": {"upload_bytes": 4194304, "media_items": 200, "media_bytes": 67108864,
                 "pages": 100, "playlists": 32, "playlist_items": 64, "notifications": 16},
@@ -684,4 +685,259 @@ async fn ssh_status_roundtrip() {
         .unwrap();
     assert_eq!(r.status(), 204);
     assert_eq!(get().await["enabled"], false);
+}
+
+#[tokio::test]
+async fn settings_puts_are_merge_patches() {
+    let s = start().await;
+    let t = s.token().await;
+    let put = |m: reqwest::Method, p: &'static str, b: Value| {
+        let (s, t) = (&s, &t);
+        async move {
+            let r = s
+                .http
+                .request(m, s.url(p))
+                .bearer_auth(t)
+                .json(&b)
+                .send()
+                .await
+                .unwrap();
+            (
+                r.status().as_u16(),
+                r.json::<Value>().await.unwrap_or(Value::Null),
+            )
+        }
+    };
+    let (c, v) = put(
+        reqwest::Method::PUT,
+        "/strip",
+        json!({"on": true, "brightness": 77, "color": {"r": 1, "g": 2, "b": 3}}),
+    )
+    .await;
+    assert_eq!(c, 200, "{v}");
+    let (_, v) = put(reqwest::Method::PUT, "/strip", json!({"color": {"g": 9}})).await;
+    assert_eq!(
+        (v["on"].clone(), v["brightness"].clone()),
+        (json!(true), json!(77))
+    );
+    assert_eq!(v["color"], json!({"r": 1, "g": 9, "b": 3}));
+    let (_, v) = put(
+        reqwest::Method::PATCH,
+        "/strip",
+        json!({"brightness": null}),
+    )
+    .await;
+    assert_eq!(v["brightness"], 128);
+    let (c, _) = put(reqwest::Method::PUT, "/strip", json!({"brightness": 0})).await;
+    assert_eq!(c, 422);
+    assert_eq!(s.state.settings.get().strip.brightness, 128);
+    // Panel: other fields and the caps stay; content switches variant cleanly.
+    let (_, p0) = put(
+        reqwest::Method::PUT,
+        "/panel",
+        json!({"on": true, "brightness": 40, "brightness_cap": 30}),
+    )
+    .await;
+    let (c, v) = put(reqwest::Method::PUT, "/panel", json!({"brightness": 55})).await;
+    assert_eq!(
+        (c, v["brightness"].clone(), v["brightness_cap"].clone()),
+        (200, json!(55), p0["brightness_cap"].clone())
+    );
+    assert_eq!(v["on"], true);
+    // Fans, power, update.
+    let (_, f) = put(
+        reqwest::Method::PUT,
+        "/fans/1",
+        json!({"mode": {"mode": "auto"}}),
+    )
+    .await;
+    let (_, f2) = put(
+        reqwest::Method::PUT,
+        "/fans/1",
+        json!({"curve": f["curve"].clone()}),
+    )
+    .await;
+    assert_eq!(f2["mode"], f["mode"]);
+    let (c, _) = put(reqwest::Method::PUT, "/fans/3", json!({})).await;
+    assert_eq!(c, 404);
+    let (_, w) = put(reqwest::Method::PUT, "/power", json!({"j1_budget_a": 6.0})).await;
+    let (_, w2) = put(
+        reqwest::Method::PUT,
+        "/power",
+        json!({"limiter_enabled": false}),
+    )
+    .await;
+    assert_eq!(
+        (w2["j1_budget_a"].clone(), w2["limiter_enabled"].clone()),
+        (w["j1_budget_a"].clone(), json!(false))
+    );
+    let (c, _) = put(
+        reqwest::Method::PUT,
+        "/system/update",
+        json!({"auto": false}),
+    )
+    .await;
+    assert_eq!(c, 200);
+    assert!(!s.state.settings.get().update.auto);
+    let (c, _) = put(reqwest::Method::PUT, "/system/update", json!({})).await;
+    assert_eq!(c, 200);
+    assert!(!s.state.settings.get().update.auto);
+}
+
+#[tokio::test]
+async fn delete_auth_token_revokes_only_that_token() {
+    let s = start().await;
+    let (a, b) = (s.token().await, s.token().await);
+    let get = |t: String| {
+        let (h, u) = (s.http.clone(), s.url("/state"));
+        async move { h.get(u).bearer_auth(t).send().await.unwrap().status() }
+    };
+    assert_eq!(get(a.clone()).await, 200);
+    let r = s
+        .http
+        .delete(s.url("/auth/token"))
+        .bearer_auth(&a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    assert_eq!(get(a.clone()).await, 401);
+    assert_eq!(get(b).await, 200);
+    let r = s.http.delete(s.url("/auth/token")).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+    let r = s
+        .http
+        .delete(s.url("/auth/token"))
+        .bearer_auth(&a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+}
+
+#[tokio::test]
+async fn state_has_lw_settings_and_time() {
+    let s = start().await;
+    let t = s.token().await;
+    let v: Value = s
+        .http
+        .get(s.url("/state"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(v["lw_settings"].is_object());
+    assert!(v["time"].is_object());
+}
+
+#[tokio::test]
+async fn revoke_closes_that_tokens_event_sockets() {
+    let s = start().await;
+    let (a, b) = (s.token().await, s.token().await);
+    let open = |t: String| {
+        let url = format!("ws://{}/api/v1/events?token={t}", s.addr);
+        async move { tokio_tungstenite::connect_async(url).await.unwrap().0 }
+    };
+    let (mut wa, mut wb) = (open(a.clone()).await, open(b).await);
+    for w in [&mut wa, &mut wb] {
+        assert!(matches!(w.next().await.unwrap().unwrap(), Message::Text(_)));
+    }
+    let r = s
+        .http
+        .delete(s.url("/auth/token"))
+        .bearer_auth(&a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let end = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match wa.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                _ => {}
+            }
+        }
+    })
+    .await;
+    assert!(end.is_ok(), "revoked socket stayed open");
+    // the other token's socket survives
+    s.state.set_panel(s.state.settings.get().panel).ok();
+    let r = tokio::time::timeout(Duration::from_millis(300), wb.next()).await;
+    assert!(!matches!(r, Ok(None) | Ok(Some(Err(_)))));
+}
+
+fn hmac_hex(key: &str, msg: &str) -> String {
+    use hmac_check::*;
+    hmac(key.as_bytes(), msg.as_bytes())
+}
+
+#[tokio::test]
+async fn challenge_proves_token_possession() {
+    use sha2::{Digest, Sha256};
+    let s = start().await;
+    let t = s.token().await;
+    let nonce = "ab".repeat(16);
+    let get = |q: String| s.http.get(s.url(&format!("/auth/challenge{q}"))).send();
+    let r = get(format!("?nonce={nonce}")).await.unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["unit_id"], "unit-test");
+    let key = hex::encode(Sha256::digest(t.as_bytes()));
+    // bound to the socket address the request arrived on
+    assert_eq!(v["addr"], s.addr.to_string());
+    let want = hmac_hex(&key, &format!("pi-matrix-challenge:{nonce}|{}", s.addr));
+    assert_eq!(v["proofs"], json!([want]));
+    let other = hmac_hex(&key, &format!("pi-matrix-challenge:{nonce}|192.0.2.1:1"));
+    assert_ne!(v["proofs"], json!([other]));
+    for bad in [
+        "",
+        "?nonce=abc",
+        "?nonce=zz",
+        &format!("?nonce={}", "a".repeat(129)),
+    ] {
+        assert_eq!(get(bad.to_string()).await.unwrap().status(), 422, "{bad}");
+    }
+}
+
+mod hmac_check {
+    use sha2::{Digest, Sha256};
+    pub fn hmac(key: &[u8], msg: &[u8]) -> String {
+        let mut k = [0u8; 64];
+        k[..key.len()].copy_from_slice(key);
+        let mut i = Sha256::new();
+        i.update(k.map(|x| x ^ 0x36));
+        i.update(msg);
+        let mut o = Sha256::new();
+        o.update(k.map(|x| x ^ 0x5c));
+        o.update(i.finalize());
+        hex::encode(o.finalize())
+    }
+}
+
+#[tokio::test]
+async fn panel_null_resets_cap_curve_gamma() {
+    let s = start().await;
+    let t = s.token().await;
+    let put = |b: Value| s.http.put(s.url("/panel")).bearer_auth(&t).json(&b).send();
+    let r = put(json!({"brightness_cap": 70, "gamma": 2.5}))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(
+        (v["brightness_cap"].clone(), v["gamma"].clone()),
+        (json!(70), json!(2.5))
+    );
+    let r = put(json!({"brightness_cap": null, "gamma": null, "output_curve": null}))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    let d = serde_json::to_value(pi_matrix::models::PanelSettings::default()).unwrap();
+    assert_eq!(v["brightness_cap"], d["brightness_cap"]);
+    assert_eq!(v["output_curve"], d["output_curve"]);
+    assert!((v["gamma"].as_f64().unwrap() - d["gamma"].as_f64().unwrap()).abs() < 1e-6);
 }

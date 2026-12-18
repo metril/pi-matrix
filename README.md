@@ -31,6 +31,8 @@ npm run build   # writes app/assets/web (commit the result)
 
 ## Security
 
+The API and the Home Assistant integration assume a trusted LAN: traffic is plain HTTP and WebSocket, so the bearer token (and the Mosaic API key, when set from Home Assistant) is readable by anyone who can sniff the network between the unit and Home Assistant. Keep the unit on a network you trust, or isolate it on its own VLAN. There is no TLS. Removing the integration revokes its token on the unit (best effort). Discovery over mDNS is unauthenticated, so Home Assistant never changes the address of a unit it is currently connected to because of a discovery announcement.
+
 Pairing on the LAN is open to denial of service: anyone on the LAN can show a pairing code for 120 s at a time and burn the 20-wrong-codes/hour budget, blocking pairing for up to an hour. Tokens already issued are unaffected. The existing limits stay.
 
 ## Home Assistant
@@ -39,7 +41,8 @@ The `custom_components/pi_matrix` integration controls a unit from Home Assistan
 
 - Install: HACS > Custom repositories > add this repository as an Integration, then install "pi-matrix".
 - Pairing: add the "pi-matrix" integration in Home Assistant (discovered via `_pi-matrix._tcp`, or enter the host) and enter the code shown on the unit.
-- Develop: `uv sync --frozen`, `uv run pytest`, `uv run ruff check .`.
+- Develop: `uv sync --frozen`, `uv run pytest`, `uv run ruff check .`, `uv run mypy`.
+- Units that report `settings_patch` in `/capabilities` take partial settings bodies (RFC 7396) and push `lw_settings`, `lw_ride` and `time` events; the integration then sends only the changed fields and does not poll. For older units it falls back to read-modify-write and a 45 s Living Window settings poll.
 - Models in `api_models.py` are generated from `app/openapi.json`; regenerate with `scripts/gen-py-models.sh` and commit the result.
 - Releases: the `manifest.json` and `app/Cargo.toml` versions must equal the app release tag without the leading `v`. The integration has two update entities, App and OS.
 

@@ -136,13 +136,13 @@ pub struct PanelUpdate {
     pub on: bool,
     /// 1-100, relative to brightness_cap
     pub brightness: u8,
-    /// Absent keeps the current cap. 1-100 % of hardware maximum.
+    /// Absent keeps the current cap; null resets it. 1-100 % of hardware maximum.
     pub brightness_cap: Option<u8>,
     /// Per-channel gain, 0.0-1.0
     pub white_balance: [f32; 3],
-    /// Absent keeps the current curve.
+    /// Absent keeps the current curve; null resets it.
     pub output_curve: Option<OutputCurve>,
-    /// Absent keeps the current gamma. 1.0-3.0.
+    /// Absent keeps the current gamma; null resets it. 1.0-3.0.
     pub gamma: Option<f32>,
     pub content: Content,
 }
@@ -474,6 +474,7 @@ impl Validate for PowerSettings {
 
 /// Nightly (03:xx) automatic OS update.
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+#[serde(default)]
 pub struct UpdateSettings {
     pub auto: bool,
 }
@@ -2281,5 +2282,31 @@ mod name_tests {
         assert!(lw.validate().is_ok());
         lw.living_window.night.start = "25:00".into();
         assert!(lw.validate().is_err());
+    }
+}
+
+/// JSON merge-patch (RFC 7396): objects merge recursively, `null` removes the key (so it takes
+/// its default), anything else replaces. A tagged object whose `type` differs from the current
+/// one replaces it whole, so stale fields of the old variant do not leak in.
+pub fn merge_patch(target: &mut serde_json::Value, patch: serde_json::Value) {
+    use serde_json::Value;
+    let Value::Object(p) = patch else {
+        *target = patch;
+        return;
+    };
+    let retag = matches!(
+        (target.get("type"), p.get("type")),
+        (Some(a), Some(b)) if a != b
+    );
+    if retag || !target.is_object() {
+        *target = Value::Object(Default::default());
+    }
+    let Value::Object(t) = target else { return };
+    for (k, v) in p {
+        if v.is_null() {
+            t.remove(&k);
+        } else {
+            merge_patch(t.entry(k).or_insert(Value::Null), v);
+        }
     }
 }

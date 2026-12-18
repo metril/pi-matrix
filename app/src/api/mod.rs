@@ -13,7 +13,13 @@ mod setup;
 mod update;
 mod web;
 
+pub use auth::LocalAddr;
 pub use setup::SetupWatcher;
+
+/// The `GET /lw/settings` JSON (Mosaic key redacted); also carried by `lw_settings` events.
+pub fn lw_settings_view(s: &crate::models::LwSettings) -> serde_json::Value {
+    lw::with_defaults(s)
+}
 
 use crate::library::LibError;
 use crate::media::MediaError;
@@ -58,6 +64,8 @@ pub(crate) struct Ctx {
     /// Held by a running backup export or restore (one at a time).
     pub backup: std::sync::Mutex<()>,
     pub ws_open: std::sync::atomic::AtomicUsize,
+    /// Pinged after a token is revoked so its event sockets can close.
+    pub revoked: tokio::sync::broadcast::Sender<()>,
 }
 
 pub(crate) type Shared = Arc<Ctx>;
@@ -183,7 +191,7 @@ impl Modify for Security {
 #[openapi(
     info(title = "pi-matrix", description = "Control API for the pi-matrix LED case. Malformed or invalid request bodies are answered with 422 and a FieldError."),
     paths(
-        routes::health, auth::pair_start, auth::pair, routes::state, routes::capabilities,
+        routes::health, auth::pair_start, auth::pair, auth::revoke_token, auth::challenge, routes::state, routes::capabilities,
         routes::put_panel, routes::put_strip, routes::get_fan, routes::put_fan, routes::put_power,
         events::events, routes::licenses, routes::reboot, routes::shutdown, update::get_update, update::post_update, update::put_update,
         setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key,
@@ -200,7 +208,7 @@ impl Modify for Security {
     components(schemas(
         crate::state::Event, crate::state::FullState, FieldError, ErrorBody,
         routes::Health, routes::Capabilities, routes::PanelSize,
-        auth::PairRequest, auth::PairResponse,
+        auth::PairRequest, auth::PairResponse, auth::ChallengeResponse,
         InUse, routes::Limits, routes::MediaUsage,
         crate::library::Page, crate::library::PageKind, crate::library::PageData,
         crate::library::Playlist, crate::library::PlaylistItem, crate::media::MediaInfo,
@@ -255,14 +263,21 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         apply: Default::default(),
         backup: Default::default(),
         ws_open: Default::default(),
+        revoked: tokio::sync::broadcast::channel(16).0,
     });
     let protected = Router::new()
         .route("/state", get(routes::state))
         .route("/capabilities", get(routes::capabilities))
-        .route("/panel", put(routes::put_panel))
-        .route("/strip", put(routes::put_strip))
-        .route("/fans/{n}", get(routes::get_fan).put(routes::put_fan))
-        .route("/power", put(routes::put_power))
+        .route("/auth/token", delete(auth::revoke_token))
+        .route("/panel", put(routes::put_panel).patch(routes::put_panel))
+        .route("/strip", put(routes::put_strip).patch(routes::put_strip))
+        .route(
+            "/fans/{n}",
+            get(routes::get_fan)
+                .put(routes::put_fan)
+                .patch(routes::put_fan),
+        )
+        .route("/power", put(routes::put_power).patch(routes::put_power))
         .route("/events", get(events::events))
         .route("/pages", get(library::list_pages))
         .route(
@@ -305,7 +320,8 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
             "/system/update",
             get(update::get_update)
                 .post(update::post_update)
-                .put(update::put_update),
+                .put(update::put_update)
+                .patch(update::put_update),
         )
         .route(
             "/system/ssh-key",
@@ -318,7 +334,12 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
             "/lw/state",
             get(lw::get_state).put(lw::put_state).patch(lw::patch_state),
         )
-        .route("/lw/settings", get(lw::get_settings).put(lw::put_settings))
+        .route(
+            "/lw/settings",
+            get(lw::get_settings)
+                .put(lw::put_settings)
+                .patch(lw::put_settings),
+        )
         .route("/lw/catalog", get(lw::get_catalog))
         .route("/lw/time", get(lw::get_time))
         .route("/lw/control", post(lw::post_control))
@@ -330,6 +351,7 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         .route_layer(middleware::from_fn_with_state(ctx.clone(), auth::require));
     let open = Router::new()
         .route("/health", get(routes::health))
+        .route("/auth/challenge", get(auth::challenge))
         .route("/pair/start", post(auth::pair_start))
         .route("/pair", post(auth::pair))
         .route("/setup", post(setup::post_setup));

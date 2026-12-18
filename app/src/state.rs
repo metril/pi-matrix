@@ -24,6 +24,7 @@ use crate::settings::{SettingsError, SettingsStore};
 use crate::stats::{Stats, StatsReader};
 use crate::update::UpdateStatus;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -51,6 +52,27 @@ pub struct FullState {
     pub time: TimeStatus,
     /// Director status; null unless Living Window (or a test card) is running.
     pub lw: Option<LwStatus>,
+    /// The `GET /lw/settings` view (Mosaic key redacted).
+    pub lw_settings: Option<Value>,
+}
+
+/// Minimum gap between `time` events that differ only in offsets or ages.
+const TIME_REPUBLISH: Duration = Duration::from_secs(60);
+
+/// Whether the `time` status key fields differ (these always publish at once).
+fn time_key_changed(a: &TimeStatus, b: &TimeStatus) -> bool {
+    a.source != b.source
+        || a.state != b.state
+        || a.synced != b.synced
+        || a.server != b.server
+        || a.ptp.state != b.ptp.state
+        || a.ptp.port_state != b.ptp.port_state
+        || a.ptp.gm_identity != b.ptp.gm_identity
+}
+
+/// Whether `new` should be published given the last published status and when it went out.
+fn time_due(last: &(TimeStatus, Instant), new: &TimeStatus, now: Instant) -> bool {
+    time_key_changed(&last.0, new) || (*new != last.0 && now >= last.1 + TIME_REPUBLISH)
 }
 
 /// Built-in Living Window playlists (valid panel content only while enabled).
@@ -178,8 +200,18 @@ pub enum Event {
     Power(PowerStatus),
     PowerSettings(PowerSettings),
     Display(DisplayStatus),
-    Library { revision: u64 },
+    Library {
+        revision: u64,
+    },
     Update(UpdateStatus),
+    /// Same JSON as `GET /lw/time`.
+    Time(TimeStatus),
+    /// Same JSON as `GET /lw/settings` (Mosaic key redacted).
+    LwSettings(Value),
+    /// The ride FTP estimate changed.
+    LwRide {
+        est_ftp_w: Option<u32>,
+    },
 }
 
 /// Why `AppState::delete_media` failed.
@@ -205,6 +237,21 @@ impl Subscription {
     }
 }
 
+/// RFC 7396 merge of `patch` into the JSON view of `cur`, deserialized back to `T`.
+/// Any failure is a 422-style `body` error, as for a malformed full body.
+fn apply_patch<C: Serialize, T: serde::de::DeserializeOwned>(
+    cur: &C,
+    patch: Value,
+) -> Result<T, SettingsError> {
+    let bad = |m: String| SettingsError::Invalid(FieldError::new("body", &m));
+    if !patch.is_object() {
+        return Err(bad("expected a JSON object".into()));
+    }
+    let mut v = serde_json::to_value(cur).map_err(|e| bad(e.to_string()))?;
+    crate::models::merge_patch(&mut v, patch);
+    serde_json::from_value(v).map_err(|e| bad(e.to_string()))
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -224,6 +271,8 @@ struct Live {
     lib_rev: u64,
     update: UpdateStatus,
     time: TimeStatus,
+    /// Last published `Event::Time` and when.
+    time_pub: (TimeStatus, Instant),
     lw: Option<LwStatus>,
 }
 
@@ -326,6 +375,7 @@ impl AppState {
             lib_rev: library.revision(),
             update: UpdateStatus::default(),
             time: TimeStatus::default(),
+            time_pub: (TimeStatus::default(), Instant::now()),
             lw: None,
         };
         Arc::new(AppState {
@@ -371,6 +421,7 @@ impl AppState {
             boot_id: self.boot_id.clone(),
             time: l.time.clone(),
             lw: l.lw.clone(),
+            lw_settings: Some(crate::api::lw_settings_view(&s.living_window)),
         }
     }
 
@@ -392,6 +443,17 @@ impl AppState {
 
     pub fn set_update_settings(&self, u: UpdateSettings) -> Result<UpdateStatus, SettingsError> {
         let _o = lock(&self.order);
+        self.set_update_settings_locked(u)
+    }
+
+    /// Merge-patch (RFC 7396) of the stored update settings, under the setter lock.
+    pub fn patch_update_settings(&self, patch: Value) -> Result<UpdateStatus, SettingsError> {
+        let _o = lock(&self.order);
+        let u = apply_patch(&self.settings.get().update, patch)?;
+        self.set_update_settings_locked(u)
+    }
+
+    fn set_update_settings_locked(&self, u: UpdateSettings) -> Result<UpdateStatus, SettingsError> {
         let before = self.update_status();
         self.settings.update(|s| s.update = u)?;
         let after = self.update_status();
@@ -429,6 +491,15 @@ impl AppState {
         let _o = lock(&self.order);
         let cur = self.settings.get().panel;
         self.set_panel_locked(u.into_settings(&cur))
+    }
+
+    /// Merge-patch (RFC 7396) of the stored panel settings, under the setter lock.
+    pub fn patch_panel(&self, patch: Value) -> Result<PanelSettings, SettingsError> {
+        let _o = lock(&self.order);
+        let cur = self.settings.get().panel;
+        // A null removes the key, so serde's defaults reset it (cap, curve and gamma included).
+        let p: PanelSettings = apply_patch(&cur, patch)?;
+        self.set_panel_locked(p)
     }
 
     fn set_panel_locked(&self, p: PanelSettings) -> Result<PanelSettings, SettingsError> {
@@ -553,6 +624,17 @@ impl AppState {
 
     pub fn set_strip(&self, p: StripSettings) -> Result<StripSettings, SettingsError> {
         let _o = lock(&self.order);
+        self.set_strip_locked(p)
+    }
+
+    /// Merge-patch (RFC 7396) of the stored strip settings, under the setter lock.
+    pub fn patch_strip(&self, patch: Value) -> Result<StripSettings, SettingsError> {
+        let _o = lock(&self.order);
+        let p = apply_patch(&self.settings.get().strip, patch)?;
+        self.set_strip_locked(p)
+    }
+
+    fn set_strip_locked(&self, p: StripSettings) -> Result<StripSettings, SettingsError> {
         if p.effect == StripEffect::Scene && !self.settings.get().living_window.enabled {
             return Err(SettingsError::Invalid(FieldError::new(
                 "effect",
@@ -564,21 +646,49 @@ impl AppState {
         Ok(s.strip)
     }
 
+    /// Merge-patch (RFC 7396) of the stored power settings, under the setter lock.
+    pub fn patch_power(&self, patch: Value) -> Result<PowerSettings, SettingsError> {
+        let _o = lock(&self.order);
+        let p = apply_patch(&self.settings.get().power, patch)?;
+        self.set_power_locked(p)
+    }
+
     pub fn set_power(&self, p: PowerSettings) -> Result<PowerSettings, SettingsError> {
         let _o = lock(&self.order);
+        self.set_power_locked(p)
+    }
+
+    fn set_power_locked(&self, p: PowerSettings) -> Result<PowerSettings, SettingsError> {
         let s = self.settings.update(|s| s.power = p)?;
         self.publish(Event::PowerSettings(s.power.clone()));
         Ok(s.power)
     }
 
     pub fn set_fan(&self, index: usize, f: FanSettings) -> Result<FanSettings, SettingsError> {
+        Self::check_fan(index)?;
+        let _o = lock(&self.order);
+        self.set_fan_locked(index, f)
+    }
+
+    /// Merge-patch (RFC 7396) of one fan's stored settings, under the setter lock.
+    pub fn patch_fan(&self, index: usize, patch: Value) -> Result<FanSettings, SettingsError> {
+        Self::check_fan(index)?;
+        let _o = lock(&self.order);
+        let f = apply_patch(&self.settings.get().fans[index], patch)?;
+        self.set_fan_locked(index, f)
+    }
+
+    fn check_fan(index: usize) -> Result<(), SettingsError> {
         if index > 1 {
             return Err(SettingsError::Invalid(FieldError::new(
                 "fan",
                 "index must be 0 or 1",
             )));
         }
-        let _o = lock(&self.order);
+        Ok(())
+    }
+
+    fn set_fan_locked(&self, index: usize, f: FanSettings) -> Result<FanSettings, SettingsError> {
         let s = self.settings.update(|s| s.fans[index] = f)?;
         // A disconnected link is fine: settings are pushed again on reconnect.
         let _ = self.fans.set(s.fans.clone());
@@ -763,8 +873,23 @@ impl AppState {
 
     /// `PUT /lw/settings`. Disabling restores the content saved before an `lw-*` playlist was
     /// picked (else Blank) and turns a `scene` strip effect into `solid`.
-    pub fn set_lw_settings(&self, mut new: LwSettings) -> Result<LwSettings, SettingsError> {
+    pub fn set_lw_settings(&self, new: LwSettings) -> Result<LwSettings, SettingsError> {
         let _o = lock(&self.order);
+        self.set_lw_settings_locked(new)
+    }
+
+    /// `PUT /lw/settings` as a merge-patch (RFC 7396) of the stored settings, under the setter
+    /// lock. The Mosaic key is never part of the merge base, so it is kept unless the patch
+    /// sets `api_key` or `clear_api_key`.
+    pub fn patch_lw_settings(&self, patch: Value) -> Result<LwSettings, SettingsError> {
+        let _o = lock(&self.order);
+        let mut cur = self.settings.get().living_window;
+        cur.mosaic = cur.mosaic.redacted();
+        let new = apply_patch(&cur, patch)?;
+        self.set_lw_settings_locked(new)
+    }
+
+    fn set_lw_settings_locked(&self, mut new: LwSettings) -> Result<LwSettings, SettingsError> {
         let before = self.settings.get();
         new.mosaic = new.mosaic.merged(&before.living_window.mosaic);
         // Validate first: a preset must not mask an invalid covered field.
@@ -809,6 +934,10 @@ impl AppState {
         }
         if s.strip != before.strip {
             self.publish(Event::Strip(s.strip.clone()));
+        }
+        let view = crate::api::lw_settings_view(&s.living_window);
+        if view != crate::api::lw_settings_view(&before.living_window) {
+            self.publish(Event::LwSettings(view));
         }
         Ok(s.living_window)
     }
@@ -982,6 +1111,10 @@ impl AppState {
         let time = lock(&self.time).poll(Instant::now(), &tcfg, &ptp).clone();
         let mut l = lock(&self.live);
         l.time = time;
+        if time_due(&l.time_pub, &l.time, Instant::now()) {
+            l.time_pub = (l.time.clone(), Instant::now());
+            self.publish(Event::Time(l.time.clone()));
+        }
         let rev = self.library.revision();
         if rev != l.lib_rev {
             l.lib_rev = rev;
@@ -1150,7 +1283,14 @@ impl EngineInputs for AppState {
     }
 
     fn publish_lw(&self, st: &LwStatus) {
-        lock(&self.live).lw = Some(st.clone());
+        let mut l = lock(&self.live);
+        let before = l.lw.as_ref().and_then(|s| s.est_ftp_w);
+        l.lw = Some(st.clone());
+        if st.est_ftp_w != before {
+            self.publish(Event::LwRide {
+                est_ftp_w: st.est_ftp_w,
+            });
+        }
     }
 
     fn media(&self) -> &dyn MediaSource {
@@ -1248,9 +1388,15 @@ mod tests {
     fn unchanged_stats_not_republished() {
         let d = tempfile::tempdir().unwrap();
         let s = mk(d.path());
-        s.start_pollers(Duration::from_millis(20));
         let sub = s.subscribe();
-        sub.recv_timeout(T);
+        s.start_pollers(Duration::from_millis(20));
+        // wait for the first poll's settled-clock event; the poll holds `live` while it
+        // publishes, so taking it afterwards means the poll is done
+        std::iter::from_fn(|| sub.recv_timeout(T))
+            .find(|e| matches!(e, Event::Time(_)))
+            .expect("first time event");
+        drop(lock(&s.live));
+        sub.try_iter().for_each(drop);
         // uptime ticks and sub-0.5C jitter are ignored
         put(&d.path().join("root"), "proc/uptime", "99.0 5.0\n");
         put(
@@ -1538,7 +1684,9 @@ mod tests {
         let sub = s.subscribe();
         sub.recv_timeout(T);
         s.library.put_page(text_page("a"), &|_| true).unwrap();
-        assert_eq!(sub.recv_timeout(T), Some(Event::Library { revision: 1 }));
+        // The first poll may publish the settled clock status first.
+        let ev = std::iter::from_fn(|| sub.recv_timeout(T)).find(|e| !matches!(e, Event::Time(_)));
+        assert_eq!(ev, Some(Event::Library { revision: 1 }));
         assert_eq!(s.snapshot().library_revision, 1);
         let mut f = Frame::blank();
         f.px[3] = [1, 2, 3];
@@ -1629,5 +1777,90 @@ mod tests {
             before
         );
         assert!(b.media.exists(&om.id) && !b.media.exists(&m.id));
+    }
+
+    #[test]
+    fn time_event_gate_is_throttled_and_keyed() {
+        let t0 = Instant::now();
+        let base = TimeStatus::default();
+        let last = (base.clone(), t0);
+        // identical: never
+        assert!(!time_due(&last, &base, t0 + Duration::from_secs(600)));
+        // offsets only: throttled to 60 s
+        let mut off = base.clone();
+        off.offset_ms = Some(1.5);
+        off.last_update_s = Some(3);
+        assert!(!time_due(&last, &off, t0 + Duration::from_secs(59)));
+        assert!(time_due(&last, &off, t0 + Duration::from_secs(60)));
+        // key fields: immediate
+        let mut k = base.clone();
+        k.synced = true;
+        assert!(time_due(&last, &k, t0));
+        let mut k = base.clone();
+        k.server = Some("pool".into());
+        assert!(time_due(&last, &k, t0));
+        let mut k = base.clone();
+        k.ptp.port_state = Some("slave".into());
+        assert!(time_due(&last, &k, t0));
+        let mut k = base.clone();
+        k.ptp.gm_identity = Some("aa".into());
+        assert!(time_due(&last, &k, t0));
+        let mut k = base;
+        k.ptp.state = crate::lw::ptp::PtpState::Ptp;
+        assert!(time_due(&last, &k, t0));
+    }
+
+    #[test]
+    fn lw_settings_event_on_change_only_and_full_has_view() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let sub = s.subscribe();
+        let Some(Event::Full(f)) = sub.recv_timeout(T) else {
+            panic!("no full")
+        };
+        let lw = s.settings.get().living_window;
+        assert_eq!(f.lw_settings, Some(crate::api::lw_settings_view(&lw)));
+        // no change -> no event
+        s.set_lw_settings(lw.clone()).unwrap();
+        assert!(sub.try_iter().next().is_none());
+        let mut n = lw;
+        n.enabled = !n.enabled;
+        let out = s.set_lw_settings(n).unwrap();
+        let evs: Vec<_> = sub.try_iter().collect();
+        assert!(evs.contains(&Event::LwSettings(crate::api::lw_settings_view(&out))));
+        // patch path emits too, once
+        s.patch_lw_settings(serde_json::json!({"enabled": !out.enabled}))
+            .unwrap();
+        let n = sub
+            .try_iter()
+            .filter(|e| matches!(e, Event::LwSettings(_)))
+            .count();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn lw_ride_event_on_estimate_change_only() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let sub = s.subscribe();
+        sub.recv_timeout(T);
+        let mut st = LwStatus::default();
+        s.publish_lw(&st);
+        assert!(sub.try_iter().next().is_none());
+        st.est_ftp_w = Some(210);
+        s.publish_lw(&st);
+        s.publish_lw(&st);
+        assert_eq!(
+            sub.try_iter().collect::<Vec<_>>(),
+            vec![Event::LwRide {
+                est_ftp_w: Some(210)
+            }]
+        );
+        st.est_ftp_w = None;
+        s.publish_lw(&st);
+        assert_eq!(
+            sub.try_iter().collect::<Vec<_>>(),
+            vec![Event::LwRide { est_ftp_w: None }]
+        );
     }
 }
