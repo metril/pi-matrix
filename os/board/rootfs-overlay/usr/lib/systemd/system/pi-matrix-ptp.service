@@ -1,0 +1,10 @@
+[Unit]
+Description=PTP slave (ptp4l, software timestamping), started by pi-matrix
+After=chrony.service network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/run/pi-matrix/ptp.env
+ExecStart=/usr/sbin/ptp4l -S -s -f /run/pi-matrix/ptp4l.conf -i ${PIM_PTP_IFACE} ${PIM_PTP_TRANSPORT}
+Restart=on-failure
+RestartSec=2
