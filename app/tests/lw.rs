@@ -760,3 +760,38 @@ async fn gallery_group_new_settings_validate_and_reset() {
         (json!(true), Some("off"))
     );
 }
+
+#[tokio::test]
+async fn look_presets_in_catalog_and_applied_on_put() {
+    let s = start().await;
+    let t = s.token().await;
+    let (c, v) = call(&s, &t, Method::GET, "/lw/catalog", None).await;
+    assert_eq!(c, 200);
+    let ids: Vec<_> = v["looks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ids, ["natural", "vivid", "pixel_art", "custom"]);
+    assert_eq!(v["looks"][1]["fields"]["saturation"], 1.3);
+    assert!(v["looks"][3]["fields"].is_null());
+    let (_, v) = call(&s, &t, Method::GET, "/lw/settings", None).await;
+    assert_eq!(v["gallery"]["look"], "pixel_art");
+    let (c, v) = lw_put(
+        &s,
+        &t,
+        json!({"enabled": true, "gallery": {"look": "natural"}}),
+    )
+    .await;
+    assert_eq!(c, 200);
+    assert_eq!(v["gallery"]["style"], "faithful");
+    assert_eq!(v["gallery"]["look"], "natural");
+    let (_, v) = lw_put(
+        &s,
+        &t,
+        json!({"enabled": true, "gallery": {"look": "natural", "style": "faithful", "tone_map": "aces", "sharpen": 0.2, "highlight_rolloff": 0.2, "auto_levels_strength": 0.6, "saturation": 1.1}}),
+    )
+    .await;
+    assert_eq!(v["gallery"]["look"], "custom");
+}

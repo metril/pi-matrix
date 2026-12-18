@@ -15,6 +15,7 @@ export function Light({ lw, setLw, unit }: P) {
   const { put, err } = useLw(setLw, unit);
   const lux = useLwState()?.ambient?.lux;
   const fl = { ...FDEF, ...lw.floor };
+  const night = lw.night ?? { start: '21:30', end: '07:00', brightness_pct: 15 };
   const set = (p: Partial<Fl>) => void put({ floor: { ...fl, ...p } });
   return (
     <>
@@ -28,6 +29,15 @@ export function Light({ lw, setLw, unit }: P) {
               ))}
             </>
           )}
+          {!fl.adaptive && (
+            <div class="row2">
+              {(['start', 'end'] as const).map((k) => (
+                <TextField key={k} label={k === 'start' ? 'Night starts' : 'Night ends'} type="time" value={night[k]} onChange={(e) => { const v = e.currentTarget.value; if (v && v !== night[k]) void put({ night: { ...night, [k]: v } }); }} />
+              ))}
+            </div>
+          )}
+          <Slider label="Night brightness" unit="%" min={1} max={100} step={1} value={night.brightness_pct} onInput={() => {}} onCommit={(v) => void put({ night: { ...night, brightness_pct: v } })} />
+          <p class="help">How dim scenes get at night.</p>
           {err && <p class="errmsg" role="alert">{err}</p>}
         </div>
       </Group>

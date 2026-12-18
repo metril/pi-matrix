@@ -8,7 +8,7 @@ use crate::lw::data::{
 use crate::lw::image::{ImageStore, Slot};
 use crate::lw::world::{world_events, WORLD_META};
 use crate::lw::{LwStatus, TimeStatus};
-use crate::models::{FieldError, LwSettings, LwSite};
+use crate::models::{FieldError, LwSettings, LwSite, LW_LOOKS};
 use crate::state::{LwControlAck, LwControlReq, LwCtlError, LW_CARDS, LW_PLAYLISTS, LW_SCENES};
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -124,8 +124,18 @@ pub struct LwWorldInfo {
     pub events: Vec<String>,
 }
 
+/// A photo look preset: its id, name and the gallery fields it writes (null for `custom`).
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+pub struct LwLookInfo {
+    pub id: String,
+    pub name: String,
+    #[schema(value_type = Option<Object>)]
+    pub fields: Option<serde_json::Value>,
+}
+
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
 pub struct LwCatalog {
+    pub looks: Vec<LwLookInfo>,
     pub scenes: Vec<String>,
     pub worlds: Vec<LwWorldInfo>,
     pub test_cards: Vec<LwCardInfo>,
@@ -151,6 +161,14 @@ fn plain(s: &str) -> String {
 
 pub(crate) fn catalog() -> LwCatalog {
     LwCatalog {
+        looks: LW_LOOKS
+            .iter()
+            .map(|l| LwLookInfo {
+                id: plain(l.id()),
+                name: plain(l.name()),
+                fields: l.fields(),
+            })
+            .collect(),
         scenes: LW_SCENES.map(plain).into(),
         worlds: WORLD_META
             .iter()

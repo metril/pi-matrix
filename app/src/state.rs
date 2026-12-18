@@ -15,7 +15,7 @@ use crate::lw::{LwControl, LwInputs, LwMode, LwPlaylist, LwStatus, TimeStatus};
 use crate::media::{MediaError, MediaInfo, MediaStore, Prepared};
 use crate::models::{
     Content, FanSettings, FieldError, LwSettings, PanelSettings, PanelUpdate, PowerSettings,
-    StripEffect, StripSettings, UpdateSettings,
+    StripEffect, StripSettings, UpdateSettings, Validate,
 };
 use crate::pages::MediaSource;
 use crate::power::{PowerEstimate, PowerStatus};
@@ -119,6 +119,9 @@ pub enum LwControlReq {
     /// Freeze or resume the event scheduler and the running event.
     PauseEvents {
         on: bool,
+        /// 1-1440; resume by itself after this long. Ignored when `on` is false.
+        #[serde(default)]
+        minutes: Option<u32>,
     },
     TestCard {
         id: String,
@@ -758,6 +761,9 @@ impl AppState {
         let _o = lock(&self.order);
         let before = self.settings.get();
         new.mosaic = new.mosaic.merged(&before.living_window.mosaic);
+        // Validate first: a preset must not mask an invalid covered field.
+        new.validate().map_err(SettingsError::Invalid)?;
+        new.gallery.choose_look(&before.living_window.gallery);
         let mut saved = lock(&self.lw).saved.clone();
         let falling = before.living_window.enabled && !new.enabled;
         let s = self.settings.update(|s| {
@@ -885,7 +891,12 @@ impl AppState {
                     None,
                 )
             }
-            LwControlReq::PauseEvents { on } => (Some(LwControl::PauseEvents { on }), None),
+            LwControlReq::PauseEvents { on, minutes } => {
+                if minutes.is_some_and(|m| !(1..=1440).contains(&m)) {
+                    return Err(unknown("minutes", "must be 1-1440"));
+                }
+                (Some(LwControl::PauseEvents { on, minutes }), None)
+            }
             LwControlReq::Show {
                 scene,
                 hold_s,
@@ -1415,6 +1426,39 @@ mod tests {
         assert_eq!(s.snapshot().display.source, Source::Override);
         s.clear_panel_override();
         assert!(matches!(s.frame_inputs().shown, Drawable::Notification(_)));
+    }
+
+    #[test]
+    fn look_presets_write_fields_and_hand_edits_make_custom() {
+        use crate::models::LwLook;
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let mut lw = s.settings.get().living_window;
+        assert_eq!(lw.gallery.look, LwLook::PixelArt);
+        lw.gallery.look = LwLook::Vivid;
+        lw.gallery.bar_darken = 55; // not covered: kept
+        let lw = s.set_lw_settings(lw).unwrap();
+        assert_eq!(
+            (lw.gallery.look, lw.gallery.saturation),
+            (LwLook::Vivid, 1.3)
+        );
+        assert_eq!(lw.gallery.bar_darken, 55);
+        let mut lw = lw;
+        lw.gallery.look = LwLook::Natural;
+        let lw = s.set_lw_settings(lw).unwrap();
+        assert_eq!(lw.gallery.style, crate::models::LwStyle::Faithful);
+        assert_eq!(lw.gallery.saturation, 1.0);
+        let mut lw = lw;
+        lw.gallery.contrast = 1.1;
+        let lw = s.set_lw_settings(lw).unwrap();
+        assert_eq!(lw.gallery.look, LwLook::Custom);
+        let mut lw = lw;
+        lw.gallery.look = LwLook::PixelArt;
+        let want = crate::models::LwGallery {
+            bar_darken: 55,
+            ..Default::default()
+        };
+        assert_eq!(s.set_lw_settings(lw).unwrap().gallery, want);
     }
 
     #[test]
