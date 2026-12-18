@@ -25,7 +25,7 @@ It renders at 60 fps on the Pi 4 with the 11-bit CIE1931 LUT shipped in v0.1.15.
 - No live asset reload.
 - No "demo" event rate on the device; it exists only in REF.
 - No grid/solar flow.
-- No PTP hardware timestamping; the Pi 4 has none. Software PTP (§7) was not built.
+- No PTP hardware timestamping; the Pi 4 has none. Software PTP (§7) shipped in v0.1.47 with OS os-v0.4.0.
 - User pages, playlists and notifications keep working unchanged.
 
 **Decisions that override SPEC_A and SPEC_B.**
@@ -465,7 +465,7 @@ Each milestone shipped on its own. Living Window stays behind `lw.enabled=false`
   - v0.1.44: Printer and Vacuum scenes.
   - v0.1.45: Ride with its summary card, FTP setting and estimate.
   - v0.1.46: odometer digit roll (weather overlay clock only), night mode switch, HA child device, unit-prefixed new entity ids.
-  - Not done: software PTP. It stays optional and unbuilt.
+  - v0.1.47 (with os-v0.4.0): software PTP client, off by default. chrony keeps the clock until a grandmaster is stable for 20 s, takes it back after 60 s without one, with a 5 min hold doubling to 1 h. Domain 0, UDPv4 by default; interface fixed at eth0.
 
 Each milestone bumps `Cargo.toml` and `manifest.json` together and ships through the signed updater. chrony arrived with the M2 OS image.
 
@@ -478,7 +478,7 @@ Each milestone bumps `Cargo.toml` and `manifest.json` together and ships through
 - Ride has an `ftp_w` setting and an estimated FTP.
 - The odometer roll applies only to the weather overlay clock. Night and the test cards stay instant.
 - Washer and dryer name sanitizing was dropped.
-- PTP was not built.
+- PTP: ptp4l starts in monitor mode (free_running) and takes the clock only after the 20 s gate; status is in /lw/time `ptp`, an HA switch and time-source sensor, and the web Time servers fold.
 - The Mosaic webhook (§13 A1) was not built; the panel joins the group over a WebSocket instead.
 
 ## 12. Verification
