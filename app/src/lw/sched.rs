@@ -16,7 +16,7 @@ use super::energy_hist::EnergyHist;
 use super::gfx::canvas::{strip_color, STRIPN};
 use super::gfx::color::{p, scl, Rgb};
 use super::gfx::font::FontId;
-use super::gfx::text::display_text;
+use super::gfx::text::clean;
 use super::scenes::air::AirView;
 use super::scenes::alert::{AlertKind, AlertView};
 use super::scenes::banner::{fit, BannerKind, BannerView, SHOW_S};
@@ -137,7 +137,7 @@ fn p0_label(d: &LwData, now: Instant, kind: P0Kind, idx: usize) -> String {
                 .iter()
                 .filter(|l| l.wet == Some(true))
                 .nth(idx)
-                .map(|l| display_text(&l.label).unwrap_or_default())
+                .map(|l| clean(&l.label).unwrap_or_default())
         })
         .unwrap_or_default()
 }
@@ -184,7 +184,7 @@ pub fn alerts(d: &LwData, now: Instant, wall: &Wall, washer: &WasherState) -> Ve
     }
     if let Some(h) = house {
         for g in h.garage.iter().filter(|g| g.open == Some(true)) {
-            let label = display_text(&g.label).unwrap_or_else(|| "Garage".to_string());
+            let label = clean(&g.label).unwrap_or_else(|| "Garage".to_string());
             match g.since.as_deref().and_then(parse_rfc3339) {
                 Some(s) => {
                     let open = (wall.utc_s - s as f64).max(0.0);
@@ -206,7 +206,7 @@ pub fn alerts(d: &LwData, now: Instant, wall: &Wall, washer: &WasherState) -> Ve
         if h.hvac_running == Some(true) {
             let open: Vec<_> = h.windows.iter().filter(|w| w.open == Some(true)).collect();
             if let Some(w) = open.first() {
-                let mut label = display_text(&w.label).unwrap_or_else(|| "Window".to_string());
+                let mut label = clean(&w.label).unwrap_or_else(|| "Window".to_string());
                 if open.len() > 1 {
                     label = format!("{label} +{}", open.len() - 1);
                 }
@@ -229,7 +229,7 @@ pub fn alerts(d: &LwData, now: Instant, wall: &Wall, washer: &WasherState) -> Ve
         if let Some((e, s)) = soon {
             v.push(Alert::P1 {
                 kind: P1Kind::Event,
-                label: e.title.clone(),
+                label: clean(&e.title).unwrap_or_else(|| "Event".to_string()),
                 since: Some(now + Duration::from_secs_f64(s)),
             });
         }
@@ -277,8 +277,18 @@ pub fn p1_view(kind: P1Kind, label: &str, detail: &str) -> BannerView {
         P1Kind::Event => BannerKind::Event,
         P1Kind::LaundryDone => BannerKind::Laundry,
     };
-    v.label = fit(FontId::Glyph, label, 44);
-    v.detail = fit(FontId::Glyph, detail, 50);
+    // 12 px text scrolls in its column (never truncated); ASCII is cut as before.
+    let w = |s: &str| super::gfx::wide::needs_wide(s);
+    v.label = if w(label) {
+        label.into()
+    } else {
+        fit(FontId::Glyph, label, 44)
+    };
+    v.detail = if w(detail) {
+        detail.into()
+    } else {
+        fit(FontId::Glyph, detail, 50)
+    };
     v.dur = SHOW_S;
     v
 }

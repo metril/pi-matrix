@@ -501,6 +501,7 @@ Each milestone bumps `Cargo.toml` and `manifest.json` together and ships through
 | M2 | clock: each format option, then the unsynced dot | "Is this the format you want? Can you see the amber dot in the top-left?" |
 | M2 | night, at 15% with the room dark | "Readable from bed? Too bright? Any blue?" |
 | M2 | strip-map: a bright column sweeping across | "Does the lit strip LED stay under the bright column?" |
+| M5 | text_i18n: CJK, Hangul, Greek, Cyrillic, accents, symbols and colour emoji (3 pages) | "Is every glyph legible and none cut off at the seam? Do long lines scroll inside one panel?" |
 | M3 | each world × time of day × weather, plus a forecast-differs case | "Does the right edge read as 'weather coming'? Is any motion jittery or flashy?" |
 | M3 | storm flash | "Is the lightning comfortable?" |
 | M4 | washer states, dryer, split | "Do the timeline and minutes match the washer?" |
