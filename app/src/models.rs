@@ -977,6 +977,9 @@ pub struct LwGallery {
     pub reflectance: f64,
     /// Faithful: relative peak luminance (0.3-1, default 1).
     pub peak: f64,
+    /// Named set of the tone, palette and dither fields (see `LW_LOOK_FIELDS`). Choosing one
+    /// writes its fields; any other value of a covered field makes this `custom`.
+    pub look: LwLook,
 }
 
 impl Default for LwGallery {
@@ -1014,11 +1017,153 @@ impl Default for LwGallery {
             display_black_l: 0.12,
             reflectance: 0.05,
             peak: 1.0,
+            look: LwLook::PixelArt,
         }
     }
 }
 
+/// Photo look presets, owned by the unit.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LwLook {
+    /// Faithful colour with a filmic tone curve.
+    Natural,
+    /// The pixel-art look with extra saturation.
+    Vivid,
+    /// Palette and dither (the default look).
+    #[default]
+    PixelArt,
+    /// Any other combination of the covered fields.
+    Custom,
+}
+
+pub const LW_LOOKS: [LwLook; 4] = [
+    LwLook::Natural,
+    LwLook::Vivid,
+    LwLook::PixelArt,
+    LwLook::Custom,
+];
+
+/// The gallery fields a look preset covers.
+pub const LW_LOOK_FIELDS: [&str; 21] = [
+    "style",
+    "downscale",
+    "tone_map",
+    "palette",
+    "dither",
+    "dither_strength",
+    "colors",
+    "auto_levels",
+    "auto_levels_strength",
+    "shadow_gamma",
+    "floor_day",
+    "floor_night",
+    "brightness",
+    "contrast",
+    "saturation",
+    "warmth",
+    "tint",
+    "sharpen",
+    "highlight_rolloff",
+    "display_black_l",
+    "reflectance",
+];
+
+impl LwLook {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Natural => "natural",
+            Self::Vivid => "vivid",
+            Self::PixelArt => "pixel_art",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Natural => "Natural",
+            Self::Vivid => "Vivid",
+            Self::PixelArt => "Pixel art",
+            Self::Custom => "Custom",
+        }
+    }
+
+    /// The preset as a gallery (only the covered fields differ from default); `None` for `custom`.
+    pub fn tone(self) -> Option<LwGallery> {
+        let d = LwGallery::default();
+        match self {
+            Self::PixelArt => Some(d),
+            Self::Vivid => Some(LwGallery {
+                saturation: 1.3,
+                look: self,
+                ..d
+            }),
+            Self::Natural => Some(LwGallery {
+                style: LwStyle::Faithful,
+                tone_map: LwToneMap::Aces,
+                sharpen: 0.2,
+                highlight_rolloff: 0.2,
+                auto_levels_strength: 0.6,
+                look: self,
+                ..d
+            }),
+            Self::Custom => None,
+        }
+    }
+
+    /// The preset's covered fields as JSON; `None` for `custom`.
+    pub fn fields(self) -> Option<serde_json::Value> {
+        let mut v = serde_json::to_value(self.tone()?).ok()?;
+        v.as_object_mut()?
+            .retain(|k, _| LW_LOOK_FIELDS.contains(&k.as_str()));
+        Some(v)
+    }
+}
+
 impl LwGallery {
+    /// Whether every field a look covers equals `o`'s.
+    fn same_tone(&self, o: &LwGallery) -> bool {
+        let f = |g: &LwGallery| {
+            let mut v = serde_json::to_value(g).unwrap_or_default();
+            if let Some(m) = v.as_object_mut() {
+                m.retain(|k, _| LW_LOOK_FIELDS.contains(&k.as_str()));
+            }
+            v
+        };
+        f(self) == f(o)
+    }
+
+    /// Applies a look change: when `self.look` differs from `old`'s and the covered fields are
+    /// untouched (still `old`'s, or all omitted so default), the preset's fields are written.
+    /// Otherwise the fields win and `normalize_look` demotes the look.
+    pub fn choose_look(&mut self, old: &LwGallery) {
+        let untouched = self.same_tone(old) || self.same_tone(&LwGallery::default());
+        if self.look != old.look && untouched {
+            self.apply_look(self.look);
+        }
+    }
+
+    /// Writes the preset's covered fields over `self` (`custom` changes nothing).
+    pub fn apply_look(&mut self, look: LwLook) {
+        let Some(f) = look.fields() else { return };
+        if let Ok(mut v) = serde_json::to_value(*self) {
+            if let (Some(m), Some(f)) = (v.as_object_mut(), f.as_object()) {
+                m.extend(f.clone());
+                m.insert("look".into(), look.id().into());
+            }
+            if let Ok(g) = serde_json::from_value(v) {
+                *self = g;
+            }
+        }
+    }
+
+    /// A preset whose fields no longer match becomes `custom`.
+    pub fn normalize_look(&mut self) {
+        if self.look.tone().is_some_and(|t| !self.same_tone(&t)) {
+            self.look = LwLook::Custom;
+        }
+    }
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -1410,6 +1555,7 @@ impl Validate for LwSettings {
 impl Settings {
     pub(crate) fn normalize(&mut self) {
         self.fans.iter_mut().for_each(FanSettings::normalize);
+        self.living_window.gallery.normalize_look();
     }
 }
 

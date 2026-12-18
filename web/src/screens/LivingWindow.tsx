@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'preact/hooks';
 import { client } from '../lib/api';
 import { useApp } from '../lib/store';
-import { useLw, type LwSettings, type Worlds } from '../lib/lw';
+import { useLw, type Cards, type Looks, type LwSettings, type Worlds } from '../lib/lw';
 import { Skeleton } from '../components/misc';
 import { Group, Row, Toggle } from '../components/controls';
 import { Display } from './lw/Display';
 import { Light } from './lw/Light';
 import { Photos } from './lw/Photos';
 import { Status } from './lw/Status';
+import { Tools } from './lw/Tools';
 import { Worlds as WorldsGroup } from './lw/Worlds';
 
 export function LivingWindow() {
@@ -16,12 +17,14 @@ export function LivingWindow() {
   const unit = health?.hostname || 'this unit';
   const [lw, setLw] = useState<LwSettings | null>(null);
   const [worlds, setWorlds] = useState<Worlds>([]);
+  const [looks, setLooks] = useState<Looks>([]);
+  const [cards, setCards] = useState<Cards>([]);
   const ok = (caps?.api_version ?? 0) >= 2;
   const { put, err } = useLw(setLw as (v: LwSettings) => void, unit);
   useEffect(() => {
     if (!ok) return;
     void client.GET('/lw/settings').then((r) => r.data && setLw(r.data)).catch(() => {});
-    void client.GET('/lw/catalog').then((r) => r.data && setWorlds(r.data.worlds)).catch(() => {});
+    void client.GET('/lw/catalog').then((r) => r.data && (setWorlds(r.data.worlds), setLooks(r.data.looks), setCards(r.data.test_cards))).catch(() => {});
   }, [ok]);
   const p = lw && { lw, setLw: setLw as (v: LwSettings) => void, unit };
   return (
@@ -42,8 +45,9 @@ export function LivingWindow() {
             <>
               <WorldsGroup {...p} worlds={worlds} />
               <Light {...p} />
-              <Photos {...p} />
+              <Photos {...p} looks={looks} />
               <Display {...p} />
+              <Tools cards={cards} />
             </>
           )}
         </>

@@ -5,6 +5,7 @@ import { Worlds } from '../src/screens/lw/Worlds';
 import { Light } from '../src/screens/lw/Light';
 import { Photos } from '../src/screens/lw/Photos';
 import { Display } from '../src/screens/lw/Display';
+import { Tools } from '../src/screens/lw/Tools';
 import { Status, lightText, mosaicText } from '../src/screens/lw/Status';
 import { watchLw } from '../src/lib/lw';
 import { client } from '../src/lib/api';
@@ -104,4 +105,17 @@ test('lw state polls every 5 s, shared, paused while hidden, stopped on unmount'
   await vi.advanceTimersByTimeAsync(20000);
   expect(calls).toBe(3);
   expect(doc.removeEventListener).toHaveBeenCalled();
+});
+
+test('look presets, night window, clock and tools render', () => {
+  const looks = [{ id: 'natural', name: 'Natural' }, { id: 'vivid', name: 'Vivid' }, { id: 'pixel_art', name: 'Pixel art' }, { id: 'custom', name: 'Custom' }] as never;
+  const h = r(<Photos {...p(mk({}, { look: 'vivid' }))} looks={looks} />);
+  has(h, ['Natural', 'Vivid', 'Pixel art', 'Custom']);
+  expect(h).toMatch(/value="vivid"\s*checked|checked[^>]*value="vivid"|name="look"/);
+  hasNot(r(<Photos {...p()} />), ['>Natural<']);
+  const l = mk({ night: { start: '22:00', end: '06:30', brightness_pct: 20 } });
+  has(r(<Light {...p(l)} />), ['Night starts', 'Night ends', 'value="22:00"', 'Night brightness']);
+  hasNot(r(<Light {...p(mk({ night: { start: '22:00', end: '06:30', brightness_pct: 20 } }, {}, { adaptive: true }))} />), ['Night starts']);
+  has(r(<Display {...p(mk({ clock: { h12: false, lead0: true, seconds: false, colon: 'blink' }, dryer_typical_min: 45 }))} />), ['12-hour clock', 'Leading zero', 'Show seconds', 'Clock colon', 'Typical dryer run', 'value="45"']);
+  has(r(<Tools cards={[{ id: 'seam', title: 'Panel seam' }]} />), ['>Tools<', 'Panel seam', 'Show test card', 'Pause events', 'Resume events']);
 });

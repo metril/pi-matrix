@@ -170,6 +170,8 @@ pub struct Director {
     force: Option<&'static str>,
     trig_n: Option<u64>,
     paused_ctl: bool,
+    /// When a timed pause ends.
+    pause_until: Option<Instant>,
     /// Scene time spent off the weather scene, handed to its scheduler as a pause.
     away: f64,
 }
@@ -433,6 +435,7 @@ impl Director {
             force: None,
             trig_n: None,
             paused_ctl: false,
+            pause_until: None,
             away: 0.0,
         }
     }
@@ -497,7 +500,12 @@ impl Director {
                     None => self.trig_n = Some(self.trig_n.map_or(1, |n| n + 1)),
                 }
             }
-            LwControl::PauseEvents { on } => self.paused_ctl = *on,
+            LwControl::PauseEvents { on, minutes } => {
+                self.paused_ctl = *on;
+                self.pause_until = minutes
+                    .filter(|_| *on)
+                    .map(|m| now + std::time::Duration::from_secs(u64::from(m) * 60));
+            }
             // Test cards arrive through `LwMode::TestCard`.
             LwControl::TestCard { .. } => {}
         }
@@ -905,6 +913,10 @@ impl Director {
             }
         } else {
             self.away += dt;
+        }
+        if self.pause_until.is_some_and(|t| now >= t) {
+            self.paused_ctl = false;
+            self.pause_until = None;
         }
         self.weather.ctx = WeatherCtx {
             world_id: self.world,
@@ -1515,10 +1527,37 @@ mod tests {
             let i = inputs(1, true, c.map(|c| (seq, c)));
             run(d, t, wall(12, 0), &i, &AUTO);
         };
-        step(&mut d, 2, Some(LwControl::PauseEvents { on: true }));
+        step(
+            &mut d,
+            2,
+            Some(LwControl::PauseEvents {
+                on: true,
+                minutes: None,
+            }),
+        );
         assert!(d.paused_ctl);
-        step(&mut d, 3, Some(LwControl::PauseEvents { on: false }));
+        step(
+            &mut d,
+            3,
+            Some(LwControl::PauseEvents {
+                on: false,
+                minutes: None,
+            }),
+        );
         assert!(!d.paused_ctl);
+        step(
+            &mut d,
+            9,
+            Some(LwControl::PauseEvents {
+                on: true,
+                minutes: Some(1),
+            }),
+        );
+        assert!(d.paused_ctl && d.pause_until.is_some());
+        for _ in 0..620 {
+            step(&mut d, 9, None);
+        }
+        assert!(!d.paused_ctl && d.pause_until.is_none(), "timed pause ends");
         step(
             &mut d,
             4,
