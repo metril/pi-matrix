@@ -34,7 +34,8 @@ use utoipa::ToSchema;
 
 const QUEUE: usize = 64;
 const STATS_REPUBLISH: Duration = Duration::from_secs(30);
-const LIBRARY_FLUSH: Duration = Duration::from_secs(60);
+/// RPM-only changes publish at most this often.
+const FANS_RPM_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
 pub struct FullState {
@@ -266,6 +267,8 @@ struct Live {
     stats: Stats,
     stats_at: Instant,
     fans: Option<FanStatus>,
+    /// What the last `fans` event carried, and when.
+    fans_pub: (Option<FanStatus>, Instant),
     power: PowerStatus,
     display: DisplayStatus,
     lib_rev: u64,
@@ -348,6 +351,21 @@ fn stats_changed(old: &Stats, new: &Stats) -> bool {
     o != *new
 }
 
+/// Mode, percent or fault changes publish at once; RPM-only changes at most every `FANS_RPM_EVERY`.
+fn fans_publish(sent: &Option<FanStatus>, new: &Option<FanStatus>, since: Duration) -> bool {
+    let (Some(old), Some(new)) = (sent, new) else {
+        return sent != new;
+    };
+    if old == new {
+        return false;
+    }
+    let mut o = old.clone();
+    for (a, b) in o.fans.iter_mut().zip(&new.fans) {
+        a.rpm = b.rpm;
+    }
+    o != *new || since >= FANS_RPM_EVERY
+}
+
 fn power_changed(a: &PowerStatus, b: &PowerStatus) -> bool {
     (a.scale - b.scale).abs() >= 0.01
         || (a.estimate.strip_a - b.estimate.strip_a).abs() >= 0.05
@@ -370,6 +388,7 @@ impl AppState {
             stats: stats.read(),
             stats_at: Instant::now(),
             fans: fans.status(),
+            fans_pub: (fans.status(), Instant::now()),
             power: zero_power(),
             display: DisplayStatus::idle(),
             lib_rev: library.revision(),
@@ -827,8 +846,9 @@ impl AppState {
     fn refresh_fans(&self) {
         let mut l = lock(&self.live);
         let now = self.fans.status();
-        if l.fans != now {
-            l.fans = now.clone();
+        l.fans = now.clone();
+        if fans_publish(&l.fans_pub.0, &now, l.fans_pub.1.elapsed()) {
+            l.fans_pub = (now.clone(), Instant::now());
             self.publish(Event::Fans(now));
         }
     }
@@ -1145,7 +1165,6 @@ impl AppState {
         self.lw_sync();
         spawn(move || {
             let mut epoch = 0;
-            let mut flushed = Instant::now();
             let mut tz = Instant::now();
             loop {
                 {
@@ -1157,12 +1176,6 @@ impl AppState {
                     if tz.elapsed() >= Duration::from_secs(60) {
                         tz = Instant::now();
                         crate::pages::refresh_timezone();
-                    }
-                    if flushed.elapsed() >= LIBRARY_FLUSH {
-                        flushed = Instant::now();
-                        if let Err(e) = s.library.flush() {
-                            eprintln!("library: flush failed: {e}");
-                        }
                     }
                 }
                 let end = Instant::now() + period;
@@ -1179,9 +1192,6 @@ impl AppState {
 
     pub fn shutdown(&self) {
         self.stop.store(true, Relaxed);
-        if let Err(e) = self.library.flush() {
-            eprintln!("library: flush failed: {e}");
-        }
     }
 }
 
@@ -1315,6 +1325,41 @@ mod tests {
     use crate::models::Rgb;
     use std::fs;
     use std::path::Path;
+
+    fn fan_status(rpm: u32, pct: u8, fault: bool) -> Option<FanStatus> {
+        let r = crate::fanlink::FanReading {
+            mode: crate::models::FanMode::Auto,
+            percent: pct,
+            rpm,
+            fault,
+        };
+        Some(FanStatus {
+            fans: [r.clone(), r],
+        })
+    }
+
+    #[test]
+    fn fans_rpm_jitter_publishes_once_per_window() {
+        let sent = fan_status(1500, 50, false);
+        let s = Duration::from_secs;
+        // Jitter inside the window: nothing.
+        for (rpm, t) in [(1530, 1), (1470, 4), (1560, 9)] {
+            assert!(!fans_publish(&sent, &fan_status(rpm, 50, false), s(t)));
+        }
+        // After the window, a changed rpm publishes once; an unchanged one never does.
+        assert!(fans_publish(&sent, &fan_status(1560, 50, false), s(10)));
+        assert!(!fans_publish(&sent, &fan_status(1500, 50, false), s(60)));
+    }
+
+    #[test]
+    fn fans_percent_fault_and_link_publish_at_once() {
+        let sent = fan_status(1500, 50, false);
+        let z = Duration::ZERO;
+        assert!(fans_publish(&sent, &fan_status(1500, 60, false), z));
+        assert!(fans_publish(&sent, &fan_status(0, 50, true), z));
+        assert!(fans_publish(&sent, &None, z));
+        assert!(fans_publish(&None, &sent, z));
+    }
 
     #[test]
     fn stats_changed_handles_nullable_temp() {
@@ -1693,26 +1738,6 @@ mod tests {
         s.publish_frame(&f);
         assert_eq!(s.preview_frame(), f);
         s.shutdown();
-    }
-
-    #[test]
-    fn shutdown_flushes_library() {
-        let d = tempfile::tempdir().unwrap();
-        let s = mk(d.path());
-        s.library.put_page(text_page("a"), &|_| true).unwrap();
-        s.library
-            .patch_data(
-                "a",
-                crate::library::PageData {
-                    text: Some("live".into()),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        s.shutdown();
-        let again = LibraryStore::open(&d.path().join("data"));
-        let page = again.get().pages[0].clone();
-        assert!(matches!(page.kind, PageKind::Text { ref text, .. } if text == "live"));
     }
 
     #[test]
