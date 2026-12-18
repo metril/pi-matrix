@@ -1100,7 +1100,7 @@ impl LwLook {
             }),
             Self::Natural => Some(LwGallery {
                 style: LwStyle::Faithful,
-                tone_map: LwToneMap::Aces,
+                tone_map: LwToneMap::Hable,
                 sharpen: 0.2,
                 highlight_rolloff: 0.2,
                 auto_levels_strength: 0.6,
