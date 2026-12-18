@@ -733,7 +733,11 @@ impl Director {
             ),
             "gallery" => format!(
                 "{:?}{:?}{}",
-                d.images.0.get(Slot::Gallery).map(|g| g.0),
+                // The revision and the held image's identity (a re-treat keeps the revision).
+                d.images
+                    .0
+                    .get(Slot::Gallery)
+                    .map(|g| (g.0, std::sync::Arc::as_ptr(&g.1) as usize)),
                 d.images.0.gallery_opts(),
                 d.images.0.mosaic_kb()
             ),

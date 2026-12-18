@@ -1547,11 +1547,11 @@ mod tests {
             std::sync::Arc::new(quant_gallery(&f, Default::default())),
             std::sync::Arc::new(crate::lw::image::GalSrc {
                 f,
-                orig: crate::lw::image::Rgb8 {
+                orig: std::sync::Arc::new(crate::lw::image::Rgb8 {
                     w: 1,
                     h: 1,
                     px: vec![0; 3],
-                },
+                }),
             }),
         )
     }

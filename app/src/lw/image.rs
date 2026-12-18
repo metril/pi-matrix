@@ -759,7 +759,7 @@ pub type Photo = (Arc<Indexed>, Arc<GalSrc>);
 /// A gallery photo's float source and a reduced decode (to re-crop on a settings change).
 pub struct GalSrc {
     pub f: Vec<f32>,
-    pub orig: Rgb8,
+    pub orig: Arc<Rgb8>,
 }
 
 /// Longest side of the kept decode.
@@ -791,7 +791,7 @@ pub fn process_gallery(bytes: &[u8], o: LwGallery) -> Result<Option<Photo>, Stri
         img,
         Arc::new(GalSrc {
             f: src,
-            orig: shrink(s),
+            orig: Arc::new(shrink(s)),
         }),
     )))
 }
@@ -858,6 +858,8 @@ pub struct ImageStore {
     epoch: AtomicU64,
     /// Gallery settings.
     gal: Mutex<LwGallery>,
+    /// Serialises re-treats.
+    retreating: Mutex<()>,
     /// Mosaic's own settings have Ken Burns on.
     mosaic_kb: AtomicBool,
 }
@@ -1007,6 +1009,8 @@ impl ImageStore {
     /// Re-treats the held gallery photo under the current options (same revision and age),
     /// re-cropping from the kept decode.
     pub fn retreat_gallery(&self) {
+        // One at a time, each reading the options after it gets the lock: the last settings win.
+        let _one = lock(&self.retreating);
         let (epoch, src, o) = {
             let g = lock(&self.inner);
             let Some(src) = g.slots[Slot::Gallery.idx()]
@@ -1027,11 +1031,7 @@ impl ImageStore {
         let img = Arc::new(treat_src(&f, o));
         let new = Arc::new(GalSrc {
             f,
-            orig: Rgb8 {
-                w: src.orig.w,
-                h: src.orig.h,
-                px: src.orig.px.clone(),
-            },
+            orig: src.orig.clone(),
         });
         let mut g = lock(&self.inner);
         if epoch != self.epoch.load(Ordering::Relaxed) {
@@ -1443,6 +1443,63 @@ mod tests {
         assert_eq!(q(LwDither::None, 1.0), q(LwDither::Bayer, 0.0));
         assert_ne!(q(LwDither::Bayer, 1.0), q(LwDither::None, 1.0));
         assert_ne!(q(LwDither::Fs, 1.0), q(LwDither::Fs, 0.3));
+    }
+
+    #[test]
+    fn retreats_are_serialised_share_the_decode_and_change_the_image_identity() {
+        let st = Arc::new(ImageStore::default());
+        st.ingest(Slot::Gallery, 1, &gradient_png(400, 300))
+            .unwrap();
+        let before = st.get(Slot::Gallery).unwrap().1;
+        let orig = |s: &ImageStore| {
+            lock(&s.inner).slots[Slot::Gallery.idx()]
+                .as_ref()
+                .unwrap()
+                .src
+                .clone()
+                .unwrap()
+                .orig
+                .clone()
+        };
+        let o1 = orig(&st);
+        let a = LwGallery {
+            landscape: LwLandscape::Fit,
+            bar_fill: LwBarFill::Black,
+            ..LwGallery::default()
+        };
+        let last = LwGallery {
+            dither: LwDither::None,
+            ..a
+        };
+        // Racing re-treats: whichever runs last must leave the newest settings on screen.
+        let hs: Vec<_> = (0..6)
+            .map(|_| {
+                let s = st.clone();
+                std::thread::spawn(move || {
+                    s.set_gallery_opts(a);
+                    s.retreat_gallery();
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        st.set_gallery_opts(last);
+        let (s2, s3) = (st.clone(), st.clone());
+        let t = std::thread::spawn(move || s2.retreat_gallery());
+        s3.retreat_gallery();
+        t.join().unwrap();
+        let (rev, now) = st.get(Slot::Gallery).unwrap();
+        assert_eq!(rev, 1);
+        assert!(!Arc::ptr_eq(&before, &now), "a re-treat is a new image");
+        let src = lock(&st.inner).slots[Slot::Gallery.idx()]
+            .as_ref()
+            .unwrap()
+            .src
+            .clone()
+            .unwrap();
+        assert_eq!(*now, treat_src(&src.f, last));
+        assert!(Arc::ptr_eq(&o1, &orig(&st)), "the decode is shared");
     }
 
     #[test]
