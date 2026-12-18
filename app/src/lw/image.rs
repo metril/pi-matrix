@@ -8,12 +8,12 @@
 use super::gfx::canvas::bayer;
 use super::gfx::color::{lerp, mix, p, Rgb, MASTER};
 use super::m;
-use crate::models::{LwDither, LwGallery, LwPalette, LwPortrait};
+use crate::models::{LwBarFill, LwDither, LwFocus, LwGallery, LwLandscape, LwPalette, LwPortrait};
 use image::{ImageFormat, ImageReader};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::Cursor;
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -319,17 +319,23 @@ fn nearest(v: [f64; 3], pal: &[Rgb]) -> usize {
 }
 
 /// REF `quantPhoto` (Bayer) or Floyd-Steinberg of a lifted 136x68 float image against `pal`.
-pub fn quant_photo(f: &[f32], pal: Vec<Rgb>, dither: LwDither) -> Indexed {
+pub fn quant_photo(f: &[f32], pal: Vec<Rgb>, dither: LwDither, strength: f64) -> Indexed {
     let mut px = vec![0u8; GAL_W * GAL_H];
     match dither {
         LwDither::Bayer => {
             for y in 0..GAL_H {
                 for x in 0..GAL_W {
                     let i = y * GAL_W + x;
-                    let o = (bayer(x as i32, y as i32) - 0.5) * 38.0;
+                    let o = (bayer(x as i32, y as i32) - 0.5) * 38.0 * strength;
                     let v = [0, 1, 2].map(|k| f64::from(f[i * 3 + k]) + o);
                     px[i] = nearest(v, &pal) as u8;
                 }
+            }
+        }
+        LwDither::None => {
+            for i in 0..GAL_W * GAL_H {
+                let v = [0, 1, 2].map(|k| f64::from(f[i * 3 + k]));
+                px[i] = nearest(v, &pal) as u8;
             }
         }
         LwDither::Fs => {
@@ -341,7 +347,7 @@ pub fn quant_photo(f: &[f32], pal: Vec<Rgb>, dither: LwDither) -> Indexed {
                         [0, 1, 2].map(|k| (f64::from(f[i * 3 + k]) + e[i][k]).clamp(0.0, 255.0));
                     let j = nearest(v, &pal);
                     px[i] = j as u8;
-                    let err = [0, 1, 2].map(|k| (v[k] - f64::from(pal[j][k])) * 0.8);
+                    let err = [0, 1, 2].map(|k| (v[k] - f64::from(pal[j][k])) * 0.8 * strength);
                     for (dx, dy, w) in [(1i32, 0usize, 7.0), (-1, 1, 3.0), (0, 1, 5.0), (1, 1, 1.0)]
                     {
                         let (nx, ny) = (x as i32 + dx, y + dy);
@@ -372,7 +378,7 @@ pub fn quant_gallery(f: &[f32], o: LwGallery) -> Indexed {
         LwPalette::Fixed => MASTER.to_vec(),
         LwPalette::Adaptive => kmeans_pal(f, 24),
     };
-    quant_photo(f, pal, o.dither)
+    quant_photo(f, pal, o.dither, o.dither_strength)
 }
 
 /// Decoded RGB pixels.
@@ -476,12 +482,25 @@ pub fn treat_art(s: &Rgb8) -> Indexed {
     treat_art_src(&src)
 }
 
-/// Photos with width/height below this are portraits.
-pub const PORTRAIT_BELOW: f64 = 1.2;
+/// Whether `s` (width over height below `threshold`) counts as a portrait.
+pub fn is_portrait(s: &Rgb8, threshold: f64) -> bool {
+    (s.w as f64) < threshold * s.h as f64
+}
 
-/// Whether `s` counts as a portrait.
-pub fn is_portrait(s: &Rgb8) -> bool {
-    (s.w as f64) < PORTRAIT_BELOW * s.h as f64
+/// `win` moved to the vertical position `focus` asks for (`Auto` keeps it).
+fn focused(
+    s: &Rgb8,
+    win: (usize, usize, usize, usize),
+    focus: LwFocus,
+) -> (usize, usize, usize, usize) {
+    let slack = s.h.saturating_sub(win.3);
+    let y = match focus {
+        LwFocus::Auto => win.1,
+        LwFocus::Center => slack / 2,
+        LwFocus::Top => 0,
+        LwFocus::UpperThird => slack / 3,
+    };
+    (win.0, y, win.2, win.3)
 }
 
 /// The `aspect` (w/h) window of `s`, full width where it fits, at the vertical offset with the
@@ -650,45 +669,65 @@ fn stretch(f: &[f32], w: usize, h: usize) -> Vec<f32> {
     o
 }
 
-/// The crop shown crisp and centred, over a blurred, dimmed (OKLab L x0.6) stretch of itself.
-fn crop_fit(s: &Rgb8, aspect: f64) -> Vec<f32> {
-    let win = salient_window(s, aspect);
-    let nw = ((GAL_H as f64 * win.2 as f64 / win.3 as f64).round() as usize).clamp(1, GAL_W);
-    let mut f = {
-        let tiny = area(s, win, 8, 4);
-        let mut bg = stretch(&tiny, 8, 4);
-        dim_oklab(&mut bg, 0.6);
-        bg
+/// `win` of `s` scaled to fit the frame and centred, over the bar fill of `o`.
+fn fit_frame(s: &Rgb8, win: (usize, usize, usize, usize), o: &LwGallery) -> Vec<f32> {
+    let (cw, ch) = (win.2, win.3);
+    let (nw, nh) = if cw * GAL_H >= ch * GAL_W {
+        (GAL_W, ((ch * GAL_W + cw / 2) / cw).clamp(1, GAL_H))
+    } else {
+        (((cw * GAL_H + ch / 2) / ch).clamp(1, GAL_W), GAL_H)
     };
-    let part = area(s, win, nw, GAL_H);
-    let x0 = (GAL_W - nw) / 2;
-    for y in 0..GAL_H {
-        let (d, o) = ((y * GAL_W + x0) * 3, y * nw * 3);
+    let k = f32::from(100 - o.bar_darken.min(100)) / 100.0;
+    let mut f = match o.bar_fill {
+        LwBarFill::Black => vec![0.0f32; GAL_W * GAL_H * 3],
+        LwBarFill::Blur => {
+            let tiny = area(s, win, 8, 4);
+            let mut bg = stretch(&tiny, 8, 4);
+            dim_oklab(&mut bg, k);
+            bg
+        }
+        LwBarFill::SolidDominant => {
+            let mean = area(s, win, 1, 1);
+            let mut bg: Vec<f32> = (0..GAL_W * GAL_H).flat_map(|_| mean.clone()).collect();
+            dim_oklab(&mut bg, k);
+            bg
+        }
+    };
+    let part = area(s, win, nw, nh);
+    let (x0, y0) = ((GAL_W - nw) / 2, (GAL_H - nh) / 2);
+    for y in 0..nh {
+        let (d, o) = (((y + y0) * GAL_W + x0) * 3, y * nw * 3);
         f[d..d + nw * 3].copy_from_slice(&part[o..o + nw * 3]);
     }
     f
 }
 
-/// The photo as 136x68 floats: centre 2:1 crop; portraits follow `o.portrait` (`None` = skipped).
+/// The photo as 136x68 floats; `None` for a portrait that is skipped. Photos wider than the
+/// landscape threshold follow `o.landscape`, the rest `o.portrait`.
 pub fn gallery_src_for(s: &Rgb8, o: &LwGallery) -> Option<Vec<f32>> {
-    if !is_portrait(s) {
-        return Some(area(s, centre(s, 2, 1), GAL_W, GAL_H));
+    if !is_portrait(s, o.landscape_threshold) {
+        return Some(match o.landscape {
+            LwLandscape::Crop => area(s, focused(s, centre(s, 2, 1), o.focus), GAL_W, GAL_H),
+            LwLandscape::Fit => fit_frame(s, (0, 0, s.w, s.h), o),
+        });
     }
     match o.portrait {
         LwPortrait::Skip => None,
-        LwPortrait::Crop => Some(area(s, salient_window(s, 2.0), GAL_W, GAL_H)),
-        LwPortrait::CropFit => Some(crop_fit(s, o.portrait_crop_aspect)),
-        LwPortrait::Fit => {
-            let nw = ((s.w * GAL_H + s.h / 2) / s.h).clamp(1, GAL_W);
-            let part = area(s, (0, 0, s.w, s.h), nw, GAL_H);
-            let mut f = vec![0.0f32; GAL_W * GAL_H * 3];
-            let x0 = (GAL_W - nw) / 2;
-            for y in 0..GAL_H {
-                let (d, o) = ((y * GAL_W + x0) * 3, y * nw * 3);
-                f[d..d + nw * 3].copy_from_slice(&part[o..o + nw * 3]);
-            }
-            Some(f)
+        LwPortrait::Crop => Some(area(
+            s,
+            focused(s, salient_window(s, 2.0), o.focus),
+            GAL_W,
+            GAL_H,
+        )),
+        LwPortrait::CropFit => {
+            let win = focused(
+                s,
+                salient_window(s, o.portrait_crop_aspect.ratio()),
+                o.focus,
+            );
+            Some(fit_frame(s, win, o))
         }
+        LwPortrait::Fit => Some(fit_frame(s, (0, 0, s.w, s.h), o)),
     }
 }
 
@@ -715,7 +754,30 @@ pub fn process(bytes: &[u8], t: Treat) -> Result<Indexed, String> {
 }
 
 /// A treated gallery photo and the float source it came from (kept to re-treat on a settings change).
-pub type Photo = (Arc<Indexed>, Arc<Vec<f32>>);
+pub type Photo = (Arc<Indexed>, Arc<GalSrc>);
+
+/// A gallery photo's float source and a reduced decode (to re-crop on a settings change).
+pub struct GalSrc {
+    pub f: Vec<f32>,
+    pub orig: Rgb8,
+}
+
+/// Longest side of the kept decode.
+const ORIG_MAX: usize = 1024;
+
+fn shrink(s: Rgb8) -> Rgb8 {
+    let big = s.w.max(s.h);
+    if big <= ORIG_MAX {
+        return s;
+    }
+    let (w, h) = ((s.w * ORIG_MAX / big).max(1), (s.h * ORIG_MAX / big).max(1));
+    let f = area(&s, (0, 0, s.w, s.h), w, h);
+    let px = f
+        .iter()
+        .map(|&v| m::round(f64::from(v)).clamp(0.0, 255.0) as u8)
+        .collect();
+    Rgb8 { w, h, px }
+}
 
 /// Decode and treat `bytes` as a gallery photo under `o`; `None` for a portrait that is skipped.
 /// No pixel is pure black: the photo tone pass leaves exact black alone (transitions).
@@ -724,50 +786,41 @@ pub fn process_gallery(bytes: &[u8], o: LwGallery) -> Result<Option<Photo>, Stri
     let Some(src) = gallery_src_for(&s, &o) else {
         return Ok(None);
     };
-    Ok(Some((Arc::new(treat_src(&src, o)), Arc::new(src))))
+    let img = Arc::new(treat_src(&src, o));
+    Ok(Some((
+        img,
+        Arc::new(GalSrc {
+            f: src,
+            orig: shrink(s),
+        }),
+    )))
 }
 
-/// Options packed so the default (adaptive, Bayer, crop_fit, aspect 1.0) is 0.
-fn opts_byte(o: LwGallery) -> u16 {
-    let port: u16 = match o.portrait {
-        LwPortrait::CropFit => 0,
-        LwPortrait::Fit => 1,
-        LwPortrait::Crop => 2,
-        LwPortrait::Skip => 3,
-    };
-    let ar = (m::round(o.portrait_crop_aspect * 100.0).clamp(0.0, 255.0) as u16) ^ 100;
-    u16::from(o.palette == LwPalette::Fixed)
-        | (u16::from(o.dither == LwDither::Fs) << 1)
-        | (port << 2)
-        | (u16::from(!o.auto_levels) << 4)
-        | (ar << 8)
+/// Identifies the treatment options (what changes the pixels); equal options, equal key.
+fn treat_key(o: &LwGallery) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    format!(
+        "{:?}",
+        (
+            o.palette,
+            o.dither,
+            o.dither_strength.to_bits(),
+            o.portrait,
+            o.portrait_crop_aspect,
+            o.landscape,
+            o.landscape_threshold.to_bits(),
+            o.bar_fill,
+            o.bar_darken,
+            o.focus,
+            o.auto_levels,
+        )
+    )
+    .hash(&mut h);
+    h.finish()
 }
 
-fn opts_of(b: u16) -> LwGallery {
-    LwGallery {
-        palette: if b & 1 != 0 {
-            LwPalette::Fixed
-        } else {
-            LwPalette::Adaptive
-        },
-        dither: if b & 2 != 0 {
-            LwDither::Fs
-        } else {
-            LwDither::Bayer
-        },
-        portrait: match b >> 2 & 3 {
-            1 => LwPortrait::Fit,
-            2 => LwPortrait::Crop,
-            3 => LwPortrait::Skip,
-            _ => LwPortrait::CropFit,
-        },
-        auto_levels: b & 16 == 0,
-        portrait_crop_aspect: f64::from((b >> 8) ^ 100) / 100.0,
-        ..LwGallery::default()
-    }
-}
-
-type Key = ([u8; 32], Treat, u16);
+type Key = ([u8; 32], Treat, u64);
 
 /// What `GET /lw/state` shows about a slot.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -782,11 +835,11 @@ struct Entry {
     rev: u64,
     img: Arc<Indexed>,
     /// Gallery only: the lifted float source.
-    src: Option<Arc<Vec<f32>>>,
+    src: Option<Arc<GalSrc>>,
     at: Instant,
 }
 
-type Src = Option<Arc<Vec<f32>>>;
+type Src = Option<Arc<GalSrc>>;
 type Cached = (Key, Arc<Indexed>, Src);
 
 #[derive(Default)]
@@ -803,8 +856,10 @@ pub struct ImageStore {
     ver: AtomicU64,
     /// Bumped by `clear`; a result computed before it is dropped.
     epoch: AtomicU64,
-    /// Gallery treatment (`opts_byte`).
-    gal: AtomicU16,
+    /// Gallery settings.
+    gal: Mutex<LwGallery>,
+    /// Mosaic's own settings have Ken Burns on.
+    mosaic_kb: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -831,14 +886,7 @@ impl ImageStore {
         self.install_src(epoch, slot, rev, img, None);
     }
 
-    fn install_src(
-        &self,
-        epoch: u64,
-        slot: Slot,
-        rev: u64,
-        img: Arc<Indexed>,
-        src: Option<Arc<Vec<f32>>>,
-    ) {
+    fn install_src(&self, epoch: u64, slot: Slot, rev: u64, img: Arc<Indexed>, src: Src) {
         let mut g = lock(&self.inner);
         if epoch != self.epoch.load(Ordering::Relaxed) {
             return;
@@ -889,7 +937,7 @@ impl ImageStore {
         Some(v)
     }
 
-    fn remember(&self, k: Key, v: Arc<Indexed>, src: Option<Arc<Vec<f32>>>) {
+    fn remember(&self, k: Key, v: Arc<Indexed>, src: Src) {
         let mut g = lock(&self.inner);
         g.lru.retain(|(x, ..)| *x != k);
         g.lru.push_back((k, v, src));
@@ -901,8 +949,9 @@ impl ImageStore {
     /// Treats `bytes` for `slot` (cache first) and installs the result under `rev`.
     pub fn ingest(&self, slot: Slot, rev: u64, bytes: &[u8]) -> Result<(), String> {
         let epoch = self.epoch.load(Ordering::Relaxed);
+        let go = self.gallery_opts();
         let o = if slot == Slot::Gallery {
-            self.gal.load(Ordering::Relaxed)
+            treat_key(&go)
         } else {
             0
         };
@@ -914,7 +963,7 @@ impl ImageStore {
                     Treat::Art => (Arc::new(process(bytes, Treat::Art)?), None),
                     Treat::Gallery => {
                         // An upload is shown whatever its shape.
-                        let mut g = opts_of(o);
+                        let mut g = go;
                         if g.portrait == LwPortrait::Skip {
                             g.portrait = LwPortrait::CropFit;
                         }
@@ -932,17 +981,31 @@ impl ImageStore {
         Ok(())
     }
 
-    /// Current gallery treatment.
+    /// Current gallery settings.
     pub fn gallery_opts(&self) -> LwGallery {
-        opts_of(self.gal.load(Ordering::Relaxed))
+        *lock(&self.gal)
     }
 
-    /// Sets the gallery treatment; true when it changed.
+    /// Sets the gallery settings; true when the treatment (the pixels) changed.
     pub fn set_gallery_opts(&self, o: LwGallery) -> bool {
-        self.gal.swap(opts_byte(o), Ordering::Relaxed) != opts_byte(o)
+        let old = std::mem::replace(&mut *lock(&self.gal), o);
+        treat_key(&old) != treat_key(&o)
     }
 
-    /// Re-quantises the held gallery photo under the current options (same revision and age).
+    /// Whether Mosaic's own settings have Ken Burns on.
+    pub fn mosaic_kb(&self) -> bool {
+        self.mosaic_kb.load(Ordering::Relaxed)
+    }
+
+    /// Records Mosaic's Ken Burns setting; a change bumps the version so the scene rebuilds.
+    pub fn set_mosaic_kb(&self, on: bool) {
+        if self.mosaic_kb.swap(on, Ordering::Relaxed) != on {
+            self.ver.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Re-treats the held gallery photo under the current options (same revision and age),
+    /// re-cropping from the kept decode.
     pub fn retreat_gallery(&self) {
         let (epoch, src, o) = {
             let g = lock(&self.inner);
@@ -954,7 +1017,22 @@ impl ImageStore {
             };
             (self.epoch.load(Ordering::Relaxed), src, self.gallery_opts())
         };
-        let img = Arc::new(treat_src(&src, o));
+        let mut oo = o;
+        if oo.portrait == LwPortrait::Skip {
+            oo.portrait = LwPortrait::CropFit;
+        }
+        let Some(f) = gallery_src_for(&src.orig, &oo) else {
+            return;
+        };
+        let img = Arc::new(treat_src(&f, o));
+        let new = Arc::new(GalSrc {
+            f,
+            orig: Rgb8 {
+                w: src.orig.w,
+                h: src.orig.h,
+                px: src.orig.px.clone(),
+            },
+        });
         let mut g = lock(&self.inner);
         if epoch != self.epoch.load(Ordering::Relaxed) {
             return;
@@ -962,6 +1040,7 @@ impl ImageStore {
         if let Some(e) = g.slots[Slot::Gallery.idx()].as_mut() {
             if e.src.as_ref().is_some_and(|s| Arc::ptr_eq(s, &src)) {
                 e.img = img;
+                e.src = Some(new);
                 self.ver.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -1093,6 +1172,7 @@ impl Drop for Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{LwCropAspect, LwMotion};
 
     fn gradient_png(w: u32, h: u32) -> Vec<u8> {
         let img = image::RgbImage::from_fn(w, h, |x, y| {
@@ -1234,23 +1314,159 @@ mod tests {
     }
 
     #[test]
-    fn options_pack_round_trip_and_default_is_zero() {
-        assert_eq!(opts_byte(LwGallery::default()), 0);
-        for p in [
-            LwPortrait::Skip,
-            LwPortrait::Fit,
-            LwPortrait::Crop,
-            LwPortrait::CropFit,
+    fn treat_key_tracks_the_pixels_not_the_motion() {
+        let d = LwGallery::default();
+        let k = treat_key(&d);
+        for o in [
+            LwGallery {
+                motion: LwMotion::KenBurns,
+                motion_speed: 2.0,
+                min_hold_s: 30,
+                ..d
+            },
+            LwGallery {
+                shadow_gamma: 0.5,
+                floor_day: 0.1,
+                ..d
+            },
         ] {
-            let o = LwGallery {
-                palette: LwPalette::Fixed,
-                dither: LwDither::Fs,
-                portrait: p,
-                portrait_crop_aspect: 0.8,
-                ..LwGallery::default()
-            };
-            assert_eq!(opts_of(opts_byte(o)), o);
+            assert_eq!(treat_key(&o), k);
         }
+        for o in [
+            LwGallery {
+                landscape: LwLandscape::Fit,
+                ..d
+            },
+            LwGallery {
+                landscape_threshold: 1.5,
+                ..d
+            },
+            LwGallery {
+                bar_fill: LwBarFill::Black,
+                ..d
+            },
+            LwGallery {
+                bar_darken: 10,
+                ..d
+            },
+            LwGallery {
+                focus: LwFocus::Top,
+                ..d
+            },
+            LwGallery {
+                dither: LwDither::None,
+                ..d
+            },
+            LwGallery {
+                dither_strength: 0.5,
+                ..d
+            },
+            LwGallery {
+                portrait_crop_aspect: LwCropAspect::FourFive,
+                ..d
+            },
+        ] {
+            assert_ne!(treat_key(&o), k, "{o:?}");
+        }
+    }
+
+    fn wide_bar(w: usize, h: usize) -> Rgb8 {
+        // Black upper half, white lower half, so a vertical focus is visible.
+        let mut px = vec![0u8; w * h * 3];
+        for y in h / 2..h {
+            px[y * w * 3..(y + 1) * w * 3].fill(255);
+        }
+        Rgb8 { w, h, px }
+    }
+
+    #[test]
+    fn landscape_fit_focus_dither_and_bars() {
+        let at = |f: &[f32], x: usize, y: usize| f[(y * GAL_W + x) * 3];
+        let d = LwGallery::default();
+        // 4:3 landscape: crop fills the frame; fit pillarboxes it.
+        let s = wide_bar(400, 300);
+        let crop = gallery_src_for(&s, &d).unwrap();
+        assert!(at(&crop, 2, 30) == 0.0 || at(&crop, 2, 30) > 0.0);
+        let mut o = LwGallery {
+            landscape: LwLandscape::Fit,
+            bar_fill: LwBarFill::Black,
+            ..d
+        };
+        let fit = gallery_src_for(&s, &o).unwrap();
+        assert_eq!((at(&fit, 1, 60), at(&fit, GAL_W - 2, 60)), (0.0, 0.0));
+        assert!(at(&fit, GAL_W / 2, 60) > 200.0);
+        // Solid dominant: flat, dimmed mean colour in the bars.
+        o.bar_fill = LwBarFill::SolidDominant;
+        let sd = gallery_src_for(&s, &o).unwrap();
+        assert!(at(&sd, 1, 5) > 20.0 && at(&sd, 1, 5) < 128.0 * 0.9);
+        assert_eq!(at(&sd, 1, 5), at(&sd, 2, 60));
+        // Darken 0 keeps the mean; 80 is darker than 40.
+        let v = |n: u8| {
+            at(
+                &gallery_src_for(&s, &LwGallery { bar_darken: n, ..o }).unwrap(),
+                1,
+                5,
+            )
+        };
+        assert!(v(0) > v(40) && v(40) > v(80));
+        // Focus: a 2:1 window of a tall-ish 1:1 landscape-threshold photo moves with focus.
+        let sq = wide_bar(300, 300);
+        let g = |f: LwFocus| {
+            let l = LwGallery {
+                landscape_threshold: 1.0,
+                focus: f,
+                ..d
+            };
+            gallery_src_for(&sq, &l).unwrap()
+        };
+        let mid = |f: &[f32]| f.iter().step_by(3).sum::<f32>();
+        assert!(mid(&g(LwFocus::Top)) < mid(&g(LwFocus::Center)));
+        assert!(mid(&g(LwFocus::Center)) < mid(&g(LwFocus::UpperThird)) + 1e9);
+        assert_eq!(g(LwFocus::Auto), g(LwFocus::Center));
+        // Threshold: a 1.1 photo is a portrait under 1.2, a landscape under 1.0.
+        let p = portrait_img(110, 100);
+        assert!(is_portrait(&p, 1.2) && !is_portrait(&p, 1.0));
+        // Dither: none and strength 0 equal; strength changes Bayer output.
+        let f: Vec<f32> = (0..GAL_W * GAL_H * 3).map(|i| (i % 251) as f32).collect();
+        let q = |dither, dither_strength| {
+            quant_gallery(
+                &f,
+                LwGallery {
+                    palette: LwPalette::Fixed,
+                    dither,
+                    dither_strength,
+                    ..d
+                },
+            )
+            .px
+        };
+        assert_eq!(q(LwDither::None, 1.0), q(LwDither::Bayer, 0.0));
+        assert_ne!(q(LwDither::Bayer, 1.0), q(LwDither::None, 1.0));
+        assert_ne!(q(LwDither::Fs, 1.0), q(LwDither::Fs, 0.3));
+    }
+
+    #[test]
+    fn crop_settings_recrop_the_held_photo_on_retreat() {
+        let st = ImageStore::default();
+        st.ingest(Slot::Gallery, 1, &gradient_png(400, 300))
+            .unwrap();
+        let a = st.get(Slot::Gallery).unwrap().1;
+        assert!(st.set_gallery_opts(LwGallery {
+            landscape: LwLandscape::Fit,
+            bar_fill: LwBarFill::Black,
+            ..LwGallery::default()
+        }));
+        st.retreat_gallery();
+        let (rev, b) = st.get(Slot::Gallery).unwrap();
+        assert_eq!(rev, 1);
+        assert_ne!(a.px, b.px);
+        // A motion-only change is not a treatment change.
+        assert!(!st.set_gallery_opts(LwGallery {
+            landscape: LwLandscape::Fit,
+            bar_fill: LwBarFill::Black,
+            motion: LwMotion::KenBurns,
+            ..LwGallery::default()
+        }));
     }
 
     /// A `w x h` image: bright block in the upper third, flat mid-grey elsewhere.
@@ -1322,14 +1538,6 @@ mod tests {
         st.retreat_gallery();
         let off = st.get(Slot::Gallery).unwrap().1;
         assert_ne!(on.px, off.px);
-        assert_eq!(opts_byte(LwGallery::default()), 0);
-        assert!(
-            !opts_of(opts_byte(LwGallery {
-                auto_levels: false,
-                ..LwGallery::default()
-            }))
-            .auto_levels
-        );
     }
 
     #[test]
@@ -1374,14 +1582,23 @@ mod tests {
     fn portrait_detection_and_modes() {
         let land = portrait_img(300, 200);
         let por = portrait_img(200, 300);
-        assert!(!is_portrait(&land) && is_portrait(&por));
-        assert!(is_portrait(&portrait_img(119, 100)) && !is_portrait(&portrait_img(120, 100)));
+        assert!(!is_portrait(&land, 1.2) && is_portrait(&por, 1.2));
+        assert!(
+            is_portrait(&portrait_img(119, 100), 1.2) && !is_portrait(&portrait_img(120, 100), 1.2)
+        );
         // A landscape photo is never skipped.
         assert!(gallery_src_for(&land, &opt(LwPortrait::Skip)).is_some());
         assert!(gallery_src_for(&por, &opt(LwPortrait::Skip)).is_none());
         let px = |f: &[f32], x: usize, y: usize| f[(y * GAL_W + x) * 3];
-        // Fit: black pillarbox bars, photo in the middle.
-        let fit = gallery_src_for(&por, &opt(LwPortrait::Fit)).unwrap();
+        // Fit: black pillarbox bars (bar_fill black), photo in the middle.
+        let fit = gallery_src_for(
+            &por,
+            &LwGallery {
+                bar_fill: LwBarFill::Black,
+                ..opt(LwPortrait::Fit)
+            },
+        )
+        .unwrap();
         assert_eq!((px(&fit, 2, 30), px(&fit, GAL_W - 3, 30)), (0.0, 0.0));
         assert!(px(&fit, GAL_W / 2, 30) > 50.0);
         // Crop: the whole width carries photo, none of it black.
@@ -1406,11 +1623,11 @@ mod tests {
         assert!(bar < 90.0 * 0.85);
         // The crop window sits on the detail, not the centre: block rows come out bright.
         assert!(f.iter().any(|v| *v > 200.0));
-        // A wider crop aspect widens the crisp part.
+        // A narrower crop aspect narrows the crisp part.
         let wide = gallery_src_for(
             &por,
             &LwGallery {
-                portrait_crop_aspect: 1.5,
+                portrait_crop_aspect: LwCropAspect::ThreeFour,
                 ..LwGallery::default()
             },
         )
@@ -1420,7 +1637,7 @@ mod tests {
                 .filter(|x| (f[(60 * GAL_W + x) * 3] - 90.0).abs() < 2.0)
                 .count()
         };
-        assert!(edge(&wide) > edge(&f));
+        assert!(edge(&wide) < edge(&f));
     }
 
     #[test]

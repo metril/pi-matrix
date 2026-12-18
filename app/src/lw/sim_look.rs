@@ -203,6 +203,7 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
                     quant_gallery(&f, o)
                 }),
                 photo,
+                mo: Default::default(),
             })
         }
         "energy" => {

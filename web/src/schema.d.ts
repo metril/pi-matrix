@@ -105,6 +105,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/lw/gallery/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["post_gallery_reset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/lw/images/{slot}": {
         parameters: {
             query?: never;
@@ -883,6 +899,11 @@ export interface components {
              */
             lux: number | null;
         };
+        /**
+         * @description How the bars around a fitted photo are filled.
+         * @enum {string}
+         */
+        LwBarFill: "blur" | "solid_dominant" | "black";
         LwCalEvent: {
             /** @default false */
             all_day: boolean;
@@ -976,8 +997,13 @@ export interface components {
             /** @enum {string} */
             action: "release";
         };
+        /**
+         * @description Width over height of the `crop_fit` crop. Reads the old numeric values (nearest choice).
+         * @enum {string}
+         */
+        LwCropAspect: "1:1" | "4:5" | "3:4";
         /** @enum {string} */
-        LwDither: "bayer" | "fs";
+        LwDither: "bayer" | "floyd_steinberg" | "none";
         LwDryer: {
             /** @default null */
             running: boolean | null;
@@ -1047,6 +1073,11 @@ export interface components {
              */
             spread: number;
         };
+        /**
+         * @description Where a crop window sits vertically.
+         * @enum {string}
+         */
+        LwFocus: "auto" | "center" | "top" | "upper_third";
         /** @description Gallery treatment (captions are never drawn). */
         LwGallery: {
             /**
@@ -1054,8 +1085,25 @@ export interface components {
              * @default true
              */
             auto_levels: boolean;
+            /**
+             * Format: int32
+             * @description How much the bar fill is darkened (0-80 %, default 40).
+             * @default 40
+             */
+            bar_darken: number;
+            /**
+             * @description Fill of the bars around a fitted photo.
+             * @default blur
+             */
+            bar_fill: components["schemas"]["LwBarFill"];
             /** @default bayer */
             dither: components["schemas"]["LwDither"];
+            /**
+             * Format: double
+             * @description Dither strength (0-1, default 1).
+             * @default 1
+             */
+            dither_strength: number;
             /**
              * Format: double
              * @description Lightness floor by day (OKLab L, 0-0.6, default 0.40).
@@ -1068,6 +1116,39 @@ export interface components {
              * @default 0.2
              */
             floor_night: number;
+            /**
+             * @description Vertical crop focus.
+             * @default auto
+             */
+            focus: components["schemas"]["LwFocus"];
+            /**
+             * @description Landscape photos: centre crop to 2:1, or fit whole.
+             * @default crop
+             */
+            landscape: components["schemas"]["LwLandscape"];
+            /**
+             * Format: double
+             * @description Photos wider than this (width over height) are landscape (1.0-2.0, default 1.2).
+             * @default 1.2
+             */
+            landscape_threshold: number;
+            /**
+             * Format: int32
+             * @description Minimum seconds a photo stays up; a sooner Mosaic switch keeps it (0-3600, 0 = synced).
+             * @default 0
+             */
+            min_hold_s: number;
+            /**
+             * @description Photo drift.
+             * @default off
+             */
+            motion: components["schemas"]["LwMotion"];
+            /**
+             * Format: double
+             * @description Drift speed (0.25-4, default 1).
+             * @default 1
+             */
+            motion_speed: number;
             /** @default adaptive */
             palette: components["schemas"]["LwPalette"];
             /**
@@ -1076,11 +1157,10 @@ export interface components {
              */
             portrait: components["schemas"]["LwPortrait"];
             /**
-             * Format: double
-             * @description Width over height of the `crop_fit` crop (0.75-1.5, default 1.0).
-             * @default 1
+             * @description Width over height of the `crop_fit` crop.
+             * @default 1:1
              */
-            portrait_crop_aspect: number;
+            portrait_crop_aspect: components["schemas"]["LwCropAspect"];
             /**
              * Format: double
              * @description Shadow-lift exponent (0.4-1.0, default 0.85; lower lifts shadows more).
@@ -1173,6 +1253,11 @@ export interface components {
             now_playing?: components["schemas"]["LwImageInfo"] | null;
             printer?: components["schemas"]["LwImageInfo"] | null;
         };
+        /**
+         * @description What the Gallery does with a landscape photo.
+         * @enum {string}
+         */
+        LwLandscape: "crop" | "fit";
         LwLeak: {
             /** @default  */
             label: string;
@@ -1263,6 +1348,11 @@ export interface components {
             /** @description `connecting|connected|backoff|auth_failed|group_not_found|group_full|origin_refused`. */
             state: string;
         };
+        /**
+         * @description Whether the Gallery photo drifts.
+         * @enum {string}
+         */
+        LwMotion: "off" | "ken_burns" | "follow_mosaic";
         LwNight: {
             /**
              * Format: int32
@@ -1446,12 +1536,21 @@ export interface components {
              * @description Gallery treatment. Omitted from settings.json while default.
              * @default {
              *       "auto_levels": true,
+             *       "bar_darken": 40,
+             *       "bar_fill": "blur",
              *       "dither": "bayer",
+             *       "dither_strength": 1,
              *       "floor_day": 0.4,
              *       "floor_night": 0.2,
+             *       "focus": "auto",
+             *       "landscape": "crop",
+             *       "landscape_threshold": 1.2,
+             *       "min_hold_s": 0,
+             *       "motion": "off",
+             *       "motion_speed": 1,
              *       "palette": "adaptive",
              *       "portrait": "crop_fit",
-             *       "portrait_crop_aspect": 1,
+             *       "portrait_crop_aspect": "1:1",
              *       "shadow_gamma": 0.85
              *     }
              */
@@ -2672,6 +2771,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FieldError"];
+                };
+            };
+        };
+    };
+    post_gallery_reset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LwSettings"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

@@ -274,9 +274,14 @@ function MosaicGallery({ unit }: { unit: string }) {
     } catch { setErr(errorText('generic', 'network', unit)); }
     setBusy(false);
   };
-  const setN = (k: 'shadow_gamma' | 'floor_day' | 'floor_night' | 'portrait_crop_aspect', v: string) => {
+  type G = LwSettings['gallery'];
+  const setN = (k: 'shadow_gamma' | 'floor_day' | 'floor_night' | 'landscape_threshold' | 'bar_darken' | 'dither_strength' | 'min_hold_s' | 'motion_speed', v: string) => {
     const n = Number(v);
     if (v.trim() !== '' && Number.isFinite(n) && n !== lw.gallery[k]) void setG({ [k]: n });
+  };
+  const reset = async () => {
+    const r = await client.POST('/lw/gallery/reset');
+    if (r.data) { setLw(r.data); st.set({ toast: 'Gallery defaults restored' }); } else setErr(errorText('generic', r.response.status, unit));
   };
   const setG = async (g: Partial<LwSettings['gallery']>) => {
     const r = await putLw({ gallery: { ...lw.gallery, ...g } });
@@ -301,18 +306,49 @@ function MosaicGallery({ unit }: { unit: string }) {
         <Select label="Portrait photos" value={lw.gallery.portrait} onChange={(e) => void setG({ portrait: e.currentTarget.value as 'crop_fit' | 'skip' | 'fit' | 'crop' })} helper="Crop and fit: a square crop over a blurred copy. Skip keeps the last landscape photo.">
           <option value="crop_fit">Crop and fit</option>
           <option value="skip">Skip</option>
-          <option value="fit">Fit with black bars</option>
+          <option value="fit">Fit with bars</option>
           <option value="crop">Wide crop</option>
         </Select>
-        <TextField label="Portrait crop shape" type="number" inputMode="decimal" step={0.05} min={0.75} max={1.5} value={lw.gallery.portrait_crop_aspect} onChange={(e) => setN('portrait_crop_aspect', e.currentTarget.value)} helper="Width over height of the crisp part (0.75 to 1.5)." />
+        <Select label="Portrait crop shape" value={lw.gallery.portrait_crop_aspect} onChange={(e) => void setG({ portrait_crop_aspect: e.currentTarget.value as G['portrait_crop_aspect'] })} helper="Width over height of the crisp part.">
+          <option value="1:1">1:1</option>
+          <option value="4:5">4:5</option>
+          <option value="3:4">3:4</option>
+        </Select>
+        <Select label="Landscape photos" value={lw.gallery.landscape} onChange={(e) => void setG({ landscape: e.currentTarget.value as G['landscape'] })} helper="Crop fills the panel with a 2:1 slice; fit shows the whole photo with bars.">
+          <option value="crop">Crop to 2:1</option>
+          <option value="fit">Fit whole photo</option>
+        </Select>
+        <TextField label="Landscape threshold" type="number" inputMode="decimal" step={0.05} min={1} max={2} value={lw.gallery.landscape_threshold} onChange={(e) => setN('landscape_threshold', e.currentTarget.value)} helper="Photos wider than this (width over height) count as landscape (1 to 2)." />
+        <Select label="Bar fill" value={lw.gallery.bar_fill} onChange={(e) => void setG({ bar_fill: e.currentTarget.value as G['bar_fill'] })}>
+          <option value="blur">Blurred copy</option>
+          <option value="solid_dominant">Dominant colour</option>
+          <option value="black">Black</option>
+        </Select>
+        <TextField label="Bar darkening" type="number" inputMode="numeric" step={1} min={0} max={80} value={lw.gallery.bar_darken} onChange={(e) => setN('bar_darken', e.currentTarget.value)} helper="Percent (0 to 80)." />
+        <Select label="Crop focus" value={lw.gallery.focus} onChange={(e) => void setG({ focus: e.currentTarget.value as G['focus'] })} helper="Auto follows the detail in portraits and centres landscapes.">
+          <option value="auto">Auto</option>
+          <option value="center">Centre</option>
+          <option value="top">Top</option>
+          <option value="upper_third">Upper third</option>
+        </Select>
+        <Select label="Photo motion" value={lw.gallery.motion} onChange={(e) => void setG({ motion: e.currentTarget.value as G['motion'] })} helper="Off keeps the photo still. Follow Mosaic drifts only while Mosaic has Ken Burns on.">
+          <option value="off">Off</option>
+          <option value="ken_burns">Ken Burns</option>
+          <option value="follow_mosaic">Follow Mosaic</option>
+        </Select>
+        <TextField label="Motion speed" type="number" inputMode="decimal" step={0.05} min={0.25} max={4} value={lw.gallery.motion_speed} onChange={(e) => setN('motion_speed', e.currentTarget.value)} helper="0.25 to 4." />
+        <TextField label="Minimum hold" type="number" inputMode="numeric" step={1} min={0} max={3600} value={lw.gallery.min_hold_s} onChange={(e) => setN('min_hold_s', e.currentTarget.value)} helper="Seconds a photo stays up; a sooner Mosaic switch keeps it. 0 follows Mosaic exactly." />
         <Row label="Photo auto contrast"><Toggle label="Photo auto contrast" checked={lw.gallery.auto_levels} onChange={(a) => void setG({ auto_levels: a })} /></Row>
         <TextField label="Photo shadow lift" type="number" inputMode="decimal" step={0.05} min={0.4} max={1} value={lw.gallery.shadow_gamma} onChange={(e) => setN('shadow_gamma', e.currentTarget.value)} helper="Lower brightens shadows more (0.4 to 1)." />
         <TextField label="Photo floor, day" type="number" inputMode="decimal" step={0.01} min={0} max={0.6} value={lw.gallery.floor_day} onChange={(e) => setN('floor_day', e.currentTarget.value)} helper="Darkest level of a photo by day (0 to 0.6)." />
         <TextField label="Photo floor, night" type="number" inputMode="decimal" step={0.01} min={0} max={0.6} value={lw.gallery.floor_night} onChange={(e) => setN('floor_night', e.currentTarget.value)} />
-        <Select label="Gallery dither" value={lw.gallery.dither} onChange={(e) => void setG({ dither: e.currentTarget.value as 'bayer' | 'fs' })}>
+        <Select label="Gallery dither" value={lw.gallery.dither} onChange={(e) => void setG({ dither: e.currentTarget.value as G['dither'] })}>
           <option value="bayer">Bayer</option>
-          <option value="fs">Floyd-Steinberg</option>
+          <option value="floyd_steinberg">Floyd-Steinberg</option>
+          <option value="none">None</option>
         </Select>
+        <TextField label="Dither strength" type="number" inputMode="decimal" step={0.05} min={0} max={1} value={lw.gallery.dither_strength} onChange={(e) => setN('dither_strength', e.currentTarget.value)} helper="0 to 1." />
+        <div class="acts"><Button disabled={busy} onClick={() => void reset()}>Reset gallery defaults</Button></div>
       </div>
     </Group>
   );
