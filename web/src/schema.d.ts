@@ -1563,6 +1563,29 @@ export interface components {
              */
             thumb_rev: number | null;
         };
+        /** @description Precision time protocol client (linuxptp, software timestamping, wired only). */
+        LwPtp: {
+            /**
+             * Format: int32
+             * @description PTP domain number, 0 to 127.
+             * @default 0
+             */
+            domain: number;
+            /** @default false */
+            enabled: boolean;
+            /**
+             * @description Wired interface name; fixed to `eth0` by the UI.
+             * @default eth0
+             */
+            interface: string;
+            /** @default udpv4 */
+            transport: components["schemas"]["LwPtpTransport"];
+        };
+        /**
+         * @description PTP transport; must match the grandmaster.
+         * @enum {string}
+         */
+        LwPtpTransport: "udpv4" | "l2";
         LwRev: {
             /** Format: int64 */
             rev: number;
@@ -1917,7 +1940,13 @@ export interface components {
              *       "dhcp_backups": true,
              *       "primary": [
              *         "time1.google.com"
-             *       ]
+             *       ],
+             *       "ptp": {
+             *         "domain": 0,
+             *         "enabled": false,
+             *         "interface": "eth0",
+             *         "transport": "udpv4"
+             *       }
              *     }
              */
             time: components["schemas"]["LwTime"];
@@ -2058,6 +2087,16 @@ export interface components {
              *     ]
              */
             primary: string[];
+            /**
+             * @description Precision time from a PTP grandmaster; chrony stays in charge until it proves itself.
+             * @default {
+             *       "domain": 0,
+             *       "enabled": false,
+             *       "interface": "eth0",
+             *       "transport": "udpv4"
+             *     }
+             */
+            ptp: components["schemas"]["LwPtp"];
         };
         LwToday: {
             /**
@@ -2537,6 +2576,21 @@ export interface components {
             /** Format: float */
             scale: number;
         };
+        /** @enum {string} */
+        PtpState: "off" | "unavailable" | "wifi" | "no_master" | "acquiring" | "locking" | "ptp" | "fallback";
+        PtpStatus: {
+            available: boolean;
+            enabled: boolean;
+            gm_identity?: string | null;
+            /**
+             * Format: int64
+             * @description Offset from the grandmaster, nanoseconds.
+             */
+            offset_ns?: number | null;
+            /** @description ptp4l port state, lowercase (`slave`, `listening`, ...). */
+            port_state?: string | null;
+            state: components["schemas"]["PtpState"];
+        };
         Queued: {
             /** Format: int64 */
             id: number;
@@ -2618,7 +2672,13 @@ export interface components {
              *         "dhcp_backups": true,
              *         "primary": [
              *           "time1.google.com"
-             *         ]
+             *         ],
+             *         "ptp": {
+             *           "domain": 0,
+             *           "enabled": false,
+             *           "interface": "eth0",
+             *           "transport": "udpv4"
+             *         }
              *       }
              *     }
              */
@@ -2775,7 +2835,7 @@ export interface components {
             on: boolean;
         };
         /** @enum {string} */
-        TimeSource: "ntp" | "none";
+        TimeSource: "ntp" | "ptp" | "none";
         /** @enum {string} */
         TimeState: "ok" | "unsynced" | "unconfigured";
         TimeStatus: {
@@ -2783,6 +2843,7 @@ export interface components {
             last_update_s?: number | null;
             /** Format: double */
             offset_ms?: number | null;
+            ptp?: components["schemas"]["PtpStatus"];
             server?: string | null;
             /** @description `primary`, `backup` or `dhcp` (chrony only). */
             server_role?: string | null;

@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import { render } from 'preact-render-to-string';
-import { System, connText, sshText } from '../src/screens/System';
+import { System, connText, ptpText, sshText } from '../src/screens/System';
 import { AppCtx, createStore } from '../src/lib/store';
 
 const health = { hostname: 'unit', ok: true, setup_mode: false, unit_id: 'u1', version: '1.4.0' } as never;
@@ -67,4 +67,15 @@ test('system keeps unit-level groups only', () => {
   for (const t of ['Gallery', 'Mosaic', 'Floor, day', 'Temperature unit', 'Photo contrast', 'Brightness cap', 'White balance']) expect(h).not.toContain(t);
   expect(h.match(/>Updates</g)?.length).toBe(1);
   expect(h).not.toContain('>Display<');
+});
+
+test('ptpText covers every state', () => {
+  const p = (state: string, extra = {}) => ({ enabled: true, available: true, state, port_state: null, offset_ns: null, gm_identity: null, ...extra }) as never;
+  expect(ptpText(p('no_master'))).toBe('No master, using NTP');
+  expect(ptpText(p('unavailable', { available: false }))).toBe('Not available on this OS');
+  expect(ptpText(p('wifi'))).toBe('Off on Wi-Fi');
+  expect(ptpText(p('off', { enabled: false }))).toBe('Off');
+  expect(ptpText(p('fallback'))).toBe('Lost the master, using NTP');
+  expect(ptpText(p('ptp', { gm_identity: 'aa.bb', offset_ns: 23000 }))).toBe('Locked to aa.bb, offset 23 µs');
+  expect(ptpText(p('ptp', { gm_identity: 'aa.bb', offset_ns: -40 }))).toBe('Locked to aa.bb, offset -40 ns');
 });

@@ -1493,6 +1493,64 @@ pub struct LwTime {
     pub backup: Vec<String>,
     /// Also use DHCP-supplied servers, as backups.
     pub dhcp_backups: bool,
+    /// Precision time from a PTP grandmaster; chrony stays in charge until it proves itself.
+    pub ptp: LwPtp,
+}
+
+/// PTP transport; must match the grandmaster.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LwPtpTransport {
+    /// UDP over IPv4 (multicast 224.0.1.129).
+    #[default]
+    Udpv4,
+    /// IEEE 802.3 layer 2.
+    L2,
+}
+
+/// Precision time protocol client (linuxptp, software timestamping, wired only).
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case", default)]
+pub struct LwPtp {
+    pub enabled: bool,
+    /// Wired interface name; fixed to `eth0` by the UI.
+    pub interface: String,
+    /// PTP domain number, 0 to 127.
+    #[schema(minimum = 0, maximum = 127)]
+    pub domain: u8,
+    pub transport: LwPtpTransport,
+}
+
+impl Default for LwPtp {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interface: "eth0".into(),
+            domain: 0,
+            transport: LwPtpTransport::Udpv4,
+        }
+    }
+}
+
+impl Validate for LwPtp {
+    fn validate(&self) -> Result<(), FieldError> {
+        let i = &self.interface;
+        if i.is_empty()
+            || i.len() > 15
+            || !i
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        {
+            return Err(FieldError::new(
+                "ptp.interface",
+                "must be 1 to 15 lowercase letters or digits",
+            ));
+        }
+        if self.domain > 127 {
+            return Err(FieldError::new("ptp.domain", "must be 0 to 127"));
+        }
+        Ok(())
+    }
 }
 
 impl Default for LwTime {
@@ -1503,6 +1561,7 @@ impl Default for LwTime {
                 .map(|h| format!("{h}.google.com"))
                 .into(),
             dhcp_backups: true,
+            ptp: LwPtp::default(),
         }
     }
 }
@@ -1533,7 +1592,7 @@ impl Validate for LwTime {
                 return Err(FieldError::new(f, "must be hostnames or IP addresses"));
             }
         }
-        Ok(())
+        self.ptp.validate()
     }
 }
 
