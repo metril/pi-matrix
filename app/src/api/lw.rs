@@ -299,6 +299,23 @@ pub async fn put_settings(
         .map_err(Into::into)
 }
 
+#[utoipa::path(post, path = "/lw/gallery/reset", tag = "living-window", security(("bearer" = [])),
+    responses((status = 200, body = LwSettings), (status = 401, body = ErrorBody),
+        (status = 500, body = ErrorBody)))]
+pub async fn post_gallery_reset(
+    State(c): State<Shared>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let mut s = c.state.settings.get().living_window;
+        s.gallery = Default::default();
+        c.state.set_lw_settings(s)
+    })
+    .await
+    .map_err(|e| ApiError::Server(e.to_string()))?
+    .map(|s| Json(with_defaults(&s)))
+    .map_err(Into::into)
+}
+
 #[utoipa::path(get, path = "/lw/catalog", tag = "living-window", security(("bearer" = [])),
     responses((status = 200, body = LwCatalog), (status = 401, body = ErrorBody)))]
 pub async fn get_catalog() -> Json<LwCatalog> {

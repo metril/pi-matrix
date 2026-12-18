@@ -751,7 +751,114 @@ pub enum LwDither {
     #[default]
     Bayer,
     /// Floyd-Steinberg error diffusion.
+    #[serde(rename = "floyd_steinberg", alias = "fs")]
     Fs,
+    /// Nearest colour, no dither.
+    None,
+}
+
+/// What the Gallery does with a landscape photo.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LwLandscape {
+    /// Centre crop to 2:1.
+    #[default]
+    Crop,
+    /// Show the whole photo, bars filled per `bar_fill`.
+    Fit,
+}
+
+/// How the bars around a fitted photo are filled.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LwBarFill {
+    /// Blurred, darkened copy of the photo.
+    #[default]
+    Blur,
+    /// Dominant colour, darkened.
+    SolidDominant,
+    Black,
+}
+
+/// Where a crop window sits vertically.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LwFocus {
+    /// Portraits: most detail, biased to the upper third. Landscapes: centre.
+    #[default]
+    Auto,
+    Center,
+    Top,
+    UpperThird,
+}
+
+/// Width over height of the `crop_fit` crop. Reads the old numeric values (nearest choice).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(try_from = "CropAspectIn")]
+pub enum LwCropAspect {
+    #[default]
+    #[serde(rename = "1:1")]
+    #[schema(rename = "1:1")]
+    Square,
+    #[serde(rename = "4:5")]
+    #[schema(rename = "4:5")]
+    FourFive,
+    #[serde(rename = "3:4")]
+    #[schema(rename = "3:4")]
+    ThreeFour,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CropAspectIn {
+    Name(String),
+    Num(f64),
+}
+
+impl TryFrom<CropAspectIn> for LwCropAspect {
+    type Error = String;
+    fn try_from(v: CropAspectIn) -> Result<Self, String> {
+        match v {
+            CropAspectIn::Name(s) => match s.as_str() {
+                "1:1" => Ok(Self::Square),
+                "4:5" => Ok(Self::FourFive),
+                "3:4" => Ok(Self::ThreeFour),
+                _ => Err("must be 1:1, 4:5 or 3:4".into()),
+            },
+            CropAspectIn::Num(n) if n.is_finite() => {
+                let d = |a: f64| (a - n).abs();
+                let all = [Self::Square, Self::FourFive, Self::ThreeFour];
+                Ok(all
+                    .into_iter()
+                    .min_by(|a, b| d(a.ratio()).total_cmp(&d(b.ratio())))
+                    .unwrap_or_default())
+            }
+            CropAspectIn::Num(_) => Err("must be 1:1, 4:5 or 3:4".into()),
+        }
+    }
+}
+
+impl LwCropAspect {
+    /// Width over height.
+    pub fn ratio(self) -> f64 {
+        match self {
+            Self::Square => 1.0,
+            Self::FourFive => 0.8,
+            Self::ThreeFour => 0.75,
+        }
+    }
+}
+
+/// Whether the Gallery photo drifts.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LwMotion {
+    /// A still, centred window.
+    #[default]
+    Off,
+    KenBurns,
+    /// Drift only while Mosaic's own settings have Ken Burns on.
+    FollowMosaic,
 }
 
 /// What the Gallery does with a portrait photo (aspect below 1.2).
@@ -777,8 +884,26 @@ pub struct LwGallery {
     pub dither: LwDither,
     /// What to do with portrait photos.
     pub portrait: LwPortrait,
-    /// Width over height of the `crop_fit` crop (0.75-1.5, default 1.0).
-    pub portrait_crop_aspect: f64,
+    /// Width over height of the `crop_fit` crop.
+    pub portrait_crop_aspect: LwCropAspect,
+    /// Landscape photos: centre crop to 2:1, or fit whole.
+    pub landscape: LwLandscape,
+    /// Photos wider than this (width over height) are landscape (1.0-2.0, default 1.2).
+    pub landscape_threshold: f64,
+    /// Fill of the bars around a fitted photo.
+    pub bar_fill: LwBarFill,
+    /// How much the bar fill is darkened (0-80 %, default 40).
+    pub bar_darken: u8,
+    /// Vertical crop focus.
+    pub focus: LwFocus,
+    /// Dither strength (0-1, default 1).
+    pub dither_strength: f64,
+    /// Minimum seconds a photo stays up; a sooner Mosaic switch keeps it (0-3600, 0 = synced).
+    pub min_hold_s: u32,
+    /// Photo drift.
+    pub motion: LwMotion,
+    /// Drift speed (0.25-4, default 1).
+    pub motion_speed: f64,
     /// Stretch each photo's contrast (1st to 99th percentile of lightness, gain at most 3x).
     pub auto_levels: bool,
     /// Shadow-lift exponent (0.4-1.0, default 0.85; lower lifts shadows more).
@@ -795,7 +920,16 @@ impl Default for LwGallery {
             palette: LwPalette::default(),
             dither: LwDither::default(),
             portrait: LwPortrait::default(),
-            portrait_crop_aspect: 1.0,
+            portrait_crop_aspect: LwCropAspect::default(),
+            landscape: LwLandscape::default(),
+            landscape_threshold: 1.2,
+            bar_fill: LwBarFill::default(),
+            bar_darken: 40,
+            focus: LwFocus::default(),
+            dither_strength: 1.0,
+            min_hold_s: 0,
+            motion: LwMotion::default(),
+            motion_speed: 1.0,
             auto_levels: true,
             shadow_gamma: 0.85,
             floor_day: 0.40,
@@ -813,13 +947,22 @@ impl LwGallery {
         if !(self.shadow_gamma.is_finite() && (0.4..=1.0).contains(&self.shadow_gamma)) {
             return Err(FieldError::new("shadow_gamma", "must be 0.4 to 1"));
         }
-        if !(self.portrait_crop_aspect.is_finite()
-            && (0.75..=1.5).contains(&self.portrait_crop_aspect))
+        if !(self.landscape_threshold.is_finite()
+            && (1.0..=2.0).contains(&self.landscape_threshold))
         {
-            return Err(FieldError::new(
-                "portrait_crop_aspect",
-                "must be 0.75 to 1.5",
-            ));
+            return Err(FieldError::new("landscape_threshold", "must be 1 to 2"));
+        }
+        if self.bar_darken > 80 {
+            return Err(FieldError::new("bar_darken", "must be 0 to 80"));
+        }
+        if !(self.dither_strength.is_finite() && (0.0..=1.0).contains(&self.dither_strength)) {
+            return Err(FieldError::new("dither_strength", "must be 0 to 1"));
+        }
+        if self.min_hold_s > 3600 {
+            return Err(FieldError::new("min_hold_s", "must be 0 to 3600"));
+        }
+        if !(self.motion_speed.is_finite() && (0.25..=4.0).contains(&self.motion_speed)) {
+            return Err(FieldError::new("motion_speed", "must be 0.25 to 4"));
         }
         for (f, v) in [
             ("floor_day", self.floor_day),
@@ -1211,17 +1354,46 @@ mod tests {
             ("gallery.shadow_gamma", |g| g.shadow_gamma = f64::NAN),
             ("gallery.floor_day", |g| g.floor_day = 0.7),
             ("gallery.floor_night", |g| g.floor_night = -0.1),
-            ("gallery.portrait_crop_aspect", |g| {
-                g.portrait_crop_aspect = 0.5
+            ("gallery.landscape_threshold", |g| {
+                g.landscape_threshold = 0.9
             }),
-            ("gallery.portrait_crop_aspect", |g| {
-                g.portrait_crop_aspect = 1.6
+            ("gallery.landscape_threshold", |g| {
+                g.landscape_threshold = 2.5
             }),
+            ("gallery.bar_darken", |g| g.bar_darken = 81),
+            ("gallery.dither_strength", |g| g.dither_strength = 1.5),
+            ("gallery.min_hold_s", |g| g.min_hold_s = 3601),
+            ("gallery.motion_speed", |g| g.motion_speed = 0.1),
+            ("gallery.motion_speed", |g| g.motion_speed = 5.0),
         ] {
             let mut s = LwSettings::default();
             set(&mut s.gallery);
             assert_eq!(s.validate().unwrap_err().field, f);
         }
+    }
+
+    #[test]
+    fn gallery_group_new_fields_round_trip_and_old_values_read() {
+        let g: LwGallery = serde_json::from_str(
+            r#"{"portrait_crop_aspect":1.2,"dither":"fs","motion":"follow_mosaic","bar_fill":"solid_dominant","focus":"upper_third","landscape":"fit"}"#,
+        )
+        .unwrap();
+        assert_eq!(g.portrait_crop_aspect, LwCropAspect::Square);
+        assert_eq!(g.dither, LwDither::Fs);
+        assert_eq!(g.motion, LwMotion::FollowMosaic);
+        let j = serde_json::to_string(&g).unwrap();
+        assert!(j.contains("\"dither\":\"floyd_steinberg\"") && j.contains("\"1:1\""));
+        for (n, want) in [
+            ("0.8", LwCropAspect::FourFive),
+            ("0.76", LwCropAspect::ThreeFour),
+        ] {
+            let g: LwGallery =
+                serde_json::from_str(&format!("{{\"portrait_crop_aspect\":{n}}}")).unwrap();
+            assert_eq!(g.portrait_crop_aspect, want);
+        }
+        let g: LwGallery = serde_json::from_str(r#"{"portrait_crop_aspect":"4:5"}"#).unwrap();
+        assert_eq!(g.portrait_crop_aspect, LwCropAspect::FourFive);
+        assert!(serde_json::from_str::<LwGallery>(r#"{"portrait_crop_aspect":"2:1"}"#).is_err());
     }
 
     #[test]

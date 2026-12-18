@@ -246,6 +246,7 @@ fn render(sc: &Value) -> Out {
                 gal_opts(st["palette"].as_str() == Some("adaptive")),
             )),
             photo: false,
+            mo: Default::default(),
         }),
         "nowplaying" => SceneInput::NowPlaying(NowPlayingView::from_ref(Some(Arc::new(np_art())))),
         // REF sentinel cycles 18 s: banner 0-6, alert 6-12 (kind n % 3), digest 12-18.
@@ -740,6 +741,7 @@ fn seam_guard() {
                 SceneInput::Gallery(GalleryView {
                     img: Arc::new(super::image::quant_gallery(&gal_photo(1), o)),
                     photo: false,
+                    mo: Default::default(),
                 })
             }),
         ));
