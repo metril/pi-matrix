@@ -25,7 +25,7 @@ It renders at 60 fps on the Pi 4 with the 11-bit CIE1931 LUT shipped in v0.1.15.
 - No live asset reload.
 - No "demo" event rate on the device; it exists only in REF.
 - No grid/solar flow.
-- No PTP hardware timestamping; the Pi 4 has none.
+- No PTP hardware timestamping; the Pi 4 has none. Software PTP (§7) was not built.
 - User pages, playlists and notifications keep working unchanged.
 
 **Decisions that override SPEC_A and SPEC_B.**
@@ -110,7 +110,7 @@ Worlds take a `Viewport{x0,x1}` so futBlend renders only 40 columns. The future 
 
 **Tweens.**
 - Ease-out-cubic: 300 ms in, 200 ms out.
-- Odometer digits: 220 ms per digit, staggered 40 ms.
+- Odometer digits: 220 ms per digit, staggered 40 ms. Shipped only for the clock in the weather scene's overlay (Slab digits). Night and the test cards change digits instantly.
 - `breath(t)`: ±8% over 6 s.
 - Value→colour ramps: `tempColor`, `pmCol`, the power-zone ramp.
 
@@ -182,14 +182,14 @@ Each scene implements `Scene`: `draw(&mut st, &SceneCtx, &mut Canvas)`, `strip()
 | S3 Calendar | `calendar` | `calendar.events[≤3]` | Countdown and urgency computed on the device. A P1 banner at T−10 min. Marquee window x 66..125. |
 | S4 Washer | `washer`, `washState`, `timeline`, `indeterminate` | washer block | State machine below. |
 | S5 Dryer / split | `dryer`, `dryerSplit`, `typicalBar` | `dryer{running, since}` | Elapsed time against a typical 60 min (setting). |
-| S6 Printer | `printer` | printer block (optional) | Only while printing. |
-| S7 Vacuum | `vacuum` | vacuum block (optional) | |
+| S6 Printer | `printer` | printer block (optional) | Only while printing. HA maps generic printing, paused, finished and error states. |
+| S7 Vacuum | `vacuum` | vacuum block (optional) | A brief missing blip falls back to the status sensor. |
 | S8 Energy | `energy` (circuit bar, sparkline, UPS row) | energy block | On battery: P0 plus the REF outage mode. Sparkline = RAM ring of 48 half-hour means of `house_w`, optionally seeded by `energy.history_48`. |
 | S9 Air | `air` | air block | Conditional: indoor ≥12, outdoor ≥35, or fan speed 3. Speed = `ceil(pct/33.4)` clamped to 1..3. |
 | S10 Sentinel | `sentinel`, `banner`, `bigIcon` | house block, `energy.on_battery_any` | Priorities in §9. |
 | S11 Now Playing | `nowplaying` | media block, image slot `now_playing` | Recolour from adaptive swatches. |
 | S12 Gallery | `gallery` (`MASTER`, `kmeansPal`, `quantPhoto`) | image slot `gallery` | Palette (`fixed`/`adaptive`) and dither (`bayer`/`fs`) are settings (§6). No captions. Fed by the Mosaic display client (`app/src/lw/mosaic.rs`): the panel joins the group over a WebSocket; the webhook (§13 A1) is not built. A 20 s slot after Energy while a photo under 12 h old exists; a new photo is a P3 insert. |
-| S13 Ride | `ride` | ride block | Zones by %FTP (`ftp_w` setting, default 200): <55, <75, <90, <105, ≥105. 20 s summary card at the end. |
+| S13 Ride | `ride` | ride block | HUD with a 64-sample power history. Zones by %FTP (`ftp_w` setting, default 200): <55, <75, <90, <105, ≥105. 20 s summary card at the end, with the estimated FTP (best 20 min average × 0.95) for rides of 20 min or more; `ride.est_ftp_w` is in `/lw/state` and an HA sensor. |
 | S14 Night | `night` (`bright 0.65`, `lint 0x60`, `nofloor`) | moon from ephem, tomorrow's weather, clock | Colon always steady. |
 
 **Washer state machine** (`lw/scenes/washer.rs`, fed raw values).
@@ -212,6 +212,7 @@ Rules:
 - **Segments** come from `washer_programs.rs` (§13 A2). An unknown program gets one segment named after the program, scaled to `total_min`.
 - **Done**: see §13 A3.
 - **Dryer:** `running` plus `since` (from HA `last_changed`).
+- **Names.** No separate washer or dryer name sanitizing step. Program text goes through the shared display-safe text path.
 
 ## 5. Data contract and API
 
@@ -384,14 +385,15 @@ GET /lw/time -> {"synced": true, "source": "ntp|ptp|none", "state": "ok|unsynced
 - `time{primary[≤4], backup[≤8], dhcp_backups=true}`: seeded time1 / time2–4.google.com (see §7)
 - `temp_unit: auto|c|f` (default auto: follows HA's unit system, re-pushed on change; `/lw/state` carries `units{temp}`)
 - `rotation{mode,fixed_world,pool[],seasons{}}`: modes fixed (default, `skyline`), daily_shuffle, pool, seasons. Omitted from settings.json while default; `GET/PUT /lw/settings` always return it. Rotation progress is RAM-only.
-- `night{start,end,brightness_pct=15}`
-- `gallery{palette: fixed|adaptive, dither: bayer|fs}`
+- `night{enabled=true,start,end,brightness_pct=15}`: `enabled=false` never enters Night on its own; an explicit night force still works. Exposed as a web toggle and an HA switch.
+- `gallery{palette: fixed|adaptive, dither: bayer|fs}`: since v0.1.35 it also holds the photo look (presets `natural` and others), tone map, tone curve, fine-tuning, feature downscale and blue-noise dither. The Natural look uses the Hable tone curve (v0.1.43). Photo look presets and the Living Window gap controls arrived in v0.1.42.
 - `images{allowed_hosts[]}`
 - `mosaic{base_url, group_id, endpoint_id="pi-matrix", api_key}`: no default; the client runs only while Living Window is enabled and base_url, group_id and api_key are all set. `api_key` is write-only (GET returns `has_api_key`; a blank key on a PUT keeps it, `clear_api_key` forgets it). `gallery{palette, dither}` and `images{allowed_hosts<=8}` complete the set. The unit fetches images only from the Mosaic host and `allowed_hosts`, over https unless the host is on the LAN, pinning the resolved address, with at most 3 re-checked redirects, 10 s and 4 MiB. Validated as an http(s) URL. Editable via `PUT /lw/settings`, the web UI settings page and the HA options flow. Never hard-code or document a real address.
 - `dryer_typical_min=60`
-- `ride{ftp_w=200}`
+- `ride{ftp_w=200}`: an HA number and a web Ride section. The estimated FTP is read-only.
 
 **HA changes.**
+- **Device layout.** From v0.1.41 the Living Window entities sit on their own HA child device of the unit. It needs HA 2026.9 or later (`hacs.json`), and existing entities are migrated in place. New Living Window entity ids carry the `<unit> living window` prefix; ids that already exist keep their name. Niche photo entities are off by default, and the options flow is a menu.
 - **`living_window.py`** (new, modelled on `info_pages.py`):
   - An options-flow step with entity selectors per role; nothing hard-coded.
   - `async_track_state_change_event`, normalize, debounce 1 s per block, then `PATCH /lw/state`.
@@ -402,9 +404,9 @@ GET /lw/time -> {"synced": true, "source": "ntp|ptp|none", "state": "ok|unsynced
   - The playlist select lists the built-in `lw-*` playlists too (`GET /playlists` returns them with `builtin: true`).
   - New selects: world (a fixed world, or `rotation`), temperature unit (auto/c/f), media player (from the options-flow list), rotation mode, gallery palette, colon mode.
   - Media players: the options flow takes one or more in priority order; the first one playing wins. Nothing hard-coded.
-- **switch:** enabled, 12h, seconds, leading zero.
+- **switch:** enabled, night mode, 12h, seconds, leading zero.
 - **binary_sensor:** `time_synced`.
-- **sensor:** `clock_offset_ms`, `time_source`, `lw_scene`, `lw_world`.
+- **sensor:** `clock_offset_ms`, `time_source`, `lw_scene`, `lw_world`, ride estimated FTP.
 - **button:** next scene.
 - **service:** `lw_control`.
 - **No HA entities for `output_curve` or `gamma`;** they are set once on the unit.
@@ -444,24 +446,40 @@ GET /lw/time -> {"synced": true, "source": "ntp|ptp|none", "state": "ok|unsynced
 
 ## 11. Phased delivery
 
-Each milestone ships on its own. Living Window stays behind `lw.enabled=false` until M2.
+Each milestone shipped on its own. Living Window stays behind `lw.enabled=false` by default.
 
-- **M1: offline simulator and core.**
+- **M1: offline simulator and core. Shipped, v0.1.16.**
   - `lw/gfx`, fonts, colour (lint + floor), `rng.rs`, the skyline world, S1 overlay, S14 Night, S4 Washer (all states via injected data), the Fonts scene.
   - `lw-sim render --scene … --world … --state s.json --t 5 --zoom 8 [--look raw|led] [--gif] --out x.png`, plus `lw-sim sheet`.
   - The parity harness (§12).
   - No runtime change.
-- **M2: on the panel.**
+- **M2: on the panel. Shipped, v0.1.16.**
   - The Director in the engine, built-in playlists, `/lw/state`, `/lw/settings`, `/lw/control` and `/lw/catalog`.
   - Ephemeris, clock settings, chrony with the sync dot and `/lw/time`.
   - Home with Weather and Almanac, plus Night. `StripEffect::Scene`.
   - HA: forwarder for weather, site and lights, plus the playlist select.
-- **M3:** all 20 worlds, futBlend, events, rotation, and `lw-sim bench`.
-- **M4:** Washer, Dryer, Laundry, Energy, Air, Calendar, Sentinel (P0/P1), P2 auto-switching, and the HA forwarder for these blocks.
-- **M5:** RAM image pipeline, Gallery, the Mosaic hook, Now Playing with album art, ephemeral page media, RAM-only `PageData`.
-- **M6:** Printer, Vacuum, Ride with its summary card, digit polish, optional PTP.
+- **M3: shipped, v0.1.17 and v0.1.18.** All 20 worlds, futBlend, events, rotation (pool and seasons in the web UI and HA options), and `lw-sim bench`.
+- **M4: shipped, v0.1.19 to v0.1.28.** Washer, Dryer, Laundry, Energy, Air, Calendar, Sentinel (P0/P1), P2 auto-switching, and the HA forwarder for these blocks. Later in the range: floor spread, an adaptive floor from an HA illuminance sensor, and an Energy legend ordered by watts.
+- **M5: shipped, v0.1.30 to v0.1.43.** RAM image pipeline, Gallery, the Mosaic client, Now Playing with album art, ephemeral page media, RAM-only `PageData`. Also i18n glyphs (v0.1.33), photo tuning and looks (v0.1.35 to v0.1.43), and the web reorganisation (v0.1.38 to v0.1.40).
+- **M6: shipped, v0.1.44 to v0.1.46.**
+  - v0.1.44: Printer and Vacuum scenes.
+  - v0.1.45: Ride with its summary card, FTP setting and estimate.
+  - v0.1.46: odometer digit roll (weather overlay clock only), night mode switch, HA child device, unit-prefixed new entity ids.
+  - Not done: software PTP. It stays optional and unbuilt.
 
-Each milestone bumps `Cargo.toml` and `manifest.json` together and ships through the signed updater. chrony arrives with the M2 OS image.
+Each milestone bumps `Cargo.toml` and `manifest.json` together and ships through the signed updater. chrony arrived with the M2 OS image.
+
+## Deviations from this spec
+
+- The Natural photo look uses the Hable tone curve.
+- The Living Window HA device is a child device (min HA 2026.9), migrated in place.
+- New Living Window entity ids get the `<unit> living window` prefix.
+- A night mode on/off setting, switch and web toggle were added.
+- Ride has an `ftp_w` setting and an estimated FTP.
+- The odometer roll applies only to the weather overlay clock. Night and the test cards stay instant.
+- Washer and dryer name sanitizing was dropped.
+- PTP was not built.
+- The Mosaic webhook (§13 A1) was not built; the panel joins the group over a WebSocket instead.
 
 ## 12. Verification
 
