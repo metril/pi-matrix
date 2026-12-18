@@ -183,7 +183,7 @@ impl EnergyView {
             .take(MAX_CIRC)
             .enumerate()
             .map(|(ci, c)| EnergyCircuit {
-                labels: label_options(&c.label),
+                labels: label_options(&clean(&c.label)),
                 w: c.w.unwrap_or(0.0).max(0.0),
                 ci,
             })
@@ -197,7 +197,11 @@ impl EnergyView {
             .iter()
             .take(5)
             .map(|u| EnergyUps {
-                name: u.name.chars().take(5).collect::<String>().to_uppercase(),
+                name: clean(&u.name)
+                    .chars()
+                    .take(5)
+                    .collect::<String>()
+                    .to_uppercase(),
                 load_pct: u.load_pct,
                 charge: u.charge_pct.map(|c| clamp(c / 100.0, 0.0, 1.0)),
                 on_battery: u.on_battery == Some(true),
@@ -211,7 +215,7 @@ impl EnergyView {
                 if !outage_line.is_empty() {
                     outage_line.push_str("  ");
                 }
-                let n: String = u.name.chars().take(3).collect();
+                let n: String = clean(&u.name).chars().take(3).collect();
                 outage_line.push_str(&format!("{} {}M", n.to_uppercase(), r.round() as i64));
             }
         }
@@ -228,6 +232,10 @@ impl EnergyView {
 }
 
 /// Runtime label: the whole text (max 5 chars), never shortened; omitted if no slot fits.
+fn clean(s: &str) -> String {
+    crate::lw::gfx::text::display_text(s).unwrap_or_default()
+}
+
 fn label_options(label: &str) -> Vec<String> {
     let s: String = label.to_uppercase().chars().take(5).collect();
     if s.is_empty() {
