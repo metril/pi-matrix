@@ -9,6 +9,7 @@ use crate::fanlink::{FanClient, FanStatus};
 use crate::library::{LibError, Library, LibraryStore, Page, Playlist, Ref};
 use crate::lw::data::{LwData, LwSnapshot};
 use crate::lw::image::{Pipeline, Slot};
+use crate::lw::mosaic::{Mosaic, MosaicCfg, Opts as MosaicOpts, Status as MosaicStatus};
 use crate::lw::time::TimePoller;
 use crate::lw::{LwControl, LwInputs, LwMode, LwPlaylist, LwStatus, TimeStatus};
 use crate::media::{MediaError, MediaInfo, MediaStore, Prepared};
@@ -55,7 +56,7 @@ pub struct FullState {
 /// Built-in Living Window playlists (valid panel content only while enabled).
 pub const LW_PLAYLISTS: [&str; 4] = ["lw-auto", "lw-home", "lw-night", "lw-laundry"];
 /// Scenes the Director can show (`POST /lw/control show`).
-pub const LW_SCENES: [&str; 10] = [
+pub const LW_SCENES: [&str; 11] = [
     "weather",
     "almanac",
     "night",
@@ -66,6 +67,7 @@ pub const LW_SCENES: [&str; 10] = [
     "energy",
     "digest",
     "nowplaying",
+    "gallery",
 ];
 /// Test cards (`POST /lw/control test_card`).
 pub const LW_CARDS: [&str; 9] = [
@@ -152,6 +154,8 @@ struct LwRt {
     cached: Option<Arc<LwInputs>>,
     /// Image decode worker; present only while Living Window is enabled and used.
     pipe: Option<Pipeline>,
+    /// Mosaic display client; present only while enabled and fully configured.
+    mosaic: Option<Mosaic>,
 }
 
 /// Adjacently tagged (`{"type": ..., "data": ...}`) because `Fans` carries an Option.
@@ -607,7 +611,13 @@ impl AppState {
             staged.rollback();
             return Err(e.into());
         }
-        let s = match self.settings.update(|s| *s = settings) {
+        let s = match self.settings.update(|s| {
+            *s = settings;
+            // Backups carry no key: a restore keeps the stored one.
+            if s.living_window.mosaic.api_key.is_empty() {
+                s.living_window.mosaic.api_key = prev_set.living_window.mosaic.api_key.clone();
+            }
+        }) {
             Ok(s) => s,
             Err(e) => {
                 self.rollback_lib(prev_lib);
@@ -626,6 +636,7 @@ impl AppState {
         if !s.living_window.enabled {
             self.lw_images_off();
         }
+        self.lw_sync();
         let _ = self.fans.set(s.fans.clone());
         self.refresh_fans();
         let mut l = lock(&self.live);
@@ -646,8 +657,11 @@ impl AppState {
         &self,
     ) -> (crate::models::Settings, Library, Vec<(MediaInfo, Vec<u8>)>) {
         let _o = lock(&self.order);
+        let mut settings = self.settings.get();
+        // The Mosaic key is a secret: it never leaves the unit.
+        settings.living_window.mosaic.api_key.clear();
         (
-            self.settings.get(),
+            settings,
             (*self.library.get()).clone(),
             self.media.snapshot(),
         )
@@ -733,15 +747,17 @@ impl AppState {
     /// Stops the image worker and drops every image (Living Window disabled).
     fn lw_images_off(&self) {
         let mut rt = lock(&self.lw);
+        rt.mosaic = None;
         rt.pipe = None;
         rt.data.images.0.clear();
     }
 
     /// `PUT /lw/settings`. Disabling restores the content saved before an `lw-*` playlist was
     /// picked (else Blank) and turns a `scene` strip effect into `solid`.
-    pub fn set_lw_settings(&self, new: LwSettings) -> Result<LwSettings, SettingsError> {
+    pub fn set_lw_settings(&self, mut new: LwSettings) -> Result<LwSettings, SettingsError> {
         let _o = lock(&self.order);
         let before = self.settings.get();
+        new.mosaic = new.mosaic.merged(&before.living_window.mosaic);
         let mut saved = lock(&self.lw).saved.clone();
         let falling = before.living_window.enabled && !new.enabled;
         let s = self.settings.update(|s| {
@@ -761,6 +777,7 @@ impl AppState {
             if falling {
                 rt.saved = None;
                 rt.control = None;
+                rt.mosaic = None;
                 rt.pipe = None;
                 rt.data.images.0.clear();
                 if rt.ovr.as_ref().is_some_and(|o| o.card.is_none()) {
@@ -768,6 +785,7 @@ impl AppState {
                 }
             }
         }
+        self.lw_sync();
         if s.living_window.time != before.living_window.time {
             crate::lw::chrony::apply(&s.living_window.time);
         }
@@ -781,6 +799,43 @@ impl AppState {
             self.publish(Event::Strip(s.strip.clone()));
         }
         Ok(s.living_window)
+    }
+
+    /// Starts, restarts or stops the Mosaic client and applies the gallery treatment to match the
+    /// settings. Nothing runs while Living Window is disabled or Mosaic is not fully configured.
+    pub fn lw_sync(&self) {
+        let lw = self.settings.get().living_window;
+        let want = lw
+            .enabled
+            .then(|| MosaicCfg::from_settings(&lw.mosaic, &lw.images.allowed_hosts))
+            .flatten();
+        let mut rt = lock(&self.lw);
+        if rt.mosaic.as_ref().map(Mosaic::cfg) != want.as_ref() {
+            rt.mosaic = None;
+            if let Some(c) = want {
+                rt.mosaic = Some(Mosaic::spawn(
+                    c,
+                    rt.data.images.0.clone(),
+                    MosaicOpts::default(),
+                ));
+            }
+        }
+        let store = rt.data.images.0.clone();
+        drop(rt);
+        if lw.enabled && store.set_gallery_opts(lw.gallery) {
+            // Re-quantise the held photo off the caller's thread.
+            let _ = std::thread::Builder::new()
+                .name("lw-retreat".into())
+                .spawn(move || {
+                    crate::lw::image::nice_thread();
+                    store.retreat_gallery();
+                });
+        }
+    }
+
+    /// Mosaic client status; `None` while no client runs.
+    pub fn lw_mosaic_status(&self) -> Option<MosaicStatus> {
+        lock(&self.lw).mosaic.as_ref().map(Mosaic::status)
     }
 
     /// `POST /lw/control`.
@@ -931,6 +986,7 @@ impl AppState {
         let weak: Weak<AppState> = Arc::downgrade(self);
         crate::pages::refresh_timezone();
         crate::lw::chrony::apply(&self.settings.get().living_window.time);
+        self.lw_sync();
         spawn(move || {
             let mut epoch = 0;
             let mut flushed = Instant::now();

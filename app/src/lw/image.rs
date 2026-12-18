@@ -8,11 +8,12 @@
 use super::gfx::canvas::bayer;
 use super::gfx::color::{lerp, mix, p, Rgb, MASTER};
 use super::m;
+use crate::models::{LwDither, LwGallery, LwPalette};
 use image::{ImageFormat, ImageReader};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::Cursor;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -236,8 +237,8 @@ pub fn treat_art_src(src: &[u8]) -> Indexed {
     }
 }
 
-/// REF `quantPhoto` of a 136x68 float RGB image against `MASTER` (REF `photoData` dark lift first).
-fn quant_photo(f: &mut [f32]) -> Indexed {
+/// REF `photoData` dark lift, in place on a 136x68 float RGB image.
+pub fn lift_dark(f: &mut [f32]) {
     let sc = [0x2a_u8, 0x35, 0x50];
     for c in f.chunks_mut(3) {
         let mx = c[0].max(c[1]).max(c[2]);
@@ -247,31 +248,131 @@ fn quant_photo(f: &mut [f32]) -> Indexed {
             }
         }
     }
-    let mut px = vec![0u8; GAL_W * GAL_H];
-    for y in 0..GAL_H {
-        for x in 0..GAL_W {
-            let i = y * GAL_W + x;
-            let o = (bayer(x as i32, y as i32) - 0.5) * 38.0;
-            let (mut bj, mut bd) = (0usize, 1e9f64);
-            for (j, c) in MASTER.iter().enumerate() {
-                let e = 0.3 * (f64::from(f[i * 3]) + o - f64::from(c[0])).powi(2)
-                    + 0.59 * (f64::from(f[i * 3 + 1]) + o - f64::from(c[1])).powi(2)
-                    + 0.11 * (f64::from(f[i * 3 + 2]) + o - f64::from(c[2])).powi(2);
-                if e < bd {
-                    bd = e;
-                    bj = j;
+}
+
+/// REF `kmeansPal` (seeds every 5th pixel, updates every 2nd), `k` colours.
+pub fn kmeans_pal(f: &[f32], k: usize) -> Vec<Rgb> {
+    let n = f.len() / 3;
+    let mut cent: Vec<[f64; 3]> = vec![[f[0].into(), f[1].into(), f[2].into()]];
+    while cent.len() < k {
+        let (mut best, mut bd) = (0usize, -1.0f64);
+        for i in (0..n).step_by(5) {
+            let mn = cent
+                .iter()
+                .map(|c| d2(f, i, c))
+                .fold(1e9, |a: f64, q| a.min(q));
+            if mn > bd {
+                bd = mn;
+                best = i;
+            }
+        }
+        cent.push([
+            f[best * 3].into(),
+            f[best * 3 + 1].into(),
+            f[best * 3 + 2].into(),
+        ]);
+    }
+    for _ in 0..6 {
+        let mut sums = vec![[0.0f64; 4]; k];
+        for i in (0..n).step_by(2) {
+            let (mut bi, mut bq) = (0usize, 1e9f64);
+            for (j, c) in cent.iter().enumerate() {
+                let q = d2(f, i, c);
+                if q < bq {
+                    bq = q;
+                    bi = j;
                 }
             }
-            px[i] = bj as u8;
+            for (a, v) in sums[bi].iter_mut().zip(&f[i * 3..i * 3 + 3]) {
+                *a += f64::from(*v);
+            }
+            sums[bi][3] += 1.0;
+        }
+        for (c, s) in cent.iter_mut().zip(&sums) {
+            if s[3] > 0.0 {
+                *c = [s[0] / s[3], s[1] / s[3], s[2] / s[3]];
+            }
         }
     }
+    cent.iter()
+        .map(|c| [0, 1, 2].map(|k| m::round(c[k]).clamp(0.0, 255.0) as u8))
+        .collect()
+}
+
+/// Perceptual-weighted distance used by REF `quantPhoto`.
+fn werr(v: [f64; 3], c: Rgb) -> f64 {
+    0.3 * (v[0] - f64::from(c[0])).powi(2)
+        + 0.59 * (v[1] - f64::from(c[1])).powi(2)
+        + 0.11 * (v[2] - f64::from(c[2])).powi(2)
+}
+
+fn nearest(v: [f64; 3], pal: &[Rgb]) -> usize {
+    let (mut bj, mut bd) = (0usize, 1e9f64);
+    for (j, c) in pal.iter().enumerate() {
+        let e = werr(v, *c);
+        if e < bd {
+            bd = e;
+            bj = j;
+        }
+    }
+    bj
+}
+
+/// REF `quantPhoto` (Bayer) or Floyd-Steinberg of a lifted 136x68 float image against `pal`.
+pub fn quant_photo(f: &[f32], pal: Vec<Rgb>, dither: LwDither) -> Indexed {
+    let mut px = vec![0u8; GAL_W * GAL_H];
+    match dither {
+        LwDither::Bayer => {
+            for y in 0..GAL_H {
+                for x in 0..GAL_W {
+                    let i = y * GAL_W + x;
+                    let o = (bayer(x as i32, y as i32) - 0.5) * 38.0;
+                    let v = [0, 1, 2].map(|k| f64::from(f[i * 3 + k]) + o);
+                    px[i] = nearest(v, &pal) as u8;
+                }
+            }
+        }
+        LwDither::Fs => {
+            let mut e: Vec<[f64; 3]> = vec![[0.0; 3]; GAL_W * GAL_H];
+            for y in 0..GAL_H {
+                for x in 0..GAL_W {
+                    let i = y * GAL_W + x;
+                    let v =
+                        [0, 1, 2].map(|k| (f64::from(f[i * 3 + k]) + e[i][k]).clamp(0.0, 255.0));
+                    let j = nearest(v, &pal);
+                    px[i] = j as u8;
+                    let err = [0, 1, 2].map(|k| (v[k] - f64::from(pal[j][k])) * 0.8);
+                    for (dx, dy, w) in [(1i32, 0usize, 7.0), (-1, 1, 3.0), (0, 1, 5.0), (1, 1, 1.0)]
+                    {
+                        let (nx, ny) = (x as i32 + dx, y + dy);
+                        if nx >= 0 && (nx as usize) < GAL_W && ny < GAL_H {
+                            let t = ny * GAL_W + nx as usize;
+                            for k in 0..3 {
+                                e[t][k] += err[k] * w / 16.0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let sw = swatches(&pal);
     Indexed {
         w: GAL_W,
         h: GAL_H,
         px,
-        pal: MASTER.to_vec(),
-        sw: swatches(&MASTER),
+        pal,
+        sw,
     }
+}
+
+/// Quantises a lifted gallery image under `o`.
+pub fn quant_gallery(f: &[f32], o: LwGallery) -> Indexed {
+    let pal = match o.palette {
+        LwPalette::Fixed => MASTER.to_vec(),
+        LwPalette::Adaptive => kmeans_pal(f, 24),
+    };
+    quant_photo(f, pal, o.dither)
 }
 
 /// Decoded RGB pixels.
@@ -375,12 +476,18 @@ pub fn treat_art(s: &Rgb8) -> Indexed {
     treat_art_src(&src)
 }
 
-pub fn treat_gallery(s: &Rgb8) -> Indexed {
+/// Centre crop to 2:1, area downscale to 136x68 and the dark lift (the REF `photoData` result).
+pub fn gallery_src(s: &Rgb8) -> Vec<f32> {
     let mut f = area(s, centre(s, 2, 1), GAL_W, GAL_H);
-    quant_photo(&mut f)
+    lift_dark(&mut f);
+    f
 }
 
-/// Decode and treat `bytes`.
+pub fn treat_gallery(s: &Rgb8) -> Indexed {
+    quant_gallery(&gallery_src(s), LwGallery::default())
+}
+
+/// Decode and treat `bytes` (gallery with the default options).
 pub fn process(bytes: &[u8], t: Treat) -> Result<Indexed, String> {
     let s = decode(bytes)?;
     Ok(match t {
@@ -389,7 +496,35 @@ pub fn process(bytes: &[u8], t: Treat) -> Result<Indexed, String> {
     })
 }
 
-type Key = ([u8; 32], Treat);
+/// A treated gallery photo and the float source it came from (kept to re-treat on a settings change).
+pub type Photo = (Arc<Indexed>, Arc<Vec<f32>>);
+
+/// Decode and treat `bytes` as a gallery photo under `o`.
+pub fn process_gallery(bytes: &[u8], o: LwGallery) -> Result<Photo, String> {
+    let src = gallery_src(&decode(bytes)?);
+    Ok((Arc::new(quant_gallery(&src, o)), Arc::new(src)))
+}
+
+fn opts_byte(o: LwGallery) -> u8 {
+    u8::from(o.palette == LwPalette::Adaptive) | (u8::from(o.dither == LwDither::Fs) << 1)
+}
+
+fn opts_of(b: u8) -> LwGallery {
+    LwGallery {
+        palette: if b & 1 != 0 {
+            LwPalette::Adaptive
+        } else {
+            LwPalette::Fixed
+        },
+        dither: if b & 2 != 0 {
+            LwDither::Fs
+        } else {
+            LwDither::Bayer
+        },
+    }
+}
+
+type Key = ([u8; 32], Treat, u8);
 
 /// What `GET /lw/state` shows about a slot.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -403,13 +538,18 @@ pub struct SlotInfo {
 struct Entry {
     rev: u64,
     img: Arc<Indexed>,
+    /// Gallery only: the lifted float source.
+    src: Option<Arc<Vec<f32>>>,
     at: Instant,
 }
+
+type Src = Option<Arc<Vec<f32>>>;
+type Cached = (Key, Arc<Indexed>, Src);
 
 #[derive(Default)]
 struct Inner {
     slots: [Option<Entry>; 3],
-    lru: VecDeque<(Key, Arc<Indexed>)>,
+    lru: VecDeque<Cached>,
 }
 
 /// Treated images by slot plus an LRU of treatments. RAM only.
@@ -420,6 +560,8 @@ pub struct ImageStore {
     ver: AtomicU64,
     /// Bumped by `clear`; a result computed before it is dropped.
     epoch: AtomicU64,
+    /// Gallery treatment (`opts_byte`).
+    gal: AtomicU8,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -443,6 +585,17 @@ impl ImageStore {
     }
 
     fn install_at(&self, epoch: u64, slot: Slot, rev: u64, img: Arc<Indexed>) {
+        self.install_src(epoch, slot, rev, img, None);
+    }
+
+    fn install_src(
+        &self,
+        epoch: u64,
+        slot: Slot,
+        rev: u64,
+        img: Arc<Indexed>,
+        src: Option<Arc<Vec<f32>>>,
+    ) {
         let mut g = lock(&self.inner);
         if epoch != self.epoch.load(Ordering::Relaxed) {
             return;
@@ -453,6 +606,7 @@ impl ImageStore {
         g.slots[slot.idx()] = Some(Entry {
             rev,
             img,
+            src,
             at: Instant::now(),
         });
         self.ver.fetch_add(1, Ordering::Relaxed);
@@ -483,19 +637,19 @@ impl ImageStore {
         self.ver.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn cached(&self, k: &Key) -> Option<Arc<Indexed>> {
+    fn cached(&self, k: &Key) -> Option<(Arc<Indexed>, Src)> {
         let mut g = lock(&self.inner);
-        let i = g.lru.iter().position(|(x, _)| x == k)?;
+        let i = g.lru.iter().position(|(x, ..)| x == k)?;
         let e = g.lru.remove(i)?;
-        let v = e.1.clone();
+        let v = (e.1.clone(), e.2.clone());
         g.lru.push_back(e);
         Some(v)
     }
 
-    fn remember(&self, k: Key, v: Arc<Indexed>) {
+    fn remember(&self, k: Key, v: Arc<Indexed>, src: Option<Arc<Vec<f32>>>) {
         let mut g = lock(&self.inner);
-        g.lru.retain(|(x, _)| *x != k);
-        g.lru.push_back((k, v));
+        g.lru.retain(|(x, ..)| *x != k);
+        g.lru.push_back((k, v, src));
         while g.lru.len() > LRU_N {
             g.lru.pop_front();
         }
@@ -504,19 +658,83 @@ impl ImageStore {
     /// Treats `bytes` for `slot` (cache first) and installs the result under `rev`.
     pub fn ingest(&self, slot: Slot, rev: u64, bytes: &[u8]) -> Result<(), String> {
         let epoch = self.epoch.load(Ordering::Relaxed);
-        let key = (Sha256::digest(bytes).into(), slot.treat());
-        let img = match self.cached(&key) {
+        let o = if slot == Slot::Gallery {
+            self.gal.load(Ordering::Relaxed)
+        } else {
+            0
+        };
+        let key = (Sha256::digest(bytes).into(), slot.treat(), o);
+        let (img, src) = match self.cached(&key) {
             Some(i) => i,
             None => {
-                let i = Arc::new(process(bytes, slot.treat())?);
+                let (i, src) = match slot.treat() {
+                    Treat::Art => (Arc::new(process(bytes, Treat::Art)?), None),
+                    Treat::Gallery => {
+                        let (i, s) = process_gallery(bytes, opts_of(o))?;
+                        (i, Some(s))
+                    }
+                };
                 if epoch == self.epoch.load(Ordering::Relaxed) {
-                    self.remember(key, i.clone());
+                    self.remember(key, i.clone(), src.clone());
                 }
-                i
+                (i, src)
             }
         };
-        self.install_at(epoch, slot, rev, img);
+        self.install_src(epoch, slot, rev, img, src);
         Ok(())
+    }
+
+    /// Current gallery treatment.
+    pub fn gallery_opts(&self) -> LwGallery {
+        opts_of(self.gal.load(Ordering::Relaxed))
+    }
+
+    /// Sets the gallery treatment; true when it changed.
+    pub fn set_gallery_opts(&self, o: LwGallery) -> bool {
+        self.gal.swap(opts_byte(o), Ordering::Relaxed) != opts_byte(o)
+    }
+
+    /// Re-quantises the held gallery photo under the current options (same revision and age).
+    pub fn retreat_gallery(&self) {
+        let (epoch, src, o) = {
+            let g = lock(&self.inner);
+            let Some(src) = g.slots[Slot::Gallery.idx()]
+                .as_ref()
+                .and_then(|e| e.src.clone())
+            else {
+                return;
+            };
+            (self.epoch.load(Ordering::Relaxed), src, self.gallery_opts())
+        };
+        let img = Arc::new(quant_gallery(&src, o));
+        let mut g = lock(&self.inner);
+        if epoch != self.epoch.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(e) = g.slots[Slot::Gallery.idx()].as_mut() {
+            if e.src.as_ref().is_some_and(|s| Arc::ptr_eq(s, &src)) {
+                e.img = img;
+                self.ver.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The current epoch (changes on `clear`); a client captures it when it starts.
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Relaxed)
+    }
+
+    /// Installs a gallery photo under a fresh revision unless the store was cleared since
+    /// `epoch`; returns the revision.
+    pub fn install_gallery_at(&self, epoch: u64, photo: Photo) -> u64 {
+        let rev = self.next_rev();
+        self.install_src(epoch, Slot::Gallery, rev, photo.0, Some(photo.1));
+        rev
+    }
+
+    /// `install_gallery_at` under the current epoch.
+    pub fn install_gallery(&self, photo: Photo) -> u64 {
+        self.install_gallery_at(self.epoch(), photo)
     }
 
     #[cfg(test)]
@@ -577,7 +795,7 @@ pub struct Pipeline {
 }
 
 /// Lowers the calling thread to the lowest priority so rendering never waits for a decode.
-fn nice_thread() {
+pub fn nice_thread() {
     #[cfg(target_os = "linux")]
     // SAFETY: setpriority and gettid take plain integers and have no memory effects.
     unsafe {
@@ -723,6 +941,38 @@ mod tests {
         assert_eq!(st.info(Slot::Gallery).unwrap().rev, 5);
         st.clear();
         assert!(st.get(Slot::Gallery).is_none());
+    }
+
+    #[test]
+    fn gallery_options_change_the_treatment_not_the_revision() {
+        let st = ImageStore::default();
+        let b = gradient_png(400, 300);
+        st.ingest(Slot::Gallery, 4, &b).unwrap();
+        let fixed = st.get(Slot::Gallery).unwrap().1;
+        assert_eq!(fixed.pal.len(), 32);
+        assert!(st.set_gallery_opts(LwGallery {
+            palette: LwPalette::Adaptive,
+            dither: LwDither::Fs
+        }));
+        assert!(!st.set_gallery_opts(st.gallery_opts()));
+        st.retreat_gallery();
+        let (rev, ad) = st.get(Slot::Gallery).unwrap();
+        assert_eq!((rev, ad.pal.len()), (4, 24));
+        assert_ne!(ad.px, fixed.px);
+        // A new upload uses the current options (the cache key includes them).
+        st.ingest(Slot::Gallery, 5, &b).unwrap();
+        assert_eq!(st.get(Slot::Gallery).unwrap().1.pal.len(), 24);
+        // Back: the fixed treatment comes from the cache and equals the first one.
+        st.set_gallery_opts(LwGallery::default());
+        st.ingest(Slot::Gallery, 6, &b).unwrap();
+        assert_eq!(*st.get(Slot::Gallery).unwrap().1, *fixed);
+        // Floyd-Steinberg is deterministic.
+        let f = vec![100f32; GAL_W * GAL_H * 3];
+        let o = LwGallery {
+            palette: LwPalette::Fixed,
+            dither: LwDither::Fs,
+        };
+        assert_eq!(quant_gallery(&f, o), quant_gallery(&f, o));
     }
 
     #[test]

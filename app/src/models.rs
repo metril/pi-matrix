@@ -601,6 +601,203 @@ pub struct LwSettings {
     /// Typical dryer run in minutes (1-600, default 60). Omitted from settings.json while default.
     #[serde(skip_serializing_if = "is_default_dryer_min")]
     pub dryer_typical_min: u32,
+    /// Mosaic group the Gallery scene joins as a display. Omitted from settings.json while default.
+    #[serde(skip_serializing_if = "LwMosaic::is_default")]
+    pub mosaic: LwMosaic,
+    /// Gallery treatment. Omitted from settings.json while default.
+    #[serde(skip_serializing_if = "LwGallery::is_default")]
+    pub gallery: LwGallery,
+    /// Image fetch policy. Omitted from settings.json while default.
+    #[serde(skip_serializing_if = "LwImages::is_default")]
+    pub images: LwImages,
+}
+
+/// Mosaic display client. The unit connects only while Living Window is enabled and `base_url`,
+/// `group_id` and `api_key` are all set.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq)]
+#[serde(default)]
+pub struct LwMosaic {
+    /// `http(s)://host[:port]` of the Mosaic server; empty = off.
+    pub base_url: String,
+    pub group_id: String,
+    /// Stable display name in the group (`A-Za-z0-9_-`, 1-64).
+    pub endpoint_id: String,
+    /// Write-only. Never returned: see `has_api_key`. Empty or absent on a PUT keeps the stored key.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub api_key: String,
+    /// Read-only: whether a key is stored (ignored on a PUT).
+    #[serde(skip_serializing_if = "is_false")]
+    pub has_api_key: bool,
+    /// Write-only: forget the stored key.
+    #[serde(skip_serializing_if = "is_false")]
+    pub clear_api_key: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+impl Default for LwMosaic {
+    fn default() -> Self {
+        Self {
+            base_url: String::new(),
+            group_id: String::new(),
+            endpoint_id: "pi-matrix".into(),
+            api_key: String::new(),
+            has_api_key: false,
+            clear_api_key: false,
+        }
+    }
+}
+
+impl std::fmt::Debug for LwMosaic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LwMosaic")
+            .field("base_url", &self.base_url)
+            .field("group_id", &self.group_id)
+            .field("endpoint_id", &self.endpoint_id)
+            .field(
+                "api_key",
+                &if self.api_key.is_empty() { "" } else { "<set>" },
+            )
+            .finish()
+    }
+}
+
+impl LwMosaic {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether the client should run (given Living Window is enabled).
+    pub fn configured(&self) -> bool {
+        !self.base_url.is_empty() && !self.group_id.is_empty() && !self.api_key.is_empty()
+    }
+
+    /// The API view: the key is replaced by `has_api_key`.
+    pub fn redacted(&self) -> Self {
+        Self {
+            api_key: String::new(),
+            has_api_key: !self.api_key.is_empty(),
+            clear_api_key: false,
+            ..self.clone()
+        }
+    }
+
+    /// The stored value after a PUT of `self`: an empty key keeps `old`'s.
+    pub fn merged(mut self, old: &LwMosaic) -> Self {
+        if self.clear_api_key {
+            self.api_key.clear();
+        } else if self.api_key.is_empty() {
+            self.api_key = old.api_key.clone();
+        }
+        self.has_api_key = false;
+        self.clear_api_key = false;
+        self
+    }
+
+    fn validate(&self) -> Result<(), FieldError> {
+        if !self.base_url.is_empty() {
+            let rest = self
+                .base_url
+                .strip_prefix("https://")
+                .or_else(|| self.base_url.strip_prefix("http://"))
+                .ok_or_else(|| {
+                    FieldError::new("base_url", "must start with http:// or https://")
+                })?;
+            let ok = !rest.is_empty()
+                && self.base_url.len() <= 200
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-.:[]".contains(&b));
+            if !ok {
+                return Err(FieldError::new(
+                    "base_url",
+                    "must be http(s)://host[:port] with no path",
+                ));
+            }
+        }
+        let id = |s: &str| {
+            (1..=64).contains(&s.len())
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        };
+        if !self.group_id.is_empty() && !id(&self.group_id) {
+            return Err(FieldError::new("group_id", "1-64 of A-Z a-z 0-9 _ -"));
+        }
+        if !id(&self.endpoint_id) {
+            return Err(FieldError::new("endpoint_id", "1-64 of A-Z a-z 0-9 _ -"));
+        }
+        if self.api_key.len() > 256 || !self.api_key.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(FieldError::new("api_key", "up to 256 printable characters"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LwPalette {
+    /// The shared 32-colour palette.
+    #[default]
+    Fixed,
+    /// A palette of 24 colours taken from each photo.
+    Adaptive,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LwDither {
+    #[default]
+    Bayer,
+    /// Floyd-Steinberg error diffusion.
+    Fs,
+}
+
+/// Gallery treatment (captions are never drawn).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(default)]
+pub struct LwGallery {
+    pub palette: LwPalette,
+    pub dither: LwDither,
+}
+
+impl LwGallery {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Hosts the unit may fetch images from besides the Mosaic host.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Eq, Debug, Default)]
+#[serde(default)]
+pub struct LwImages {
+    /// At most 8 host names or IP addresses.
+    pub allowed_hosts: Vec<String>,
+}
+
+impl LwImages {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn validate(&self) -> Result<(), FieldError> {
+        if self.allowed_hosts.len() > 8 {
+            return Err(FieldError::new("allowed_hosts", "at most 8"));
+        }
+        for h in &self.allowed_hosts {
+            let ok = (1..=253).contains(&h.len())
+                && h.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-.:[]".contains(&b));
+            if !ok {
+                return Err(FieldError::new(
+                    "allowed_hosts",
+                    "must be host names or IPs",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Default typical dryer run, minutes.
@@ -855,6 +1052,9 @@ impl Default for LwSettings {
             rotation: LwRotation::default(),
             dryer_typical_min: DRYER_TYPICAL_MIN,
             floor: LwFloor::default(),
+            mosaic: LwMosaic::default(),
+            gallery: LwGallery::default(),
+            images: LwImages::default(),
         }
     }
 }
@@ -892,6 +1092,8 @@ impl Validate for LwSettings {
         self.time.validate().map_err(|e| e.under("time"))?;
         self.rotation.validate().map_err(|e| e.under("rotation"))?;
         self.floor.validate().map_err(|e| e.under("floor"))?;
+        self.mosaic.validate().map_err(|e| e.under("mosaic"))?;
+        self.images.validate().map_err(|e| e.under("images"))?;
         Ok(())
     }
 }
@@ -919,6 +1121,36 @@ impl Validate for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mosaic_defaults_omitted_and_key_never_shown() {
+        let s = LwSettings::default();
+        let j = serde_json::to_string(&s).unwrap();
+        for k in ["mosaic", "gallery", "images", "api_key"] {
+            assert!(!j.contains(k), "{k}");
+        }
+        let m = LwMosaic {
+            api_key: "sk_x".into(),
+            ..LwMosaic::default()
+        };
+        let r = m.redacted();
+        assert!(r.api_key.is_empty() && r.has_api_key);
+        let j = serde_json::to_string(&r).unwrap();
+        assert!(!j.contains("sk_x") && !j.contains("\"api_key\""), "{j}");
+        // An empty key on a PUT keeps the old one; clear_api_key drops it.
+        let keep = LwMosaic::default().merged(&m);
+        assert_eq!(keep.api_key, "sk_x");
+        let cleared = LwMosaic {
+            clear_api_key: true,
+            ..LwMosaic::default()
+        }
+        .merged(&m);
+        assert!(cleared.api_key.is_empty());
+        assert!(!format!("{m:?}").contains("sk_x"));
+        // has_api_key from a client is never stored.
+        let p: LwMosaic = serde_json::from_str(r#"{"has_api_key": true}"#).unwrap();
+        assert!(!p.merged(&LwMosaic::default()).has_api_key);
+    }
 
     #[test]
     fn lw_floor_validation_and_default_omitted() {

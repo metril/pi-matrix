@@ -14,6 +14,7 @@ use super::scenes::banner::{self, BannerView};
 use super::scenes::calendar::CalendarView;
 use super::scenes::digest::DigestView;
 use super::scenes::dryer::DryerView;
+use super::scenes::gallery::GalleryView;
 use super::scenes::night::NightClock;
 use super::scenes::nowplaying::NowPlayingView;
 use super::scenes::weather::{Weather, WeatherCtx};
@@ -47,7 +48,7 @@ enum Sel {
 }
 
 /// Scenes built from pushed data (`show` and the loops).
-const DATA_SCENES: [&str; 7] = [
+const DATA_SCENES: [&str; 8] = [
     "washer",
     "dryer",
     "calendar",
@@ -55,6 +56,7 @@ const DATA_SCENES: [&str; 7] = [
     "energy",
     "digest",
     "nowplaying",
+    "gallery",
 ];
 
 impl Sel {
@@ -712,6 +714,11 @@ impl Director {
                 d.media(now).map(|m| m.0),
                 d.images.0.get(Slot::NowPlaying).map(|g| g.0)
             ),
+            "gallery" => format!(
+                "{:?}{:?}",
+                d.images.0.get(Slot::Gallery).map(|g| g.0),
+                d.images.0.gallery_opts()
+            ),
             _ => String::new(),
         };
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -753,6 +760,7 @@ impl Director {
                 v.t0 = self.sel_t0;
                 SceneInput::Digest(v)
             }
+            "gallery" => SceneInput::Gallery(GalleryView::from_data(d)?),
             "nowplaying" => {
                 SceneInput::NowPlaying(NowPlayingView::from_data(d, now, wall.utc_s, self.t)?)
             }

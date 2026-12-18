@@ -1,5 +1,5 @@
 // Regenerates the world and event scenarios in scenarios.json (deterministic, idempotent).
-// Hand-authored scenarios (ids not starting with "w-", "ev-", "sc-" or "np-") are kept as they are.
+// Hand-authored scenarios (ids not starting with "w-", "ev-", "sc-", "np-" or "gal-") are kept as they are.
 //   node app/lw-ref/gen-scenarios.mjs && node app/lw-ref/render.mjs
 // Per world: w-<id>-{day-clear,dusk-cloudy,night-clear,day-rain,night-snow,dusk-storm}, w-<id>-fut
 //   (day clear, +3h rain, future wind 25), w-<id>-np (skyline, tide, aurora: night playlist).
@@ -13,7 +13,7 @@ import { load } from './render.mjs';
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const file = path.join(dir, 'scenarios.json');
 const { lw } = load({ ev: 1, amb: 1 });
-const kept = JSON.parse(fs.readFileSync(file, 'utf8')).scenarios.filter((s) => !/^(w|ev|sc|np)-/.test(s.id));
+const kept = JSON.parse(fs.readFileSync(file, 'utf8')).scenarios.filter((s) => !/^(w|ev|sc|np|gal)-/.test(s.id));
 
 const out = [];
 let n = 0;
@@ -70,5 +70,10 @@ for (const m of ['normal', 'peak', 'outage']) sc(`sc-energy-${m}`, 'energy', { m
 for (const t of [3, 0.1, 8, 15]) sc(`sc-sentinel-t${t}`, 'sentinel', {}, t);
 // np-*: S11 now playing (REF procedural album). t picks vinyl phase, marquee offset and progress.
 for (const t of [1, 6.25, 41]) sc(`np-t${t}`, 'nowplaying', {}, t);
+// gal-*: S12 gallery (REF procedural photos, caption bar dropped by the harness). Warm-up frames set the
+// pan phase (phase = warmup * 0.05 s, wraps at 24 s) and the block-resolve state (phase < 0.9 s).
+for (const [i, k, w] of [[0, 'f', 100], [0, 'a', 20], [1, 'f', 400], [1, 'a', 300], [2, 'f', 10], [2, 'a', 200]]) {
+  sc(`gal-${i}-${k}`, 'gallery', { palette: k === 'a' ? 'adaptive' : 'fixed', photo: i }, 25, w);
+}
 fs.writeFileSync(file, JSON.stringify({ scenarios: [...kept, ...out] }, null, 1) + '\n');
 console.log(`${kept.length} kept, ${out.length} generated`);
