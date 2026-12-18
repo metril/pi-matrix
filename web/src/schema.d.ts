@@ -1574,8 +1574,8 @@ export interface components {
             /** @default false */
             enabled: boolean;
             /**
-             * @description Wired interface name; fixed to `eth0` by the UI.
-             * @default eth0
+             * @description Wired interface name, or `auto` to pick the first wired port.
+             * @default auto
              */
             interface: string;
             /** @default udpv4 */
@@ -1944,7 +1944,7 @@ export interface components {
              *       "ptp": {
              *         "domain": 0,
              *         "enabled": false,
-             *         "interface": "eth0",
+             *         "interface": "auto",
              *         "transport": "udpv4"
              *       }
              *     }
@@ -2092,7 +2092,7 @@ export interface components {
              * @default {
              *       "domain": 0,
              *       "enabled": false,
-             *       "interface": "eth0",
+             *       "interface": "auto",
              *       "transport": "udpv4"
              *     }
              */
@@ -2582,6 +2582,8 @@ export interface components {
             available: boolean;
             enabled: boolean;
             gm_identity?: string | null;
+            /** @description Wired interface actually used (resolved from the setting), if any. */
+            interface?: string | null;
             /**
              * Format: int64
              * @description Offset from the grandmaster, nanoseconds.
@@ -2676,7 +2678,7 @@ export interface components {
              *         "ptp": {
              *           "domain": 0,
              *           "enabled": false,
-             *           "interface": "eth0",
+             *           "interface": "auto",
              *           "transport": "udpv4"
              *         }
              *       }
