@@ -22,6 +22,7 @@ use super::scenes::banner::{fit, BannerKind, BannerView, SHOW_S};
 use super::scenes::calendar::CalendarView;
 use super::scenes::digest::DigestView;
 use super::scenes::dryer::DryerView;
+use super::scenes::gallery::GalleryView;
 use super::scenes::washer::{WasherRaw, WasherSm, WasherView};
 use super::{LwInputs, LwMode, LwPlaylist, Wall};
 use std::collections::HashMap;
@@ -46,6 +47,7 @@ const CALENDAR_S: u64 = 12;
 const ENERGY_S: u64 = 12;
 const COND_S: u64 = 10;
 const NOWPLAYING_S: u64 = 15;
+const GALLERY_S: u64 = 20;
 const LAUNDRY_S: u64 = 30;
 const LAUNDRY_WEATHER_S: u64 = 10;
 const P3_S: u64 = 10;
@@ -405,6 +407,8 @@ pub struct Sched {
     p3: Option<&'static str>,
     /// A player was playing at the last tick (music start raises P3).
     music: bool,
+    /// Revision of the gallery image at the last tick (a new one raises P3).
+    gal_rev: Option<u64>,
     hist_at: Option<Instant>,
     seen: HashMap<String, Instant>,
     banner: Option<Banner>,
@@ -452,6 +456,7 @@ impl Sched {
             skip: false,
             p3: None,
             music: false,
+            gal_rev: None,
             hist_at: None,
             seen: HashMap::new(),
             banner: None,
@@ -521,6 +526,7 @@ impl Sched {
             "energy" => d.energy(now).is_some(),
             "digest" => DigestView::from_data(d, now, wall.utc_s).is_some(),
             "nowplaying" => d.media(now).is_some_and(|(m, _)| m.playing()),
+            "gallery" => GalleryView::from_data(d).is_some(),
             _ => true,
         }
     }
@@ -632,9 +638,10 @@ impl Sched {
                 for (id, secs, ord) in [
                     ("calendar", CALENDAR_S, 3),
                     ("energy", ENERGY_S, 4),
-                    ("nowplaying", NOWPLAYING_S, 5),
-                    ("air", COND_S, 6),
-                    ("digest", COND_S, 7),
+                    ("gallery", GALLERY_S, 5),
+                    ("nowplaying", NOWPLAYING_S, 6),
+                    ("air", COND_S, 7),
+                    ("digest", COND_S, 8),
                 ] {
                     // The second now-playing slot exists only behind an Energy slot.
                     let ok = if id == "nowplaying" {
@@ -757,6 +764,19 @@ impl Sched {
             self.p3 = None;
         }
         self.music = music;
+        let gal = GalleryView::from_data(&inp.data).and_then(|_| {
+            inp.data
+                .images
+                .0
+                .info(super::image::Slot::Gallery)
+                .map(|i| i.rev)
+        });
+        if gal.is_some() && gal != self.gal_rev {
+            self.insert_next("gallery");
+        } else if gal.is_none() && self.p3 == Some("gallery") {
+            self.p3 = None;
+        }
+        self.gal_rev = gal;
         let card = matches!(mode, LwMode::TestCard { until, .. } if now < *until);
         let pin = match mode {
             LwMode::Playlist(p) => *p,
@@ -1515,6 +1535,58 @@ mod tests {
             .map(|t| scene_at(&mut s, t0, &i, f64::from(t)))
             .collect();
         assert!(!seen.contains(&"nowplaying"));
+    }
+
+    fn photo() -> crate::lw::image::Photo {
+        use crate::lw::image::{quant_gallery, GAL_H, GAL_W};
+        let f = vec![120f32; GAL_W * GAL_H * 3];
+        (
+            std::sync::Arc::new(quant_gallery(&f, Default::default())),
+            std::sync::Arc::new(f),
+        )
+    }
+
+    #[test]
+    fn gallery_follows_energy_for_20_s_and_a_new_photo_raises_p3() {
+        let t0 = Instant::now();
+        let mut snap = LwSnapshot::default();
+        snap.energy = Some(Some(LwEnergy {
+            house_w: Some(500.0),
+            ..LwEnergy::default()
+        }));
+        let i = inp(&snap, t0);
+        let mut s = Sched::new();
+        // No photo: weather 20, energy 12 (no almanac in this fixture), then back to weather.
+        let seen: Vec<_> = (0..70)
+            .map(|t| scene_at(&mut s, t0, &i, f64::from(t)))
+            .collect();
+        assert!(!seen.contains(&"gallery"));
+        // A photo exists from the start: the regular slot follows energy and lasts 20 s.
+        let i = inp(&snap, t0);
+        i.data.images.0.install_gallery(photo());
+        let mut s = Sched::new();
+        s.gal_rev = i
+            .data
+            .images
+            .0
+            .info(super::super::image::Slot::Gallery)
+            .map(|x| x.rev);
+        let got: Vec<_> = (0..90)
+            .map(|t| scene_at(&mut s, t0, &i, f64::from(t)))
+            .collect();
+        let first = got.iter().position(|x| *x == "gallery").unwrap();
+        let n = got[first..].iter().take_while(|x| **x == "gallery").count();
+        assert_eq!(got[first - 1], "energy");
+        assert!((19..=21).contains(&n), "{n}");
+        // A new photo while the loop is elsewhere shows next, once, for 10 s.
+        let mut s = Sched::new();
+        assert_eq!(scene_at(&mut s, t0, &i, 0.0), "weather");
+        i.data.images.0.install_gallery(photo());
+        let at5: Vec<_> = (5..40)
+            .map(|t| scene_at(&mut s, t0, &i, f64::from(t)))
+            .collect();
+        assert_eq!(at5[0], "weather");
+        assert!(at5.contains(&"gallery"));
     }
 
     #[test]

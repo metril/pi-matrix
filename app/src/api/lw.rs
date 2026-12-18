@@ -42,6 +42,8 @@ pub struct LwStateView {
     pub media: Option<LwMedia>,
     /// Treated images held in RAM, by slot.
     pub images: LwImagesView,
+    /// Mosaic display client; null while none runs (disabled or not configured). Never holds the key.
+    pub mosaic: Option<LwMosaicView>,
     /// Null when the weather block is absent or expired (3 h).
     pub derived: Option<WxDerived>,
     /// Seconds since each block was received.
@@ -80,6 +82,16 @@ fn images_view(s: &ImageStore) -> LwImagesView {
         gallery: f(Slot::Gallery),
         printer: f(Slot::Printer),
     }
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+pub struct LwMosaicView {
+    pub connected: bool,
+    /// `connecting|connected|backoff|auth_failed|group_not_found|group_full|origin_refused`.
+    pub state: String,
+    pub last_error: Option<String>,
+    /// Seconds since the gallery photo changed; null while there is none.
+    pub image_age_s: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
@@ -192,6 +204,12 @@ fn view(c: &Shared) -> LwStateView {
         ambient: raw.ambient.flatten(),
         media: raw.media.flatten(),
         images: images_view(&data.images.0),
+        mosaic: c.state.lw_mosaic_status().map(|m| LwMosaicView {
+            connected: m.connected,
+            state: m.state.into(),
+            last_error: m.last_error,
+            image_age_s: data.images.0.info(Slot::Gallery).map(|i| i.age_s),
+        }),
         derived: data.derived(now, crate::state::utc_now_s()),
         ages: data.ages(now),
         status: c.state.snapshot().lw,
@@ -238,7 +256,9 @@ pub async fn get_settings(State(c): State<Shared>) -> Json<serde_json::Value> {
 
 /// API view of the settings: `rotation` and `floor` are always present (persistence omits them while default).
 fn with_defaults(s: &LwSettings) -> serde_json::Value {
-    let mut v = serde_json::to_value(s).unwrap_or_default();
+    let mut shown = s.clone();
+    shown.mosaic = s.mosaic.redacted();
+    let mut v = serde_json::to_value(&shown).unwrap_or_default();
     if let Some(o) = v.as_object_mut() {
         o.insert(
             "rotation".into(),
@@ -247,6 +267,18 @@ fn with_defaults(s: &LwSettings) -> serde_json::Value {
         o.insert(
             "floor".into(),
             serde_json::to_value(s.floor).unwrap_or_default(),
+        );
+        o.insert(
+            "mosaic".into(),
+            serde_json::to_value(&shown.mosaic).unwrap_or_default(),
+        );
+        o.insert(
+            "gallery".into(),
+            serde_json::to_value(s.gallery).unwrap_or_default(),
+        );
+        o.insert(
+            "images".into(),
+            serde_json::to_value(&s.images).unwrap_or_default(),
         );
     }
     v

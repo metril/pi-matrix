@@ -18,6 +18,7 @@
 //   from each stream over the whole scenario (warm-up included). ev counts values actually used (not the 512 prefetch).
 // goldens.json: { floor: [{rgb,lm,out}], measure: [{font,str,scale,w}] }; out = packed 0xRRGGBB from floorColor.
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
@@ -30,11 +31,21 @@ const TAIL = "})(typeof window !== 'undefined' ? window : this);";
 const at = SRC.lastIndexOf(TAIL);
 if (at < 0) throw new Error('REF tail not found');
 const INJECT =
-  'root.__LW={MOTE_SRC:MOTE_SRC,GLYPH_SRC:GLYPH_SRC,SLAB_G:SLAB_G,FONTS:FONTS,P:P,MASTER:MASTER,PROG:PROG,floorColor:floorColor,toLab:toLab,measure:measure,cri:function(){return CRI;},EVD:EVD,genAlbum:genAlbum,WORLD_IDS:WORLD_IDS,wnorm:wnorm,evCtx:evCtx};\n';
+  'root.__LW={MOTE_SRC:MOTE_SRC,GLYPH_SRC:GLYPH_SRC,SLAB_G:SLAB_G,FONTS:FONTS,P:P,MASTER:MASTER,PROG:PROG,floorColor:floorColor,toLab:toLab,measure:measure,cri:function(){return CRI;},EVD:EVD,genAlbum:genAlbum,photoData:photoData,kmeansPal:kmeansPal,quantPhoto:quantPhoto,C:C,WORLD_IDS:WORLD_IDS,wnorm:wnorm,evCtx:evCtx};\n';
 // Harness-only capture of the raw 56x56 album before treatment (np-src fixture); REF behaviour is unchanged.
 const NP_MARK = '/* saturation +15% and S-curve */';
 if (!SRC.includes(NP_MARK)) throw new Error('REF genAlbum marker not found');
-const CODE = (SRC.slice(0, at) + INJECT + SRC.slice(at)).replace(NP_MARK, 'root.__NPSRC=Float32Array.from(d);' + NP_MARK);
+// Harness-only for the gallery (gal-* fixtures): captions are off on the unit, so the caption bar is
+// dropped; the photo before the dark lift is captured per photo index.
+const GAL_CAP = "rect(124 - w, 56, w + 2, 7, bg, 0.7); text('mote', cap, 124 - w + 2, 57, fg);";
+const GAL_MARK = "if (Math.max(r, g, b) < 0x55) { var sc = C('#2a3550');";
+if (!SRC.includes(GAL_CAP) || !SRC.includes(GAL_MARK)) throw new Error('REF gallery markers not found');
+const GAL_CAP_ON = process.env.LW_REF_CAPTIONS === '1';
+const GAL_PRE = '(root.__GAL = root.__GAL || {})[idx] = root.__GAL[idx] || new Float64Array(PW * PH * 3); root.__GAL[idx][p] = r; root.__GAL[idx][p + 1] = g; root.__GAL[idx][p + 2] = b; ';
+const CODE = (SRC.slice(0, at) + INJECT + SRC.slice(at))
+  .replace(NP_MARK, 'root.__NPSRC=Float32Array.from(d);' + NP_MARK)
+  .replace(GAL_CAP, GAL_CAP_ON ? GAL_CAP : '')
+  .replace(GAL_MARK, GAL_PRE + GAL_MARK);
 
 export function load(seeds) {
   const ev = new Seq(seeds.ev), amb = new Seq(seeds.amb);
@@ -97,6 +108,32 @@ function npFixtures(fx) {
   return ['np-src.png', 'np-art.png', 'np-sw.json'];
 }
 
+// gal-*: REF photos (before the dark lift, quarter-pixel exact so stored as u16 x4), the REF
+// quantised result per palette mode and the adaptive palette, for the exact treatment test.
+function galFixtures(fx) {
+  const { lw, ctx } = load({ ev: 1, amb: 1 });
+  const out = [];
+  for (let idx = 0; idx < 3; idx++) {
+    const P0 = lw.photoData(idx);
+    const pre = vm.runInContext('this.__GAL', ctx)[idx];
+    const u = new Uint16Array(pre.length);
+    pre.forEach((v, i) => {
+      if (v * 4 !== Math.round(v * 4) || v < 0 || v > 255) throw new Error('gal-src not quarter exact');
+      u[i] = v * 4;
+    });
+    fs.writeFileSync(path.join(fx, `gal-src-${idx}.u16.gz`), zlib.gzipSync(Buffer.from(u.buffer), { level: 9, mtime: 0 }));
+    out.push(`gal-src-${idx}.u16.gz`);
+    const pals = { f: lw.MASTER.map(lw.C), a: lw.kmeansPal(P0.F, 24) };
+    for (const k of ['f', 'a']) {
+      fs.writeFileSync(path.join(fx, `gal-q-${idx}${k}.png`), encodePng(lw.quantPhoto(P0, pals[k]), 136, 68));
+      out.push(`gal-q-${idx}${k}.png`);
+    }
+    fs.writeFileSync(path.join(fx, `gal-pal-${idx}a.json`), JSON.stringify(pals.a) + '\n');
+    out.push(`gal-pal-${idx}a.json`);
+  }
+  return out;
+}
+
 function main() {
   const check = process.argv.includes('--check');
   const { scenarios } = JSON.parse(fs.readFileSync(path.join(dir, 'scenarios.json'), 'utf8'));
@@ -114,6 +151,7 @@ function main() {
     keep.add(sc.id + '.png').add(sc.id + '.strip.json');
   }
   for (const f of npFixtures(fx)) keep.add(f);
+  for (const f of galFixtures(fx)) keep.add(f);
   for (const f of fs.readdirSync(fx)) if (!keep.has(f)) fs.unlinkSync(path.join(fx, f));
   fs.writeFileSync(path.join(dir, 'goldens.json'), JSON.stringify(goldens(), null, 1) + '\n');
   console.log(scenarios.length + ' scenarios');

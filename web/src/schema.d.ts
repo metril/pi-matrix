@@ -959,6 +959,8 @@ export interface components {
             /** @enum {string} */
             action: "release";
         };
+        /** @enum {string} */
+        LwDither: "bayer" | "fs";
         LwDryer: {
             /** @default null */
             running: boolean | null;
@@ -1027,6 +1029,13 @@ export interface components {
              * @default 0
              */
             spread: number;
+        };
+        /** @description Gallery treatment (captions are never drawn). */
+        LwGallery: {
+            /** @default bayer */
+            dither: components["schemas"]["LwDither"];
+            /** @default fixed */
+            palette: components["schemas"]["LwPalette"];
         };
         LwGarage: {
             /** @default  */
@@ -1099,6 +1108,14 @@ export interface components {
             /** Format: int32 */
             w: number;
         };
+        /** @description Hosts the unit may fetch images from besides the Mosaic host. */
+        LwImages: {
+            /**
+             * @description At most 8 host names or IP addresses.
+             * @default []
+             */
+            allowed_hosts: string[];
+        };
         /** @description What each image slot holds (null while empty). */
         LwImagesView: {
             gallery?: components["schemas"]["LwImageInfo"] | null;
@@ -1151,6 +1168,50 @@ export interface components {
             /** @default  */
             title: string;
         };
+        /**
+         * @description Mosaic display client. The unit connects only while Living Window is enabled and `base_url`,
+         *     `group_id` and `api_key` are all set.
+         */
+        LwMosaic: {
+            /**
+             * @description Write-only. Never returned: see `has_api_key`. Empty or absent on a PUT keeps the stored key.
+             * @default
+             */
+            api_key: string;
+            /**
+             * @description `http(s)://host[:port]` of the Mosaic server; empty = off.
+             * @default
+             */
+            base_url: string;
+            /**
+             * @description Write-only: forget the stored key.
+             * @default false
+             */
+            clear_api_key: boolean;
+            /**
+             * @description Stable display name in the group (`A-Za-z0-9_-`, 1-64).
+             * @default pi-matrix
+             */
+            endpoint_id: string;
+            /** @default  */
+            group_id: string;
+            /**
+             * @description Read-only: whether a key is stored (ignored on a PUT).
+             * @default false
+             */
+            has_api_key: boolean;
+        };
+        LwMosaicView: {
+            connected: boolean;
+            /**
+             * Format: int64
+             * @description Seconds since the gallery photo changed; null while there is none.
+             */
+            image_age_s?: number | null;
+            last_error?: string | null;
+            /** @description `connecting|connected|backoff|auth_failed|group_not_found|group_full|origin_refused`. */
+            state: string;
+        };
         LwNight: {
             /**
              * Format: int32
@@ -1169,6 +1230,8 @@ export interface components {
              */
             start: string;
         };
+        /** @enum {string} */
+        LwPalette: "fixed" | "adaptive";
         LwPlaylistInfo: {
             builtin: boolean;
             id: string;
@@ -1324,6 +1387,30 @@ export interface components {
              */
             floor: components["schemas"]["LwFloor"];
             /**
+             * @description Gallery treatment. Omitted from settings.json while default.
+             * @default {
+             *       "dither": "bayer",
+             *       "palette": "fixed"
+             *     }
+             */
+            gallery: components["schemas"]["LwGallery"];
+            /**
+             * @description Image fetch policy. Omitted from settings.json while default.
+             * @default {
+             *       "allowed_hosts": []
+             *     }
+             */
+            images: components["schemas"]["LwImages"];
+            /**
+             * @description Mosaic group the Gallery scene joins as a display. Omitted from settings.json while default.
+             * @default {
+             *       "base_url": "",
+             *       "endpoint_id": "pi-matrix",
+             *       "group_id": ""
+             *     }
+             */
+            mosaic: components["schemas"]["LwMosaic"];
+            /**
              * @default {
              *       "brightness_pct": 15,
              *       "end": "07:00",
@@ -1468,6 +1555,7 @@ export interface components {
             images: components["schemas"]["LwImagesView"];
             lights_on?: boolean | null;
             media?: components["schemas"]["LwMedia"] | null;
+            mosaic?: components["schemas"]["LwMosaicView"] | null;
             night_force?: boolean | null;
             /** Format: int64 */
             rev: number;

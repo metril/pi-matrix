@@ -4547,6 +4547,102 @@
    },
    "state": {},
    "opts": {}
+  },
+  {
+   "id": "gal-0-f",
+   "scene": "gallery",
+   "world": null,
+   "t": 25,
+   "warmup": 100,
+   "seeds": {
+    "ev": 3239,
+    "amb": 7239
+   },
+   "state": {
+    "palette": "fixed",
+    "photo": 0
+   },
+   "opts": {}
+  },
+  {
+   "id": "gal-0-a",
+   "scene": "gallery",
+   "world": null,
+   "t": 25,
+   "warmup": 20,
+   "seeds": {
+    "ev": 3240,
+    "amb": 7240
+   },
+   "state": {
+    "palette": "adaptive",
+    "photo": 0
+   },
+   "opts": {}
+  },
+  {
+   "id": "gal-1-f",
+   "scene": "gallery",
+   "world": null,
+   "t": 25,
+   "warmup": 400,
+   "seeds": {
+    "ev": 3241,
+    "amb": 7241
+   },
+   "state": {
+    "palette": "fixed",
+    "photo": 1
+   },
+   "opts": {}
+  },
+  {
+   "id": "gal-1-a",
+   "scene": "gallery",
+   "world": null,
+   "t": 25,
+   "warmup": 300,
+   "seeds": {
+    "ev": 3242,
+    "amb": 7242
+   },
+   "state": {
+    "palette": "adaptive",
+    "photo": 1
+   },
+   "opts": {}
+  },
+  {
+   "id": "gal-2-f",
+   "scene": "gallery",
+   "world": null,
+   "t": 25,
+   "warmup": 10,
+   "seeds": {
+    "ev": 3243,
+    "amb": 7243
+   },
+   "state": {
+    "palette": "fixed",
+    "photo": 2
+   },
+   "opts": {}
+  },
+  {
+   "id": "gal-2-a",
+   "scene": "gallery",
+   "world": null,
+   "t": 25,
+   "warmup": 200,
+   "seeds": {
+    "ev": 3244,
+    "amb": 7244
+   },
+   "state": {
+    "palette": "adaptive",
+    "photo": 2
+   },
+   "opts": {}
   }
  ]
 }
