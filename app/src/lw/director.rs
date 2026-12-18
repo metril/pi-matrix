@@ -205,13 +205,30 @@ fn tod_of(inp: &LwInputs, wall: &Wall, now: Instant) -> Tod {
     )
 }
 
+fn lux_weight(lux: f64, low: f64, high: f64) -> f64 {
+    ((lux.max(f64::MIN_POSITIVE).ln() - low.ln()) / (high.ln() - low.ln())).clamp(0.0, 1.0)
+}
+
 /// Floor (L, chroma boost, spread) for this frame: the day values by day, the night values
 /// (boost 1.0) by night, halfway at dusk. The Night scene uses the night values.
-fn floor_params(f: &crate::models::LwFloor, tod: Tod, night_scene: bool) -> (f64, f64, f64) {
+/// With `adaptive` and a fresh `lux`, the weight follows log-lux between `lux_low` and `lux_high`
+/// instead of the time of day.
+fn floor_params(
+    f: &crate::models::LwFloor,
+    tod: Tod,
+    night_scene: bool,
+    lux: Option<f64>,
+) -> (f64, f64, f64) {
     let w = match (night_scene, tod) {
-        (true, _) | (false, Tod::Night) => 0.0,
-        (false, Tod::Dusk) => 0.5,
-        (false, Tod::Day) => 1.0,
+        (true, _) => 0.0,
+        _ => match lux.filter(|_| f.adaptive) {
+            Some(l) => lux_weight(l, f.lux_low, f.lux_high),
+            None => match tod {
+                Tod::Night => 0.0,
+                Tod::Dusk => 0.5,
+                Tod::Day => 1.0,
+            },
+        },
     };
     let mix = |n: f64, d: f64| n + (d - n) * w;
     (mix(f.night, f.day), mix(1.0, f.chroma_boost), f.spread)
@@ -812,6 +829,7 @@ impl Director {
             &inp.settings.floor,
             tod_of(inp, wall, now),
             *sel == Sel::Night,
+            inp.data.ambient_lux(now),
         );
         let mut strip = render_frame(
             &mut sc,
@@ -1021,12 +1039,50 @@ mod tests {
             night: 0.22,
             chroma_boost: 1.6,
             spread: 0.1,
+            ..Default::default()
         };
-        assert_eq!(floor_params(&f, Tod::Day, false), (0.5, 1.6, 0.1));
-        assert_eq!(floor_params(&f, Tod::Night, false), (0.22, 1.0, 0.1));
-        assert_eq!(floor_params(&f, Tod::Day, true), (0.22, 1.0, 0.1));
-        let (l, b, _) = floor_params(&f, Tod::Dusk, false);
+        assert_eq!(floor_params(&f, Tod::Day, false, None), (0.5, 1.6, 0.1));
+        assert_eq!(floor_params(&f, Tod::Night, false, None), (0.22, 1.0, 0.1));
+        assert_eq!(floor_params(&f, Tod::Day, true, None), (0.22, 1.0, 0.1));
+        let (l, b, _) = floor_params(&f, Tod::Dusk, false, None);
         assert!((l - 0.36).abs() < 1e-9 && (b - 1.3).abs() < 1e-9);
+        // Adaptive off: lux is ignored.
+        assert_eq!(
+            floor_params(&f, Tod::Day, false, Some(1.0)),
+            (0.5, 1.6, 0.1)
+        );
+    }
+
+    #[test]
+    fn floor_adaptive_follows_lux() {
+        let f = crate::models::LwFloor {
+            spread: 0.1,
+            adaptive: true,
+            ..Default::default()
+        };
+        let (lo, hi) = (f.lux_low, f.lux_high);
+        assert_eq!(
+            floor_params(&f, Tod::Day, false, Some(lo)),
+            (0.22, 1.0, 0.1)
+        );
+        assert_eq!(
+            floor_params(&f, Tod::Day, false, Some(1.0)),
+            (0.22, 1.0, 0.1)
+        );
+        assert_eq!(
+            floor_params(&f, Tod::Night, false, Some(hi)),
+            (0.5, 1.6, 0.1)
+        );
+        assert_eq!(
+            floor_params(&f, Tod::Night, false, Some(1e5)),
+            (0.5, 1.6, 0.1)
+        );
+        let (l, b, _) = floor_params(&f, Tod::Night, false, Some((lo * hi).sqrt()));
+        assert!((l - 0.36).abs() < 1e-9 && (b - 1.3).abs() < 1e-9);
+        // Night scene forces night; stale/missing lux falls back to time of day.
+        assert_eq!(floor_params(&f, Tod::Day, true, Some(hi)), (0.22, 1.0, 0.1));
+        assert_eq!(floor_params(&f, Tod::Day, false, None), (0.5, 1.6, 0.1));
+        assert_eq!(floor_params(&f, Tod::Night, false, None), (0.22, 1.0, 0.1));
     }
 
     #[test]

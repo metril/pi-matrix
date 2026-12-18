@@ -795,6 +795,8 @@ export interface components {
             /** Format: int64 */
             air?: number | null;
             /** Format: int64 */
+            ambient?: number | null;
+            /** Format: int64 */
             calendar?: number | null;
             /** Format: int64 */
             dryer?: number | null;
@@ -837,6 +839,14 @@ export interface components {
             outdoor_pm25: number | null;
             /** @default null */
             preset: string | null;
+        };
+        /** @description Ambient light from an illuminance sensor. */
+        LwAmbient: {
+            /**
+             * Format: double
+             * @default null
+             */
+            lux: number | null;
         };
         LwCalEvent: {
             /** @default false */
@@ -961,6 +971,11 @@ export interface components {
         /** @description Perceptual floor per mode (0.0-0.8). */
         LwFloor: {
             /**
+             * @description Drive the day/night weight from the pushed illuminance (`ambient.lux`) instead of the clock.
+             * @default false
+             */
+            adaptive: boolean;
+            /**
              * Format: double
              * @description Chroma boost for lifted pixels (1.0-2.0, default 1.0).
              * @default 1.6
@@ -971,6 +986,18 @@ export interface components {
              * @default 0.5
              */
             day: number;
+            /**
+             * Format: double
+             * @description Lux at or above which the day floor applies (adaptive only).
+             * @default 400
+             */
+            lux_high: number;
+            /**
+             * Format: double
+             * @description Lux at or below which the night floor applies (adaptive only).
+             * @default 5
+             */
+            lux_low: number;
             /**
              * Format: double
              * @default 0.22
@@ -1201,8 +1228,11 @@ export interface components {
             /**
              * @description Perceptual floor (OKLab L) for dark pixels. Omitted from settings.json while default.
              * @default {
+             *       "adaptive": false,
              *       "chroma_boost": 1.6,
              *       "day": 0.5,
+             *       "lux_high": 400,
+             *       "lux_low": 5,
              *       "night": 0.22,
              *       "spread": 0
              *     }
@@ -1314,6 +1344,8 @@ export interface components {
             /** @default null */
             air: components["schemas"]["LwAir"] | null;
             /** @default null */
+            ambient: components["schemas"]["LwAmbient"] | null;
+            /** @default null */
             calendar: components["schemas"]["LwCalendar"] | null;
             /** @default null */
             dryer: components["schemas"]["LwDryer"] | null;
@@ -1339,6 +1371,7 @@ export interface components {
             /** @description Seconds since each block was received. */
             ages: components["schemas"]["LwAges"];
             air?: components["schemas"]["LwAir"] | null;
+            ambient?: components["schemas"]["LwAmbient"] | null;
             calendar?: components["schemas"]["LwCalendar"] | null;
             derived?: components["schemas"]["WxDerived"] | null;
             dryer?: components["schemas"]["LwDryer"] | null;
