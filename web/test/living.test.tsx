@@ -34,7 +34,7 @@ test('each setting renders in its section', () => {
   has(r(<Light {...p()} />), ['>Light and night<', 'Night time', 'Dark-scene lift, day', 'Dark-scene lift, night', 'Colour boost', 'Layer separation', 'Reset section']);
   has(r(<Display {...p()} />), ['Display options', 'Temperature unit']);
   const h = r(<Photos {...p()} />);
-  has(h, ['>Photos<', 'Edit connection', 'lwprev', '>Adjust<', '>Framing<', '>Motion<', '>Advanced<', 'Photo brightness', 'Photo contrast', 'Photo saturation', 'Photo warmth', 'Photo tint', 'Photo sharpening', 'Photo highlight roll-off', 'Photo auto contrast', 'Auto contrast strength', 'Portrait photos', 'Portrait crop shape', 'Landscape photos', 'Crop focus', 'Photo motion', 'Minimum hold (seconds)', 'Photo palette', 'Photo dither', 'Photo shadow lift', 'Photo black level, day', 'Photo black level, night', 'Landscape threshold', 'Reset all photo settings']);
+  has(h, ['>Photos<', 'Edit connection', 'lwprev', '>Adjust<', '>Framing<', '>Motion<', '>Advanced<', 'Photo brightness', 'Photo contrast', 'Photo saturation', 'Photo warmth', 'Photo tint', 'Photo sharpening', 'Photo highlight roll-off', 'Photo auto contrast', 'Auto contrast strength', 'Portrait photos', 'Portrait crop shape', 'Landscape photos', 'Crop focus', 'Photo motion', 'Minimum hold (seconds)', 'Photo style', 'Photo palette', 'Photo dither', 'Photo downscale', 'Photo shadow lift', 'Photo black level, day', 'Photo black level, night', 'Landscape threshold', 'Reset all photo settings']);
   hasNot(h, ['Gallery', 'Floor', 'Photo floor']);
   expect(h.match(/Reset section/g)?.length).toBe(3);
 });
@@ -44,6 +44,10 @@ test('dependent fields are removed from the DOM', () => {
   has(r(<Light {...p(mk({}, {}, { adaptive: true }))} />), ['Night below (lx)', 'Day above (lx)']);
   const off = r(<Photos {...p(mk({}, { portrait: 'skip', landscape: 'crop', auto_levels: false, motion: 'off', palette: 'fixed', dither: 'none' }))} />);
   hasNot(off, ['Portrait crop shape', 'Bar fill', 'Bar darkening', 'Auto contrast strength', 'Motion speed', 'Palette colours', 'Dither strength']);
+  const fa = r(<Photos {...p(mk({}, { style: 'faithful' }))} />);
+  has(fa, ['Photo tone curve', 'Panel black level', 'Diffuser reflectance', 'Peak brightness']);
+  hasNot(fa, ['Photo palette', 'Photo dither', 'Photo downscale']);
+  hasNot(off, ['Photo tone curve', 'Peak brightness']);
   const on = r(<Photos {...p(mk({}, { portrait: 'crop_fit', motion: 'ken_burns', palette: 'adaptive', dither: 'bayer' }))} />);
   has(on, ['Portrait crop shape', 'Bar fill', 'Bar darkening', 'Auto contrast strength', 'Motion speed', 'Palette colours', 'Dither strength']);
 });

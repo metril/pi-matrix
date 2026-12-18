@@ -278,6 +278,7 @@ export function System() {
   const [restarting, setRestarting] = useState(false);
   const [sawLost, setSawLost] = useState(false);
   const [copied, setCopied] = useState('');
+  const [lic, setLic] = useState('');
   const host = globalThis.location?.host ?? '';
   useEffect(() => {
     if (!copied) return;
@@ -307,14 +308,18 @@ export function System() {
     } catch { st.set({ toast: errorText('generic', 'network', unit) }); }
   };
   const licences = async () => {
+    // Opened before the await so a popup blocker sees the click; blocked: show the text inline.
+    const win = window.open('', '_blank');
     try {
       const r = await client.GET('/system/licenses', { parseAs: 'text' });
       if (r.response.ok && typeof r.data === 'string') {
-        const url = URL.createObjectURL(new Blob([r.data], { type: 'text/plain' }));
-        window.open(url, '_blank');
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
-      } else st.set({ toast: errorText('generic', r.response.status, unit) });
-    } catch { st.set({ toast: errorText('generic', 'network', unit) }); }
+        if (win) {
+          const url = URL.createObjectURL(new Blob([r.data], { type: 'text/plain' }));
+          win.location.href = url;
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+        } else setLic(r.data);
+      } else { win?.close(); st.set({ toast: errorText('generic', r.response.status, unit) }); }
+    } catch { win?.close(); st.set({ toast: errorText('generic', 'network', unit) }); }
   };
   const copy = async () => {
     try { await navigator.clipboard.writeText(host); setCopied('Copied'); } catch { setCopied("Couldn't copy"); }
@@ -344,6 +349,7 @@ export function System() {
         <Row label="Serial"><span class="mono">{health?.unit_id ?? ''}</span></Row>
         <Row label="API version"><span class="num">{caps?.api_version ?? ''}</span></Row>
         <Row label="Licences"><Button onClick={() => void licences()}>View</Button></Row>
+        {lic && <pre class="help" style={{ whiteSpace: 'pre-wrap', maxHeight: '20em', overflow: 'auto' }}>{lic}</pre>}
       </Fold>
       <Updates unit={unit} installed={health?.version ?? ''} />
       <Network unit={unit} />

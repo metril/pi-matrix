@@ -126,6 +126,16 @@ fn run() -> Result<(), String> {
                 f: a.num("--tone-f", run.tone.f)?,
                 gamma: a.num("--gamma", run.tone.gamma)?,
                 sat: a.num("--sat", run.tone.sat)?,
+                faith: (st["style"].as_str() == Some("faithful")).then(|| {
+                    let d = pi_matrix::models::LwGallery::default();
+                    pi_matrix::lw::gfx::color::Faith {
+                        map: serde_json::from_value(st["tone_map"].clone()).unwrap_or(d.tone_map),
+                        black_l: d.display_black_l,
+                        reflect: d.reflectance,
+                        peak: d.peak,
+                        amb: a.num("--amb", 0.0).unwrap_or(0.0),
+                    }
+                }),
             };
             let look = |fb: &[u8], b: f64| {
                 if led {
