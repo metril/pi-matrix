@@ -16,6 +16,7 @@ use super::energy_hist::EnergyHist;
 use super::gfx::canvas::{strip_color, STRIPN};
 use super::gfx::color::{p, scl, Rgb};
 use super::gfx::font::FontId;
+use super::gfx::text::display_text;
 use super::scenes::air::AirView;
 use super::scenes::alert::{AlertKind, AlertView};
 use super::scenes::banner::{fit, BannerKind, BannerView, SHOW_S};
@@ -136,7 +137,7 @@ fn p0_label(d: &LwData, now: Instant, kind: P0Kind, idx: usize) -> String {
                 .iter()
                 .filter(|l| l.wet == Some(true))
                 .nth(idx)
-                .map(|l| l.label.clone())
+                .map(|l| display_text(&l.label).unwrap_or_default())
         })
         .unwrap_or_default()
 }
@@ -183,11 +184,7 @@ pub fn alerts(d: &LwData, now: Instant, wall: &Wall, washer: &WasherState) -> Ve
     }
     if let Some(h) = house {
         for g in h.garage.iter().filter(|g| g.open == Some(true)) {
-            let label = if g.label.is_empty() {
-                "Garage".to_string()
-            } else {
-                g.label.clone()
-            };
+            let label = display_text(&g.label).unwrap_or_else(|| "Garage".to_string());
             match g.since.as_deref().and_then(parse_rfc3339) {
                 Some(s) => {
                     let open = (wall.utc_s - s as f64).max(0.0);
@@ -209,11 +206,7 @@ pub fn alerts(d: &LwData, now: Instant, wall: &Wall, washer: &WasherState) -> Ve
         if h.hvac_running == Some(true) {
             let open: Vec<_> = h.windows.iter().filter(|w| w.open == Some(true)).collect();
             if let Some(w) = open.first() {
-                let mut label = if w.label.is_empty() {
-                    "Window".to_string()
-                } else {
-                    w.label.clone()
-                };
+                let mut label = display_text(&w.label).unwrap_or_else(|| "Window".to_string());
                 if open.len() > 1 {
                     label = format!("{label} +{}", open.len() - 1);
                 }
