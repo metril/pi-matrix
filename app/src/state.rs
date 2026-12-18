@@ -720,6 +720,10 @@ impl AppState {
             return Err(LwCtlError::Disabled);
         }
         let mut rt = lock(&self.lw);
+        // Disabling clears the worker under this lock; look again so it is not restarted.
+        if !self.settings.get().living_window.enabled {
+            return Err(LwCtlError::Disabled);
+        }
         let store = rt.data.images.0.clone();
         let pipe = rt.pipe.get_or_insert_with(|| Pipeline::start(store));
         Ok(pipe.submit(slot, bytes))

@@ -417,6 +417,8 @@ pub struct ImageStore {
     inner: Mutex<Inner>,
     rev: AtomicU64,
     ver: AtomicU64,
+    /// Bumped by `clear`; a result computed before it is dropped.
+    epoch: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -436,7 +438,14 @@ impl ImageStore {
 
     /// Stores `img` unless a newer revision is already there.
     pub fn install(&self, slot: Slot, rev: u64, img: Arc<Indexed>) {
+        self.install_at(self.epoch.load(Ordering::Relaxed), slot, rev, img);
+    }
+
+    fn install_at(&self, epoch: u64, slot: Slot, rev: u64, img: Arc<Indexed>) {
         let mut g = lock(&self.inner);
+        if epoch != self.epoch.load(Ordering::Relaxed) {
+            return;
+        }
         if g.slots[slot.idx()].as_ref().is_some_and(|e| e.rev >= rev) {
             return;
         }
@@ -468,6 +477,7 @@ impl ImageStore {
     /// Drops every image and cached treatment (Living Window disabled).
     pub fn clear(&self) {
         let mut g = lock(&self.inner);
+        self.epoch.fetch_add(1, Ordering::Relaxed);
         *g = Inner::default();
         self.ver.fetch_add(1, Ordering::Relaxed);
     }
@@ -492,16 +502,19 @@ impl ImageStore {
 
     /// Treats `bytes` for `slot` (cache first) and installs the result under `rev`.
     pub fn ingest(&self, slot: Slot, rev: u64, bytes: &[u8]) -> Result<(), String> {
+        let epoch = self.epoch.load(Ordering::Relaxed);
         let key = (Sha256::digest(bytes).into(), slot.treat());
         let img = match self.cached(&key) {
             Some(i) => i,
             None => {
                 let i = Arc::new(process(bytes, slot.treat())?);
-                self.remember(key, i.clone());
+                if epoch == self.epoch.load(Ordering::Relaxed) {
+                    self.remember(key, i.clone());
+                }
                 i
             }
         };
-        self.install(slot, rev, img);
+        self.install_at(epoch, slot, rev, img);
         Ok(())
     }
 
@@ -580,8 +593,13 @@ impl Pipeline {
             .spawn(move || {
                 nice_thread();
                 while let Some((slot, rev, bytes)) = j.pop() {
-                    if let Err(e) = s.ingest(slot, rev, &bytes) {
-                        eprintln!("lw image {}: {e}", slot.name());
+                    // A panic in a decoder must not end the worker.
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        s.ingest(slot, rev, &bytes)
+                    })) {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => eprintln!("lw image {}: {e}", slot.name()),
+                        Err(_) => eprintln!("lw image {}: decoder panicked", slot.name()),
                     }
                 }
             });
@@ -680,6 +698,20 @@ mod tests {
         assert_eq!(st.lru_len(), LRU_N);
         assert!(st.version() > v0);
         assert_eq!(st.get(Slot::NowPlaying).unwrap().0, 11);
+    }
+
+    #[test]
+    fn result_computed_before_clear_is_dropped() {
+        let st = ImageStore::default();
+        let ep = st.epoch.load(Ordering::Relaxed);
+        st.clear();
+        st.install_at(
+            ep,
+            Slot::Gallery,
+            1,
+            Arc::new(process(&gradient_png(10, 10), Treat::Gallery).unwrap()),
+        );
+        assert!(st.get(Slot::Gallery).is_none());
     }
 
     #[test]
