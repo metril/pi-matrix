@@ -75,7 +75,7 @@ export function Now() {
           <Row label="Power"><Toggle label="Panel power" checked={panel.on} pending={busy === 'pp'} onChange={(on) => run('pp', () => putPanel(st, { on }))} /></Row>
           <div class="pad">
             <Slider label="Brightness" unit="%" min={1} max={100} value={panel.brightness} onInput={() => {}} onCommit={(brightness) => putPanel(st, { brightness })} />
-            <p class="help">Limited to {fmtPct(panel.brightness_cap)} of the panels' maximum. <a href={href({ name: 'system' })}>Change it in Hardware.</a></p>
+            <p class="help">Limited to {fmtPct(panel.brightness_cap)} of the panels' maximum. <a href={href({ name: 'hardware' })}>Change it in Hardware.</a></p>
           </div>
         </Group>
         <Group title="Light strip">
