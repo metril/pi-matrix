@@ -495,3 +495,192 @@ async fn image_upload_limits_treatment_and_no_disk_writes() {
     assert!(g["images"]["now_playing"].is_null());
     assert_eq!(put_img(&s, &t, "now_playing", png(8, 8)).await.0, 409);
 }
+
+const KEY: &str = "sk_test_0123456789";
+
+async fn lw_put(s: &Srv, t: &str, body: Value) -> (u16, Value) {
+    call(s, t, Method::PUT, "/lw/settings", Some(body)).await
+}
+
+fn mosaic(key: Option<&str>) -> Value {
+    let mut m = json!({"base_url": "http://mosaic.invalid", "group_id": "grp1"});
+    if let Some(k) = key {
+        m["api_key"] = json!(k);
+    }
+    m
+}
+
+#[tokio::test]
+async fn mosaic_key_is_write_only_and_the_client_follows_the_settings() {
+    let s = start().await;
+    let t = s.token().await;
+    let disk = s._dir.path().join("data/settings.json");
+    let (c, v) = lw_put(
+        &s,
+        &t,
+        json!({"enabled": true, "mosaic": mosaic(Some(KEY)), "images": {"allowed_hosts": ["cdn.invalid"]}}),
+    )
+    .await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(v["mosaic"]["has_api_key"], true);
+    assert!(v["mosaic"].get("api_key").is_none());
+    assert_eq!(v["mosaic"]["endpoint_id"], "pi-matrix");
+    // Stored on the unit, returned nowhere.
+    assert!(std::fs::read_to_string(&disk).unwrap().contains(KEY));
+    for p in ["/lw/settings", "/lw/state", "/backup"] {
+        let r = s.http.get(s.url(p)).bearer_auth(&t).send().await.unwrap();
+        let txt = r.text().await.unwrap();
+        assert!(!txt.contains(KEY), "{p} leaks the key");
+    }
+    let (_, st) = call(&s, &t, Method::GET, "/lw/state", None).await;
+    assert!(st["mosaic"]["state"].is_string(), "{st}");
+    assert_eq!(st["mosaic"]["connected"], false);
+    // A PUT without a key keeps it; clear_api_key forgets it and stops the client.
+    let (_, v) = lw_put(&s, &t, json!({"enabled": true, "mosaic": mosaic(None)})).await;
+    assert_eq!(v["mosaic"]["has_api_key"], true);
+    assert_eq!(s.state.settings.get().living_window.mosaic.api_key, KEY);
+    let mut m = mosaic(None);
+    m["clear_api_key"] = json!(true);
+    let (_, v) = lw_put(&s, &t, json!({"enabled": true, "mosaic": m})).await;
+    assert!(v["mosaic"].get("has_api_key").is_none() || v["mosaic"]["has_api_key"] == false);
+    let (_, st) = call(&s, &t, Method::GET, "/lw/state", None).await;
+    assert!(st["mosaic"].is_null());
+    assert!(!std::fs::read_to_string(&disk).unwrap().contains(KEY));
+}
+
+#[tokio::test]
+async fn mosaic_runs_only_while_enabled_and_fully_configured() {
+    let s = start().await;
+    let t = s.token().await;
+    let disk = s._dir.path().join("data/settings.json");
+    let mosaic_state =
+        || async { call(&s, &t, Method::GET, "/lw/state", None).await.1["mosaic"].clone() };
+    // Default blocks are omitted from settings.json, so the file does not change.
+    lw_put(&s, &t, json!({"enabled": false})).await;
+    let plain = std::fs::read_to_string(&disk).unwrap();
+    for k in ["mosaic", "gallery", "images", "api_key"] {
+        assert!(!plain.contains(k), "{k} written while default");
+    }
+    lw_put(
+        &s,
+        &t,
+        json!({"enabled": false, "mosaic": {}, "gallery": {}, "images": {}}),
+    )
+    .await;
+    assert!(
+        std::fs::read_to_string(&disk).unwrap() == plain,
+        "settings bytes changed"
+    );
+    // Disabled but configured: no task.
+    let (c, _) = lw_put(
+        &s,
+        &t,
+        json!({"enabled": false, "mosaic": mosaic(Some(KEY))}),
+    )
+    .await;
+    assert_eq!(c, 200);
+    assert!(mosaic_state().await.is_null());
+    // Enabled but a field missing: no task.
+    for m in [
+        json!({"group_id": "g", "api_key": KEY}),
+        json!({"base_url": "http://mosaic.invalid", "api_key": KEY}),
+        json!({"base_url": "http://mosaic.invalid", "group_id": "g", "clear_api_key": true}),
+    ] {
+        lw_put(&s, &t, json!({"enabled": true, "mosaic": m})).await;
+        assert!(mosaic_state().await.is_null());
+    }
+    lw_put(
+        &s,
+        &t,
+        json!({"enabled": true, "mosaic": mosaic(Some(KEY))}),
+    )
+    .await;
+    assert!(mosaic_state().await.is_object());
+    // Disabling stops it and drops the images.
+    lw_put(
+        &s,
+        &t,
+        json!({"enabled": false, "mosaic": mosaic(Some(KEY))}),
+    )
+    .await;
+    assert!(mosaic_state().await.is_null());
+}
+
+#[tokio::test]
+async fn mosaic_gallery_and_image_settings_are_validated() {
+    let s = start().await;
+    let t = s.token().await;
+    let bad = |m: Value| json!({"enabled": true, "mosaic": m});
+    for m in [
+        json!({"base_url": "ftp://x"}),
+        json!({"base_url": "http://x/path"}),
+        json!({"base_url": "http://u@x"}),
+        json!({"group_id": "a b"}),
+        json!({"endpoint_id": ""}),
+        json!({"api_key": "has space"}),
+        json!({"api_key": "x".repeat(300)}),
+    ] {
+        let (c, _) = lw_put(&s, &t, bad(m.clone())).await;
+        assert_eq!(c, 422, "{m}");
+    }
+    let nine: Vec<String> = (0..9).map(|i| format!("h{i}.invalid")).collect();
+    let (c, _) = lw_put(&s, &t, json!({"images": {"allowed_hosts": nine}})).await;
+    assert_eq!(c, 422);
+    let (c, _) = lw_put(&s, &t, json!({"images": {"allowed_hosts": ["bad host"]}})).await;
+    assert_eq!(c, 422);
+    let (c, v) = lw_put(
+        &s,
+        &t,
+        json!({"enabled": true, "gallery": {"palette": "adaptive", "dither": "fs"}}),
+    )
+    .await;
+    assert_eq!(
+        (
+            c,
+            v["gallery"]["palette"].as_str(),
+            v["gallery"]["dither"].as_str()
+        ),
+        (200, Some("adaptive"), Some("fs"))
+    );
+    let (_, v) = lw_put(&s, &t, json!({"enabled": true})).await;
+    assert_eq!(v["gallery"]["palette"], "fixed");
+}
+
+#[tokio::test]
+async fn gallery_photo_is_retreated_when_the_palette_changes() {
+    let s = start().await;
+    let t = s.token().await;
+    lw_put(&s, &t, json!({"enabled": true})).await;
+    let (c, ack) = put_img(&s, &t, "gallery", png(300, 200)).await;
+    assert_eq!(c, 202);
+    let store = s.state.lw_data().0.images.0.clone();
+    let wait = |f: &dyn Fn() -> bool| {
+        for _ in 0..200 {
+            if f() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        panic!("timeout");
+    };
+    wait(&|| store.get(pi_matrix::lw::image::Slot::Gallery).is_some());
+    let (rev, fixed) = store.get(pi_matrix::lw::image::Slot::Gallery).unwrap();
+    assert_eq!(Some(rev), ack["rev"].as_u64());
+    assert_eq!(fixed.pal.len(), 32);
+    lw_put(
+        &s,
+        &t,
+        json!({"enabled": true, "gallery": {"palette": "adaptive"}}),
+    )
+    .await;
+    wait(&|| {
+        store
+            .get(pi_matrix::lw::image::Slot::Gallery)
+            .is_some_and(|g| g.1.pal.len() == 24)
+    });
+    // Same photo, same revision: no new-image interrupt.
+    assert_eq!(
+        store.get(pi_matrix::lw::image::Slot::Gallery).unwrap().0,
+        rev
+    );
+}
