@@ -13,6 +13,7 @@ pub mod m;
 pub mod mosaic;
 #[cfg(test)]
 mod parity;
+pub mod ptp;
 pub mod rng;
 pub mod rotation;
 pub mod scenes;
