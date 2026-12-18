@@ -1,6 +1,6 @@
 [package]
 name = "pi-matrix"
-version = "0.1.29"
+version = "0.1.30"
 edition = "2021"
 license = "GPL-2.0-only"
 description = "Controller for the pi-matrix LED case (Raspberry Pi 4)"

@@ -13,12 +13,14 @@ use super::scenes::digest::DigestView;
 use super::scenes::dryer::DryerView;
 use super::scenes::energy::EnergyView;
 use super::scenes::night::NightClock;
+use super::scenes::nowplaying::NowPlayingView;
 use super::scenes::washer::WasherView;
 use super::scenes::weather::{Overlay, WeatherCtx};
 use super::scenes::{make, render_frame, FrameCtx, SceneInput};
 use super::world::{make_world, Tod, WorldIn, Wx, WORLD_IDS};
 use serde_json::Value;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Scenarios not covered yet. Remove entries as scenes arrive: A removes dryer, calendar, air;
 /// All scenes covered.
@@ -91,6 +93,39 @@ fn world_ctx(sc: &Value) -> WeatherCtx {
     }
 }
 
+/// The REF album before treatment, treated by the Rust port.
+fn np_art() -> super::image::Indexed {
+    let src = image::open(root().join("fixtures/np-src.png"))
+        .unwrap()
+        .to_rgb8();
+    super::image::treat_art_src(src.as_raw())
+}
+
+/// The treatment is exact: pixels and swatches equal REF `genAlbum` output.
+#[test]
+fn np_treatment_matches_ref_exactly() {
+    let fx = root().join("fixtures");
+    let a = np_art();
+    let want = image::open(fx.join("np-art.png")).unwrap().to_rgb8();
+    let got: Vec<u8> = a.px.iter().flat_map(|&i| a.pal[i as usize]).collect();
+    let bad = got
+        .chunks(3)
+        .zip(want.as_raw().chunks(3))
+        .filter(|(g, w)| g != w)
+        .count();
+    assert_eq!(bad, 0, "treated pixels differ");
+    let sw: Value = serde_json::from_slice(&std::fs::read(fx.join("np-sw.json")).unwrap()).unwrap();
+    let rgb = |v: &Value| -> [u8; 3] {
+        let v = v.as_array().unwrap();
+        [0, 1, 2].map(|i| v[i].as_u64().unwrap() as u8)
+    };
+    assert_eq!(a.sw.bright, rgb(&sw["bright"]));
+    assert_eq!(a.sw.sat, rgb(&sw["sat"]));
+    assert_eq!(a.sw.dark, rgb(&sw["dark"]));
+    let pal: Vec<[u8; 3]> = sw["pal"].as_array().unwrap().iter().map(rgb).collect();
+    assert_eq!(a.pal[..16], pal[..]);
+}
+
 struct Out {
     fb: Vec<u8>,
     strip: Vec<[u8; 3]>,
@@ -140,6 +175,7 @@ fn render(sc: &Value) -> Out {
         "energy" => SceneInput::Energy(EnergyView::from_ref(
             st["mode"].as_str().unwrap_or("normal"),
         )),
+        "nowplaying" => SceneInput::NowPlaying(NowPlayingView::from_ref(Some(Arc::new(np_art())))),
         // REF sentinel cycles 18 s: banner 0-6, alert 6-12 (kind n % 3), digest 12-18.
         "sentinel" => match sentinel_part(t) {
             "banner" => SceneInput::Banner(BannerView::from_ref()),
@@ -603,6 +639,22 @@ fn seam_guard() {
                 ));
             }
         }
+    }
+    // Now playing: 64-character, short and empty labels, with and without art.
+    for (title, artist, album, art) in [
+        ("W".repeat(64), "W".repeat(64), "W".repeat(64), true),
+        ("W".repeat(64), "W".repeat(64), "W".repeat(64), false),
+        ("Hi".into(), "A".into(), "B".into(), true),
+        (String::new(), String::new(), String::new(), false),
+    ] {
+        cases.push((
+            "nowplaying",
+            Box::new(move |_| {
+                let mut v = NowPlayingView::from_ref(art.then(|| Arc::new(np_art())));
+                (v.title, v.artist, v.album) = (title.clone(), artist.clone(), album.clone());
+                SceneInput::NowPlaying(v)
+            }),
+        ));
     }
     for (id, mk) in &cases {
         for t in [0.0, 2.5, 7.0] {
