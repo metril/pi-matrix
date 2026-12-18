@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'preact/hooks';
 import { IconCopy, IconDownload, IconPower, IconReboot, IconUpload, IconWarning } from '../icons';
-import { Button, Fold, Group, Row, Textarea, Toggle } from '../components/controls';
+import { Button, Fold, Group, Row, Select, Textarea, TextField, Toggle } from '../components/controls';
 import { ConfirmInline } from '../components/ConfirmInline';
 import { Sheet } from '../components/Sheet';
 import { Skeleton } from '../components/misc';
@@ -18,9 +18,26 @@ import type { components } from '../schema.d.ts';
 type Net = components['schemas']['NetworkStatus'];
 type Ssh = components['schemas']['SshStatus'];
 type Backup = components['schemas']['Backup'];
+type Ptp = components['schemas']['PtpStatus'];
+type PtpTransport = components['schemas']['LwPtpTransport'];
 
 export const connText = (n: Net) => (n.interface === 'wifi' ? `Wi-Fi ${n.ssid ?? ''}${n.signal_pct != null ? `, ${n.signal_pct}${TS}%` : ''}`.trim() : n.interface === 'ethernet' ? 'Ethernet' : 'Not connected');
 export const sshText = (s: Ssh) => (s.enabled ? `On, ${s.keys.length} ${s.keys.length === 1 ? 'key' : 'keys'}` : 'Off');
+
+/** One-line PTP status for the time-servers fold. */
+export function ptpText(p: Ptp): string {
+  const off = p.offset_ns == null ? '' : Math.abs(p.offset_ns) < 1000 ? `${p.offset_ns} ns` : `${Math.round(p.offset_ns / 1000)} µs`;
+  switch (p.state) {
+    case 'unavailable': return 'Not available on this OS';
+    case 'wifi': return 'Off on Wi-Fi';
+    case 'off': return p.enabled ? 'Waiting for a wired link' : 'Off';
+    case 'no_master': return 'No master, using NTP';
+    case 'acquiring': return 'Master found, checking it is stable';
+    case 'locking': return 'Switching to PTP';
+    case 'fallback': return 'Lost the master, using NTP';
+    case 'ptp': return `Locked to ${p.gm_identity ?? 'master'}${off ? `, offset ${off}` : ''}`;
+  }
+}
 
 type Target = 'app' | 'os';
 
@@ -169,25 +186,41 @@ function TimeServers({ unit }: { unit: string }) {
   const [pri, setPri] = useState('');
   const [bak, setBak] = useState('');
   const [dhcp, setDhcp] = useState(true);
+  const [ptpOn, setPtpOn] = useState(false);
+  const [dom, setDom] = useState('0');
+  const [tr, setTr] = useState<PtpTransport>('udpv4');
+  const [ptp, setPtp] = useState<Ptp | null>(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const loadPtp = () => void client.GET('/lw/time').then((r) => { if (r.data) setPtp(r.data.ptp ?? null); }).catch(() => {});
+  useEffect(() => {
+    loadPtp();
+    const id = setInterval(loadPtp, 5000);
+    return () => clearInterval(id);
+  }, []);
   useEffect(() => {
     void client.GET('/lw/settings').then((r) => {
       if (!r.data) return;
       setLw(r.data);
+      setPtpOn(r.data.time.ptp.enabled);
+      setDom(String(r.data.time.ptp.domain));
+      setTr(r.data.time.ptp.transport);
       setPri(r.data.time.primary.join('\n'));
       setBak(r.data.time.backup.join('\n'));
       setDhcp(r.data.time.dhcp_backups);
     }).catch(() => {});
   }, []);
   if (!lw) return null;
+  const domN = Number(dom);
+  const domBad = dom.trim() === '' || !Number.isInteger(domN) || domN < 0 || domN > 127;
   const save = async () => {
+    if (domBad) { setErr('PTP domain must be 0 to 127.'); return; }
     setBusy(true);
     setErr('');
     try {
-      const r = await putLw({ time: { primary: lines(pri), backup: lines(bak), dhcp_backups: dhcp } });
-      if (r.data) { setLw(r.data); st.set({ toast: 'Time servers saved' }); }
-      else if (r.response.status === 422) setErr('Use up to 4 main and 8 backup host names or IP addresses.');
+      const r = await putLw({ time: { primary: lines(pri), backup: lines(bak), dhcp_backups: dhcp, ptp: { ...lw.time.ptp, enabled: ptpOn, domain: domN, transport: tr } } });
+      if (r.data) { setLw(r.data); loadPtp(); st.set({ toast: 'Time servers saved' }); }
+      else if (r.response.status === 422) setErr('Use up to 4 main and 8 backup host names or IP addresses, and a PTP domain from 0 to 127.');
       else setErr(errorText('generic', r.response.status, unit));
     } catch { setErr(errorText('generic', 'network', unit)); }
     setBusy(false);
@@ -199,6 +232,16 @@ function TimeServers({ unit }: { unit: string }) {
         <Textarea class="mono" label="Backup servers" rows={3} value={bak} error={err} spellcheck={false} autocapitalize="none" onInput={(e) => setBak(e.currentTarget.value)} helper="One per line, up to 8. Empty lists use Google time." />
       </div>
       <Row label="Use servers from the network as backups"><Toggle label="Use servers from the network as backups" checked={dhcp} onChange={setDhcp} /></Row>
+      <Row label="Precision time (PTP)" secondary={ptp ? `PTP: ${ptpText(ptp)}` : undefined}><Toggle label="Precision time (PTP)" checked={ptpOn} disabled={ptp?.available === false} reason="Not available on this OS" onChange={setPtpOn} /></Row>
+      {ptpOn && ptp?.available !== false && (
+        <div>
+          <TextField label="PTP domain" type="number" inputMode="numeric" min={0} max={127} value={dom} onInput={(e) => setDom(e.currentTarget.value)} helper="0 to 127. Must match the grandmaster." />
+          <Select label="PTP transport" value={tr} onChange={(e) => setTr(e.currentTarget.value as PtpTransport)} helper="UDPv4 unless the grandmaster uses layer 2. Wired only; NTP stays as the fallback.">
+            <option value="udpv4">UDPv4</option>
+            <option value="l2">Layer 2</option>
+          </Select>
+        </div>
+      )}
       <Button kind="primary" busy={busy} onClick={() => void save()}>Save time servers</Button>
     </Fold>
   );
