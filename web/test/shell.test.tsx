@@ -22,7 +22,7 @@ test('shell_renders_nav_name_and_no_inline_style_strings', () => {
   const h = html();
   expect(h).toMatch(/<a[^>]*aria-current="page"[^>]*>(?:(?!<\/a>).)*Now/);
   expect(h).toContain('role="img" aria-label="unit"');
-  for (const l of ['Now', 'Library', 'Health', 'System']) expect(h).toContain(`>${l}<`);
+  for (const l of ['Now', 'Library', 'Living Window', 'Health', 'System']) expect(h).toContain(`>${l}<`);
   expect(h).toContain('unit.local');
   expect(h).toContain('v1.4.0');
   expect(h).not.toMatch(/style="(?![^"]*--)/);

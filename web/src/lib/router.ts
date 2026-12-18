@@ -3,6 +3,7 @@ export type Route =
   | { name: 'pair' }
   | { name: 'now' }
   | { name: 'library'; tab: 'pages' | 'playlists' | 'media'; id?: string }
+  | { name: 'living' }
   | { name: 'health' }
   | { name: 'system' };
 
@@ -18,6 +19,7 @@ export function parseRoute(hash: string, path: string): Route & { notify: boolea
     case 'notify': return { name: 'now', notify: true };
     case 'setup': return r({ name: 'setup' });
     case 'pair': return r({ name: 'pair' });
+    case 'living': return r({ name: 'living' });
     case 'health': return r({ name: 'health' });
     case 'system': return r({ name: 'system' });
     case 'library': {

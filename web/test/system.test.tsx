@@ -65,3 +65,11 @@ test('app and OS update rows each get an install button', () => {
   expect(only).not.toContain('Install App');
   expect(only).toContain('Install OS 0.3.0');
 });
+
+test('system keeps unit-level groups only', () => {
+  const h = html();
+  for (const t of ['Panel', 'Updates', 'Network', 'Remote access (SSH)', 'Backup', 'This browser', 'Licences']) expect(h).toContain(t);
+  for (const t of ['Gallery', 'Mosaic', 'Floor, day', 'Temperature unit', 'Photo contrast']) expect(h).not.toContain(t);
+  expect(h.match(/>Updates</g)?.length).toBe(1);
+  expect(h).not.toContain('>Display<');
+});
