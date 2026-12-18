@@ -1,5 +1,5 @@
 import { useContext, useState } from 'preact/hooks';
-import { Button, Group, Row, Select, Toggle } from '../../components/controls';
+import { Button, Group, Select } from '../../components/controls';
 import { errorText } from '../../lib/copy';
 import { putLw, type LwSettings, type Worlds } from '../../lib/lw';
 import { AppCtx } from '../../lib/store';
@@ -40,7 +40,7 @@ function WorldList({ title, value, defaults, worlds, error, onSave }: { title: s
   );
 }
 
-export function Scenes({ lw, setLw, worlds, unit }: { lw: LwSettings; setLw: (v: LwSettings) => void; worlds: Worlds; unit: string }) {
+export function Worlds({ lw, setLw, worlds, unit }: { lw: LwSettings; setLw: (v: LwSettings) => void; worlds: Worlds; unit: string }) {
   const st = useContext(AppCtx);
   const [err, setErr] = useState('');
   const [rotErr, setRotErr] = useState<{ field: string; message: string } | null>(null);
@@ -57,10 +57,9 @@ export function Scenes({ lw, setLw, worlds, unit }: { lw: LwSettings; setLw: (v:
   const rot = lw.rotation ?? { mode: 'fixed' as const, fixed_world: 'skyline', pool: [], seasons: { winter: [], spring: [], summer: [], autumn: [] } };
   const setRot = (p: Partial<typeof rot>) => void put({ rotation: { ...rot, ...p } });
   return (
-    <Group title="Scenes">
-      <Row label="Living Window"><Toggle label="Living Window" checked={lw.enabled} onChange={(a) => void put({ enabled: a })} /></Row>
+    <Group title="Worlds">
       <div class="pad">
-        <Select label="World" value={rot.mode} onChange={(e) => setRot({ mode: e.currentTarget.value as typeof rot.mode })} helper="Changes at the start of each home loop.">
+        <Select label="World rotation" value={rot.mode} onChange={(e) => setRot({ mode: e.currentTarget.value as typeof rot.mode })} helper="Changes at the start of each home loop.">
           <option value="fixed">One world</option>
           <option value="daily_shuffle">Different each day</option>
           <option value="season">By season</option>
@@ -77,11 +76,7 @@ export function Scenes({ lw, setLw, worlds, unit }: { lw: LwSettings; setLw: (v:
         {rot.mode === 'season' && (['winter', 'spring', 'summer', 'autumn'] as const).map((n) => (
           <WorldList title={n[0]!.toUpperCase() + n.slice(1)} error={rotErr?.field === `rotation.seasons.${n}` ? rotErr.message : undefined} value={rot.seasons[n] ?? []} defaults={SEASON_DEFAULTS[n]} worlds={worlds} onSave={(v) => setRot({ seasons: { ...rot.seasons, [n]: v } })} />
         ))}
-        <Select label="Temperature unit" value={lw.temp_unit} error={err} onChange={(e) => void put({ temp_unit: e.currentTarget.value as typeof lw.temp_unit })} helper="Automatic follows Home Assistant.">
-          <option value="auto">Automatic</option>
-          <option value="c">Celsius</option>
-          <option value="f">Fahrenheit</option>
-        </Select>
+        {err && <p class="errmsg" role="alert">{err}</p>}
       </div>
     </Group>
   );

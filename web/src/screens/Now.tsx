@@ -75,7 +75,7 @@ export function Now() {
           <Row label="Power"><Toggle label="Panel power" checked={panel.on} pending={busy === 'pp'} onChange={(on) => run('pp', () => putPanel(st, { on }))} /></Row>
           <div class="pad">
             <Slider label="Brightness" unit="%" min={1} max={100} value={panel.brightness} onInput={() => {}} onCommit={(brightness) => putPanel(st, { brightness })} />
-            <p class="help">Limited to {fmtPct(panel.brightness_cap)} of the panels' maximum. <a href={href({ name: 'system' })}>Change it in System.</a></p>
+            <p class="help">Limited to {fmtPct(panel.brightness_cap)} of the panels' maximum. <a href={href({ name: 'hardware' })}>Change it in Hardware.</a></p>
           </div>
         </Group>
         <Group title="Light strip">
@@ -87,14 +87,13 @@ export function Now() {
             <Segmented name="strip-effect" label="Effect" options={effects} value={strip.effect} onChange={(effect) => void putStrip(st, { effect: effect as typeof strip.effect })} />
           </div>
           <div class="pad">
-            <ColourPicker value={strip.color} disabled={strip.effect === 'rainbow'} onChange={(color) => void putStrip(st, { color })} />
-            {strip.effect === 'rainbow' && <p class="help">Rainbow sets its own colours.</p>}
+            {strip.effect === 'rainbow' ? <p class="help">Rainbow sets its own colours.</p> : <ColourPicker value={strip.color} onChange={(color) => void putStrip(st, { color })} />}
           </div>
         </Group>
         <Group>
           <Row
-            href={href({ name: 'health' })}
-            label="Health"
+            href={href({ name: 'hardware' })}
+            label="Hardware"
             secondary={<>
               {stats.temp_c != null && <><IconThermometer size={14} /> {fmtTemp(stats.temp_c)} </>}
               {fans && <><IconFan size={14} /> {cap(fanMode ?? 'auto')}, {rpms}</>}

@@ -1,13 +1,13 @@
 import { expect, test } from 'vitest';
 import { render } from 'preact-render-to-string';
-import { Health } from '../src/screens/Health';
+import { Hardware } from '../src/screens/Hardware';
 import { AppCtx, createStore } from '../src/lib/store';
 
 const health = { hostname: 'unit', ok: true, setup_mode: false, unit_id: 'u1', version: '1.4.0' } as never;
 
-function html(stats: Record<string, unknown> = {}, fans: unknown = null) {
+function html(stats: Record<string, unknown> = {}, fans: unknown = null, cap = 50) {
   const f = {
-    display: { source: 'page', queued: 0 }, fans, library_revision: 1, panel: {},
+    display: { source: 'page', queued: 0 }, fans, library_revision: 1, panel: { on: true, brightness: 80, brightness_cap: cap, white_balance: [1, 0.9, 0.8] },
     power: { estimate: { panel_a: [2.1, 1], strip_a: 0.6 }, scale: 1 },
     power_settings: { j1_budget_a: 7, lead_budget_a: 3.8, pi_reserve_a: 1.5, panel_curve: [{ brightness_pct: 0, amps: 0.75 }, { brightness_pct: 100, amps: 3.75 }], strip_ma_per_led: 60, limiter_enabled: true, panel_reinit: true },
     stats: { temp_c: 52, clock_mhz: 1500, load_1m: 0.5, mem_used_pct: 30, disk_used_pct: 40, uptime_s: 100, throttled: 0, under_voltage_now: false, throttled_now: false, undervoltage: null, ...stats },
@@ -15,7 +15,7 @@ function html(stats: Record<string, unknown> = {}, fans: unknown = null) {
   } as never;
   const st = createStore();
   st.set({ health, full: f, conn: { kind: 'live' } as never });
-  return render(<AppCtx.Provider value={st}><Health /></AppCtx.Provider>);
+  return render(<AppCtx.Provider value={st}><Hardware /></AppCtx.Provider>);
 }
 
 test('under-voltage shows danger block', () => {
@@ -38,7 +38,7 @@ test('fan fault alert and history rows', () => {
 });
 test('brightness limit tile', () => {
   const h = html();
-  expect(h).toContain('Brightness limit');
+  expect(h).toContain('Power dimming');
   expect(h).not.toContain('Dimmed by power limit');
 });
 test('supply dip line', () => {
@@ -52,4 +52,17 @@ test('limiter on shows confirm trigger and curve editor', () => {
   expect(h).toContain('Turn power limiter off');
   expect(h).toContain('Reset to measured defaults');
   expect(h).not.toContain('Power limiter off.');
+});
+
+test('hardware owns panel calibration and auto-recovery, in order', () => {
+  const h = html();
+  const at = ['>Panels<', 'Brightness cap', 'Panel auto-recovery', 'White balance', '>Fans<', '>Power<', 'Power budget (advanced)', '>Since boot<'].map((t) => { expect(h).toContain(t); return h.indexOf(t); });
+  expect(at).toEqual([...at].sort((a, b) => a - b));
+  expect(h).not.toContain('Panel re-setup');
+  expect(h.indexOf('Core voltage')).toBeGreaterThan(h.indexOf('Uptime'));
+});
+
+test('cap above 50 shows warning', () => {
+  expect(html({}, null, 70)).toContain('Above 50');
+  expect(html({}, null, 50)).not.toContain('Above 50');
 });

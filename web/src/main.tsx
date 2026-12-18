@@ -11,7 +11,7 @@ import { Setup } from './screens/Setup';
 import { Pair } from './screens/Pair';
 import { Now } from './screens/Now';
 import { Library } from './screens/library/Library';
-import { Health } from './screens/Health';
+import { Hardware } from './screens/Hardware';
 import { System } from './screens/System';
 import { LivingWindow } from './screens/LivingWindow';
 import { Notify } from './screens/Notify';
@@ -69,7 +69,7 @@ function App() {
   const retryNow = () => session?.retryNow();
   return (
     <Shell route={route} retryNow={retryNow}>
-      {route.name === 'setup' ? <Setup /> : route.name === 'pair' ? <Pair /> : route.name === 'library' ? <Library tab={route.tab} id={route.id} /> : route.name === 'living' ? <LivingWindow /> : route.name === 'health' ? <Health /> : route.name === 'system' ? <System /> : <Now />}
+      {route.name === 'setup' ? <Setup /> : route.name === 'pair' ? <Pair /> : route.name === 'library' ? <Library tab={route.tab} id={route.id} /> : route.name === 'living' ? <LivingWindow /> : route.name === 'hardware' ? <Hardware /> : route.name === 'system' ? <System /> : <Now />}
       {route.name !== 'setup' && route.name !== 'pair' && <Notify open={parsed.notify} onClose={closeNotify} />}
     </Shell>
   );

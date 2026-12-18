@@ -213,3 +213,23 @@ export function Textarea({ label, error, helper, ...rest }: FieldBase & preact.T
     </Field>
   );
 }
+
+/** A collapsible card. `onReset` adds a "Reset section" button; content stays in the DOM when closed. */
+export function Fold({ title, open, onReset, children }: { title: string; open?: boolean; onReset?: () => void; children?: ComponentChildren }) {
+  return (
+    <section class="group fold">
+      <details open={open}>
+        <summary class="gh">{title}</summary>
+        <div class="gb pad">
+          {children}
+          {onReset && <div class="acts"><Button onClick={onReset}>Reset section</Button></div>}
+        </div>
+      </details>
+    </section>
+  );
+}
+
+/** A labelled segmented control in form-field layout. */
+export function SegField<T extends string | number>({ label, ...rest }: SegProps<T>) {
+  return <div class="field"><span class="fl">{label}</span><Segmented label={label} {...rest} /></div>;
+}
