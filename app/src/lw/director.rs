@@ -5,6 +5,7 @@ use super::ephem;
 use super::gfx::canvas::{Canvas, W};
 use super::gfx::color::{p, FloorMemo, Rgb};
 use super::gfx::font::{ClockCfg, Colon};
+use super::image::Slot;
 use super::m;
 use super::rng::OsPool;
 use super::rotation::Rotation;
@@ -14,6 +15,7 @@ use super::scenes::calendar::CalendarView;
 use super::scenes::digest::DigestView;
 use super::scenes::dryer::DryerView;
 use super::scenes::night::NightClock;
+use super::scenes::nowplaying::NowPlayingView;
 use super::scenes::weather::{Weather, WeatherCtx};
 use super::scenes::{self, render_frame, FrameCtx, Scene, SceneInput};
 use super::scenes::{air::AirView, energy::EnergyView};
@@ -38,14 +40,22 @@ enum Sel {
     Night,
     Fonts,
     Card(String),
-    /// Washer, dryer, calendar, air, energy or digest, built from the pushed data.
+    /// Washer, dryer, calendar, air, energy, digest or nowplaying, built from the pushed data.
     Data(&'static str),
     /// P0 takeover (the number counts takeovers).
     Alert(u64),
 }
 
 /// Scenes built from pushed data (`show` and the loops).
-const DATA_SCENES: [&str; 6] = ["washer", "dryer", "calendar", "air", "energy", "digest"];
+const DATA_SCENES: [&str; 7] = [
+    "washer",
+    "dryer",
+    "calendar",
+    "air",
+    "energy",
+    "digest",
+    "nowplaying",
+];
 
 impl Sel {
     fn id(&self) -> &str {
@@ -92,6 +102,8 @@ struct Trans {
 struct DataScene {
     id: &'static str,
     rev: u64,
+    /// Image store version the scene was checked at.
+    img: u64,
     /// Local-minute stamp the fingerprint was taken at.
     min: i64,
     fp: u64,
@@ -640,6 +652,11 @@ impl Director {
             "air" => format!("{:?}", d.air(now)),
             "energy" => format!("{:?}{:?}", d.energy(now), self.sched.hist.buckets),
             "digest" => format!("{:?}{min}", d.house(now)),
+            "nowplaying" => format!(
+                "{:?}{:?}",
+                d.media(now).map(|m| m.0),
+                d.images.0.get(Slot::NowPlaying).map(|g| g.0)
+            ),
             _ => String::new(),
         };
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -681,6 +698,9 @@ impl Director {
                 v.t0 = self.sel_t0;
                 SceneInput::Digest(v)
             }
+            "nowplaying" => {
+                SceneInput::NowPlaying(NowPlayingView::from_data(d, now, wall.utc_s, self.t)?)
+            }
             _ => return None,
         };
         scenes::make(id, input)
@@ -706,12 +726,14 @@ impl Director {
                 .data_scene
                 .as_ref()
                 .filter(|d| d.id == *id && d.t0 >= self.sel_t0);
-            let recheck = keep.is_none_or(|d| d.rev != inp.rev || d.min != min);
+            let img = inp.data.images.0.version();
+            let recheck = keep.is_none_or(|d| d.rev != inp.rev || d.min != min || d.img != img);
             if recheck {
                 let fp = self.data_fp(id, inp, wall, now);
                 if keep.is_some_and(|d| d.fp == fp) {
                     if let Some(d) = self.data_scene.as_mut() {
                         d.rev = inp.rev;
+                        d.img = img;
                         d.min = min;
                     }
                 } else {
@@ -719,6 +741,7 @@ impl Director {
                     self.data_scene = self.build_data(id, inp, wall, now).map(|scene| DataScene {
                         id,
                         rev: inp.rev,
+                        img,
                         min,
                         fp,
                         t0,

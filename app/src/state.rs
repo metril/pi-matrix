@@ -8,6 +8,7 @@ use crate::engine::{EngineInputs, FrameInputs};
 use crate::fanlink::{FanClient, FanStatus};
 use crate::library::{LibError, Library, LibraryStore, Page, Playlist, Ref};
 use crate::lw::data::{LwData, LwSnapshot};
+use crate::lw::image::{Pipeline, Slot};
 use crate::lw::time::TimePoller;
 use crate::lw::{LwControl, LwInputs, LwMode, LwPlaylist, LwStatus, TimeStatus};
 use crate::media::{MediaError, MediaInfo, MediaStore, Prepared};
@@ -54,8 +55,17 @@ pub struct FullState {
 /// Built-in Living Window playlists (valid panel content only while enabled).
 pub const LW_PLAYLISTS: [&str; 4] = ["lw-auto", "lw-home", "lw-night", "lw-laundry"];
 /// Scenes the Director can show (`POST /lw/control show`).
-pub const LW_SCENES: [&str; 9] = [
-    "weather", "almanac", "night", "washer", "dryer", "calendar", "air", "energy", "digest",
+pub const LW_SCENES: [&str; 10] = [
+    "weather",
+    "almanac",
+    "night",
+    "washer",
+    "dryer",
+    "calendar",
+    "air",
+    "energy",
+    "digest",
+    "nowplaying",
 ];
 /// Test cards (`POST /lw/control test_card`).
 pub const LW_CARDS: [&str; 8] = [
@@ -139,6 +149,8 @@ struct LwRt {
     /// Panel content to restore when Living Window is disabled.
     saved: Option<Content>,
     cached: Option<Arc<LwInputs>>,
+    /// Image decode worker; present only while Living Window is enabled and used.
+    pipe: Option<Pipeline>,
 }
 
 /// Adjacently tagged (`{"type": ..., "data": ...}`) because `Fans` carries an Option.
@@ -610,6 +622,9 @@ impl AppState {
             staged.rollback();
             return Err(e.into());
         }
+        if !s.living_window.enabled {
+            self.lw_images_off();
+        }
         let _ = self.fans.set(s.fans.clone());
         self.refresh_fans();
         let mut l = lock(&self.live);
@@ -699,6 +714,24 @@ impl AppState {
         Ok(rt.rev)
     }
 
+    /// Queue an image for `slot` (RAM only); returns the revision it will have.
+    pub fn lw_put_image(&self, slot: Slot, bytes: Vec<u8>) -> Result<u64, LwCtlError> {
+        if !self.settings.get().living_window.enabled {
+            return Err(LwCtlError::Disabled);
+        }
+        let mut rt = lock(&self.lw);
+        let store = rt.data.images.0.clone();
+        let pipe = rt.pipe.get_or_insert_with(|| Pipeline::start(store));
+        Ok(pipe.submit(slot, bytes))
+    }
+
+    /// Stops the image worker and drops every image (Living Window disabled).
+    fn lw_images_off(&self) {
+        let mut rt = lock(&self.lw);
+        rt.pipe = None;
+        rt.data.images.0.clear();
+    }
+
     /// `PUT /lw/settings`. Disabling restores the content saved before an `lw-*` playlist was
     /// picked (else Blank) and turns a `scene` strip effect into `solid`.
     pub fn set_lw_settings(&self, new: LwSettings) -> Result<LwSettings, SettingsError> {
@@ -723,6 +756,8 @@ impl AppState {
             if falling {
                 rt.saved = None;
                 rt.control = None;
+                rt.pipe = None;
+                rt.data.images.0.clear();
                 if rt.ovr.as_ref().is_some_and(|o| o.card.is_none()) {
                     rt.ovr = None;
                 }

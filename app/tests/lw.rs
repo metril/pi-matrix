@@ -361,3 +361,137 @@ async fn get_settings_always_includes_rotation() {
     .await;
     assert_eq!(v["rotation"]["mode"], "fixed");
 }
+
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let img =
+        image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 7) as u8, (y * 5) as u8, 120]));
+    let mut out = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    out
+}
+
+async fn put_img(s: &Srv, t: &str, slot: &str, body: Vec<u8>) -> (u16, Value) {
+    let r = s
+        .http
+        .put(s.url(&format!("/lw/images/{slot}")))
+        .bearer_auth(t)
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    let code = r.status().as_u16();
+    (code, r.json().await.unwrap_or(Value::Null))
+}
+
+/// Every file under the data dir with its size and mtime.
+fn tree(dir: &std::path::Path) -> Vec<(String, u64, std::time::SystemTime)> {
+    fn walk(d: &std::path::Path, out: &mut Vec<(String, u64, std::time::SystemTime)>) {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            let m = e.metadata().unwrap();
+            if m.is_dir() {
+                walk(&e.path(), out);
+            } else {
+                out.push((
+                    e.path().display().to_string(),
+                    m.len(),
+                    m.modified().unwrap(),
+                ));
+            }
+        }
+    }
+    let mut v = Vec::new();
+    walk(dir, &mut v);
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+
+#[tokio::test]
+async fn images_refused_while_disabled_and_settings_untouched() {
+    let s = start().await;
+    let t = s.token().await;
+    let data = s._dir.path().join("data");
+    let before = tree(&data);
+    let settings = std::fs::read(data.join("settings.json")).ok();
+    let (c, b) = put_img(&s, &t, "now_playing", png(8, 8)).await;
+    assert_eq!((c, b["error"].as_str()), (409, Some("lw_disabled")));
+    // Media can still be pushed (RAM) and read back; nothing reaches the disk.
+    let (c, _) = call(
+        &s,
+        &t,
+        Method::PATCH,
+        "/lw/state",
+        Some(json!({"media": {"state": "playing", "title": "T", "artist": "A"}})),
+    )
+    .await;
+    assert_eq!(c, 200);
+    let (_, g) = call(&s, &t, Method::GET, "/lw/state", None).await;
+    assert_eq!(g["media"]["title"], "T");
+    assert!(g["images"]["now_playing"].is_null());
+    assert_eq!(tree(&data), before);
+    assert_eq!(std::fs::read(data.join("settings.json")).ok(), settings);
+}
+
+#[tokio::test]
+async fn image_upload_limits_treatment_and_no_disk_writes() {
+    let s = start().await;
+    let t = s.token().await;
+    let (c, _) = call(
+        &s,
+        &t,
+        Method::PUT,
+        "/lw/settings",
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(c, 200);
+    let data = s._dir.path().join("data");
+    let before = tree(&data);
+    assert_eq!(put_img(&s, &t, "nope", png(8, 8)).await.0, 404);
+    assert_eq!(put_img(&s, &t, "gallery", b"hello".to_vec()).await.0, 415);
+    let bmp = b"BM\x1e\0\0\0\0\0\0\0\x1a\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0".to_vec();
+    assert_eq!(put_img(&s, &t, "gallery", bmp).await.0, 415);
+    let mut big = png(8, 8);
+    big.resize((4 << 20) + 1, 0);
+    assert_eq!(put_img(&s, &t, "now_playing", big).await.0, 413);
+    let (c, a) = put_img(&s, &t, "now_playing", png(300, 200)).await;
+    assert_eq!((c, a["slot"].as_str()), (202, Some("now_playing")));
+    let rev = a["rev"].as_u64().unwrap();
+    assert_eq!(put_img(&s, &t, "gallery", png(400, 100)).await.0, 202);
+    let mut info = Value::Null;
+    for _ in 0..200 {
+        let (_, g) = call(&s, &t, Method::GET, "/lw/state", None).await;
+        if !g["images"]["now_playing"].is_null() && !g["images"]["gallery"].is_null() {
+            info = g["images"].clone();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(info["now_playing"]["rev"].as_u64(), Some(rev));
+    assert_eq!(
+        (
+            info["now_playing"]["w"].as_u64(),
+            info["now_playing"]["h"].as_u64()
+        ),
+        (Some(56), Some(56))
+    );
+    assert_eq!(
+        (info["gallery"]["w"].as_u64(), info["gallery"]["h"].as_u64()),
+        (Some(136), Some(68))
+    );
+    assert_eq!(info["printer"], Value::Null);
+    assert_eq!(tree(&data), before, "no SD writes");
+    // Disabling drops every image and refuses new ones.
+    let (c, _) = call(
+        &s,
+        &t,
+        Method::PUT,
+        "/lw/settings",
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(c, 200);
+    let (_, g) = call(&s, &t, Method::GET, "/lw/state", None).await;
+    assert!(g["images"]["now_playing"].is_null());
+    assert_eq!(put_img(&s, &t, "now_playing", png(8, 8)).await.0, 409);
+}

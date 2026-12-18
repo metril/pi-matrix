@@ -30,8 +30,11 @@ const TAIL = "})(typeof window !== 'undefined' ? window : this);";
 const at = SRC.lastIndexOf(TAIL);
 if (at < 0) throw new Error('REF tail not found');
 const INJECT =
-  'root.__LW={MOTE_SRC:MOTE_SRC,GLYPH_SRC:GLYPH_SRC,SLAB_G:SLAB_G,FONTS:FONTS,P:P,MASTER:MASTER,PROG:PROG,floorColor:floorColor,toLab:toLab,measure:measure,cri:function(){return CRI;},EVD:EVD,WORLD_IDS:WORLD_IDS,wnorm:wnorm,evCtx:evCtx};\n';
-const CODE = SRC.slice(0, at) + INJECT + SRC.slice(at);
+  'root.__LW={MOTE_SRC:MOTE_SRC,GLYPH_SRC:GLYPH_SRC,SLAB_G:SLAB_G,FONTS:FONTS,P:P,MASTER:MASTER,PROG:PROG,floorColor:floorColor,toLab:toLab,measure:measure,cri:function(){return CRI;},EVD:EVD,genAlbum:genAlbum,WORLD_IDS:WORLD_IDS,wnorm:wnorm,evCtx:evCtx};\n';
+// Harness-only capture of the raw 56x56 album before treatment (np-src fixture); REF behaviour is unchanged.
+const NP_MARK = '/* saturation +15% and S-curve */';
+if (!SRC.includes(NP_MARK)) throw new Error('REF genAlbum marker not found');
+const CODE = (SRC.slice(0, at) + INJECT + SRC.slice(at)).replace(NP_MARK, 'root.__NPSRC=Float32Array.from(d);' + NP_MARK);
 
 export function load(seeds) {
   const ev = new Seq(seeds.ev), amb = new Seq(seeds.amb);
@@ -46,7 +49,7 @@ export function load(seeds) {
   PM.floor = 0.22;
   const lw = vm.runInContext('this.__LW', ctx);
   const evDraws = () => (fills === 0 ? 0 : fills * 512 - (512 - lw.cri()));
-  return { PM, lw, ev, amb, evDraws };
+  return { PM, lw, ev, amb, evDraws, ctx };
 }
 
 function renderScenario(sc) {
@@ -80,6 +83,20 @@ function goldens() {
   return { floor, measure };
 }
 
+// np-*: REF genAlbum input, treated pixels and swatches, for the exact treatment test.
+function npFixtures(fx) {
+  const { lw, ctx } = load({ ev: 1, amb: 1 });
+  const A = lw.genAlbum();
+  const src = Uint8Array.from(vm.runInContext('this.__NPSRC', ctx), (v) => {
+    if (v !== Math.round(v) || v < 0 || v > 255) throw new Error('np-src not 8-bit');
+    return v;
+  });
+  fs.writeFileSync(path.join(fx, 'np-src.png'), encodePng(src, 56, 56));
+  fs.writeFileSync(path.join(fx, 'np-art.png'), encodePng(A.d, 56, 56));
+  fs.writeFileSync(path.join(fx, 'np-sw.json'), JSON.stringify({ bright: A.bright, sat: A.sat, dark: A.dark, pal: A.pal }) + '\n');
+  return ['np-src.png', 'np-art.png', 'np-sw.json'];
+}
+
 function main() {
   const check = process.argv.includes('--check');
   const { scenarios } = JSON.parse(fs.readFileSync(path.join(dir, 'scenarios.json'), 'utf8'));
@@ -96,6 +113,7 @@ function main() {
     fs.writeFileSync(path.join(fx, sc.id + '.strip.json'), a.strip);
     keep.add(sc.id + '.png').add(sc.id + '.strip.json');
   }
+  for (const f of npFixtures(fx)) keep.add(f);
   for (const f of fs.readdirSync(fx)) if (!keep.has(f)) fs.unlinkSync(path.join(fx, f));
   fs.writeFileSync(path.join(dir, 'goldens.json'), JSON.stringify(goldens(), null, 1) + '\n');
   console.log(scenarios.length + ' scenarios');
