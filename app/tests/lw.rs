@@ -631,19 +631,35 @@ async fn mosaic_gallery_and_image_settings_are_validated() {
     let (c, v) = lw_put(
         &s,
         &t,
-        json!({"enabled": true, "gallery": {"palette": "adaptive", "dither": "fs"}}),
+        json!({"enabled": true, "gallery": {"palette": "fixed", "dither": "fs", "portrait": "skip", "shadow_gamma": 0.5}}),
     )
     .await;
     assert_eq!(
         (
             c,
             v["gallery"]["palette"].as_str(),
-            v["gallery"]["dither"].as_str()
+            v["gallery"]["dither"].as_str(),
+            v["gallery"]["portrait"].as_str()
         ),
-        (200, Some("adaptive"), Some("fs"))
+        (200, Some("fixed"), Some("fs"), Some("skip"))
     );
     let (_, v) = lw_put(&s, &t, json!({"enabled": true})).await;
-    assert_eq!(v["gallery"]["palette"], "fixed");
+    assert_eq!(
+        (
+            v["gallery"]["palette"].as_str(),
+            v["gallery"]["portrait"].as_str()
+        ),
+        (Some("adaptive"), Some("crop_fit"))
+    );
+    assert!(v["gallery"].get("shadow_gamma").is_some_and(|g| g == 0.7));
+    for bad in [
+        json!({"shadow_gamma": 0.2}),
+        json!({"floor_day": 0.9}),
+        json!({"portrait_crop_aspect": 3.0}),
+    ] {
+        let (c, _) = lw_put(&s, &t, json!({"enabled": true, "gallery": bad})).await;
+        assert_eq!(c, 422);
+    }
 }
 
 #[tokio::test]
@@ -666,17 +682,17 @@ async fn gallery_photo_is_retreated_when_the_palette_changes() {
     wait(&|| store.get(pi_matrix::lw::image::Slot::Gallery).is_some());
     let (rev, fixed) = store.get(pi_matrix::lw::image::Slot::Gallery).unwrap();
     assert_eq!(Some(rev), ack["rev"].as_u64());
-    assert_eq!(fixed.pal.len(), 32);
+    assert_eq!(fixed.pal.len(), 24);
     lw_put(
         &s,
         &t,
-        json!({"enabled": true, "gallery": {"palette": "adaptive"}}),
+        json!({"enabled": true, "gallery": {"palette": "fixed"}}),
     )
     .await;
     wait(&|| {
         store
             .get(pi_matrix::lw::image::Slot::Gallery)
-            .is_some_and(|g| g.1.pal.len() == 24)
+            .is_some_and(|g| g.1.pal.len() == 32)
     });
     // Same photo, same revision: no new-image interrupt.
     assert_eq!(

@@ -22,6 +22,8 @@ const CYCLE: f64 = 24.0;
 #[derive(Clone, Debug, PartialEq)]
 pub struct GalleryView {
     pub img: Arc<Indexed>,
+    /// Photo treatment (tone curve, no lint/floor/boost). Off only for the REF parity renders.
+    pub photo: bool,
 }
 
 impl GalleryView {
@@ -32,7 +34,7 @@ impl GalleryView {
             return None;
         }
         let (_, img) = d.images.0.get(Slot::Gallery)?;
-        (img.w == GAL_W && img.h == GAL_H).then_some(Self { img })
+        (img.w == GAL_W && img.h == GAL_H).then_some(Self { img, photo: true })
     }
 }
 
@@ -63,7 +65,10 @@ impl Scene for GalleryScene {
         "gallery"
     }
     fn flags(&self) -> SceneFlags {
-        SceneFlags::default()
+        SceneFlags {
+            photo: self.view.photo,
+            ..SceneFlags::default()
+        }
     }
     fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
         let mut ent = *self.ent.get_or_insert(c.t);
