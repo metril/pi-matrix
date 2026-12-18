@@ -779,11 +779,13 @@ pub struct LwGallery {
     pub portrait: LwPortrait,
     /// Width over height of the `crop_fit` crop (0.75-1.5, default 1.0).
     pub portrait_crop_aspect: f64,
-    /// Shadow-lift exponent (0.4-1.0, default 0.7; lower lifts shadows more).
+    /// Stretch each photo's contrast (1st to 99th percentile of lightness, gain at most 3x).
+    pub auto_levels: bool,
+    /// Shadow-lift exponent (0.4-1.0, default 0.85; lower lifts shadows more).
     pub shadow_gamma: f64,
-    /// Lightness floor by day (OKLab L, 0-0.6, default 0.45).
+    /// Lightness floor by day (OKLab L, 0-0.6, default 0.40).
     pub floor_day: f64,
-    /// Lightness floor by night (OKLab L, 0-0.6, default 0.30).
+    /// Lightness floor by night (OKLab L, 0-0.6, default 0.20).
     pub floor_night: f64,
 }
 
@@ -794,9 +796,10 @@ impl Default for LwGallery {
             dither: LwDither::default(),
             portrait: LwPortrait::default(),
             portrait_crop_aspect: 1.0,
-            shadow_gamma: 0.7,
-            floor_day: 0.45,
-            floor_night: 0.30,
+            auto_levels: true,
+            shadow_gamma: 0.85,
+            floor_day: 0.40,
+            floor_night: 0.20,
         }
     }
 }
@@ -1193,8 +1196,11 @@ mod tests {
         assert!(!serde_json::to_string(&s).unwrap().contains("shadow_gamma"));
         s.gallery.portrait = LwPortrait::Skip;
         s.gallery.shadow_gamma = 0.5;
+        s.gallery.auto_levels = false;
         let j = serde_json::to_string(&s).unwrap();
         assert!(j.contains("\"portrait\":\"skip\"") && j.contains("shadow_gamma"));
+        assert!(j.contains("\"auto_levels\":false"));
+        assert!(LwGallery::default().auto_levels);
         let back: LwSettings = serde_json::from_str(&j).unwrap();
         assert_eq!(back.gallery, s.gallery);
         for (f, set) in [

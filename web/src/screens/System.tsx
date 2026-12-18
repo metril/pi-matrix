@@ -305,6 +305,7 @@ function MosaicGallery({ unit }: { unit: string }) {
           <option value="crop">Wide crop</option>
         </Select>
         <TextField label="Portrait crop shape" type="number" inputMode="decimal" step={0.05} min={0.75} max={1.5} value={lw.gallery.portrait_crop_aspect} onChange={(e) => setN('portrait_crop_aspect', e.currentTarget.value)} helper="Width over height of the crisp part (0.75 to 1.5)." />
+        <Row label="Photo auto contrast"><Toggle label="Photo auto contrast" checked={lw.gallery.auto_levels} onChange={(a) => void setG({ auto_levels: a })} /></Row>
         <TextField label="Photo shadow lift" type="number" inputMode="decimal" step={0.05} min={0.4} max={1} value={lw.gallery.shadow_gamma} onChange={(e) => setN('shadow_gamma', e.currentTarget.value)} helper="Lower brightens shadows more (0.4 to 1)." />
         <TextField label="Photo floor, day" type="number" inputMode="decimal" step={0.01} min={0} max={0.6} value={lw.gallery.floor_day} onChange={(e) => setN('floor_day', e.currentTarget.value)} helper="Darkest level of a photo by day (0 to 0.6)." />
         <TextField label="Photo floor, night" type="number" inputMode="decimal" step={0.01} min={0} max={0.6} value={lw.gallery.floor_night} onChange={(e) => setN('floor_night', e.currentTarget.value)} />

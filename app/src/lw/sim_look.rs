@@ -184,6 +184,7 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
                 } else {
                     LwPalette::Fixed
                 },
+                auto_levels: v["auto_levels"].as_bool().unwrap_or(true),
                 portrait: match v["portrait"].as_str() {
                     Some("fit") => LwPortrait::Fit,
                     Some("crop") => LwPortrait::Crop,
@@ -196,7 +197,11 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
                 lift_dark(&mut f);
             }
             SceneInput::Gallery(crate::lw::scenes::gallery::GalleryView {
-                img: std::sync::Arc::new(quant_gallery(&f, o)),
+                img: std::sync::Arc::new(if photo {
+                    crate::lw::image::treat_src(&f, o)
+                } else {
+                    quant_gallery(&f, o)
+                }),
                 photo,
             })
         }
