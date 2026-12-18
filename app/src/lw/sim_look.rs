@@ -174,7 +174,7 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
         )),
         "gallery" => {
             use crate::lw::image::{decode, gallery_src_for, lift_dark, quant_gallery};
-            use crate::models::{LwGallery, LwPalette, LwPortrait};
+            use crate::models::{LwDither, LwDownscale, LwGallery, LwPalette, LwPortrait, LwStyle};
             let path = v["image"].as_str().ok_or("gallery needs state.image")?;
             let s = decode(&std::fs::read(path).map_err(|e| e.to_string())?)?;
             let photo = v["photo"].as_bool().unwrap_or(true);
@@ -183,6 +183,21 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
                     LwPalette::Adaptive
                 } else {
                     LwPalette::Fixed
+                },
+                style: if v["style"].as_str() == Some("faithful") {
+                    LwStyle::Faithful
+                } else {
+                    LwStyle::PixelArt
+                },
+                downscale: if v["downscale"].as_str() == Some("feature") {
+                    LwDownscale::Feature
+                } else {
+                    LwDownscale::Area
+                },
+                dither: if v["dither"].as_str() == Some("blue_noise") {
+                    LwDither::BlueNoise
+                } else {
+                    LwDither::Bayer
                 },
                 auto_levels: v["auto_levels"].as_bool().unwrap_or(true),
                 portrait: match v["portrait"].as_str() {

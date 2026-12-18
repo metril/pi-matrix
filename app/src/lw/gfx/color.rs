@@ -2,6 +2,7 @@
 //! Colours are `[u8; 3]`; REF byte stores that wrap (`Uint8Array`) saturate here, which only differs out of range.
 
 use crate::lw::m;
+use crate::models::LwToneMap;
 
 pub type Rgb = [u8; 3];
 
@@ -326,6 +327,22 @@ pub struct PhotoTone {
     pub gamma: f64,
     /// Chroma scale (1 = the curve's own).
     pub sat: f64,
+    /// Faithful photos: the display-adaptive curve replaces the floor curve.
+    pub faith: Option<Faith>,
+}
+
+/// Panel model and curve of a faithful photo (see `FaithLut`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Faith {
+    pub map: LwToneMap,
+    /// Effective black of the panel (OKLab L).
+    pub black_l: f64,
+    /// Ambient reflection off the diffuser (relative to peak at full ambient).
+    pub reflect: f64,
+    /// Relative peak luminance.
+    pub peak: f64,
+    /// Ambient light 0 (night) to 1 (day).
+    pub amb: f64,
 }
 
 impl Default for PhotoTone {
@@ -334,6 +351,7 @@ impl Default for PhotoTone {
             f: 0.30,
             gamma: 0.7,
             sat: 1.0,
+            faith: None,
         }
     }
 }
@@ -341,6 +359,9 @@ impl Default for PhotoTone {
 /// Applies the photo tone curve to every lit pixel (exact black, the transition ground, stays).
 /// Shares `memo` with `floor_pass`; a tagged `spread` keeps the two tables apart.
 pub fn tone_pass(fb: &mut [u8], t: PhotoTone, memo: &mut FloorMemo) {
+    if let Some(f) = t.faith {
+        return faith_pass(fb, f, t.sat, memo);
+    }
     if t.f.is_nan() || (t.f <= 0.0 && t.gamma >= 1.0 && t.sat == 1.0) {
         return;
     }
@@ -370,6 +391,157 @@ pub fn tone_pass(fb: &mut [u8], t: PhotoTone, memo: &mut FloorMemo) {
 
 const TONE_TAG: f64 = -7.0;
 
+const FAITH_N: usize = 1024;
+const ENC_N: usize = 2048;
+/// Ambient buckets (the table is rebuilt only when the bucket or a setting changes).
+const AMB_STEPS: f64 = 32.0;
+
+/// Display-time tone table of a faithful photo: relative luminance in (indexed by its square
+/// root) to relative luminance out. Black maps to the effective black of the panel
+/// (`black_l^3 + reflect * ambient`), white to `peak`.
+pub struct FaithLut {
+    key: (LwToneMap, u64, u64, u64, u32),
+    out: [f32; FAITH_N + 1],
+}
+
+fn fin(v: f64, lo: f64, hi: f64, d: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(lo, hi)
+    } else {
+        d
+    }
+}
+
+/// The curve alone, `y` and result in 0..1 (monotone, 0 to 0).
+fn curve(map: LwToneMap, y: f64, pb: f64) -> f64 {
+    let norm = |f: &dyn Fn(f64) -> f64, x: f64, w: f64| (f(x) / f(w)).clamp(0.0, 1.0);
+    match map {
+        LwToneMap::MantiukSimple => {
+            // Perceptual domain; a toe that grows with the lifted black keeps shadow contrast.
+            let p = m::cbrt(y);
+            let k = (pb * 1.2).clamp(0.0, 0.5);
+            (1.0 - k) * p + k * p * p * (3.0 - 2.0 * p)
+        }
+        LwToneMap::Reinhard => m::cbrt(norm(&|x| x * (1.0 + x / 4.0) / (1.0 + x), y, 1.0)),
+        LwToneMap::Aces => m::cbrt(norm(
+            &|x| {
+                let x = x * 0.8;
+                (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)
+            },
+            y,
+            1.0,
+        )),
+        LwToneMap::Hable => m::cbrt(norm(
+            &|x| {
+                let x = x * 2.0;
+                (x * (0.15 * x + 0.05) + 0.004) / (x * (0.15 * x + 0.5) + 0.06) - 0.02 / 0.3
+            },
+            y,
+            1.0,
+        )),
+    }
+}
+
+impl FaithLut {
+    fn key(f: Faith) -> (LwToneMap, u64, u64, u64, u32) {
+        (
+            f.map,
+            fin(f.black_l, 0.0, 0.4, 0.12).to_bits(),
+            fin(f.reflect, 0.0, 0.3, 0.05).to_bits(),
+            fin(f.peak, 0.3, 1.0, 1.0).to_bits(),
+            m::round(fin(f.amb, 0.0, 1.0, 0.0) * AMB_STEPS) as u32,
+        )
+    }
+
+    pub fn new(f: Faith) -> Self {
+        let key = Self::key(f);
+        let (bl, rf, pk) = (
+            f64::from_bits(key.1),
+            f64::from_bits(key.2),
+            f64::from_bits(key.3),
+        );
+        let yb = (bl * bl * bl + rf * f64::from(key.4) / AMB_STEPS).min(pk * 0.9);
+        let (pb, pp) = (m::cbrt(yb), m::cbrt(pk));
+        let mut out = [0.0f32; FAITH_N + 1];
+        for (i, o) in out.iter_mut().enumerate() {
+            let y = (i as f64 / FAITH_N as f64).powi(2);
+            let p = pb + (pp - pb) * curve(f.map, y, pb).clamp(0.0, 1.0);
+            *o = (p * p * p) as f32;
+        }
+        Self { key, out }
+    }
+
+    fn matches(&self, f: Faith) -> bool {
+        self.key == Self::key(f)
+    }
+
+    /// Output luminance for input luminance `y`.
+    fn at(&self, y: f32) -> f32 {
+        let q = (y.max(0.0).sqrt() * FAITH_N as f32).min(FAITH_N as f32);
+        let (i, t) = (q as usize, q.fract());
+        let j = (i + 1).min(FAITH_N);
+        self.out[i] + (self.out[j] - self.out[i]) * t
+    }
+}
+
+fn tables() -> &'static ([f32; 256], [u8; ENC_N + 1]) {
+    static T: std::sync::OnceLock<([f32; 256], [u8; ENC_N + 1])> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let mut lin = [0.0f32; 256];
+        for (i, l) in lin.iter_mut().enumerate() {
+            *l = srgb_lin(i as u8) as f32;
+        }
+        let mut enc = [0u8; ENC_N + 1];
+        for (i, e) in enc.iter_mut().enumerate() {
+            let v = (i as f64 / ENC_N as f64).powi(2);
+            let c = if v <= 0.003_130_8 {
+                v * 12.92
+            } else {
+                1.055 * m::pow(v, 1.0 / 2.4) - 0.055
+            };
+            *e = m::round(c * 255.0).clamp(0.0, 255.0) as u8;
+        }
+        (lin, enc)
+    })
+}
+
+/// Faithful display pass: per pixel a luminance-ratio tone map in linear light (hue kept, the
+/// part of the lift the ratio cannot carry is added as neutral), saturation `sat` about the
+/// luminance. Exact black stays.
+fn faith_pass(fb: &mut [u8], f: Faith, sat: f64, memo: &mut FloorMemo) {
+    if !memo.faith.as_ref().is_some_and(|l| l.matches(f)) {
+        memo.faith = Some(FaithLut::new(f));
+    }
+    let Some(lut) = memo.faith.as_ref() else {
+        return;
+    };
+    let (lin, enc) = tables();
+    let sat = fin(sat, 0.0, 2.0, 1.0) as f32;
+    for px in fb.as_chunks_mut::<3>().0.iter_mut() {
+        if (px[0] | px[1] | px[2]) == 0 {
+            continue;
+        }
+        let c = [
+            lin[px[0] as usize],
+            lin[px[1] as usize],
+            lin[px[2] as usize],
+        ];
+        let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let c = if sat == 1.0 {
+            c
+        } else {
+            c.map(|v| (y + sat * (v - y)).max(0.0))
+        };
+        let yo = lut.at(y);
+        let g = if y > 1e-6 { (yo / y).min(2.5) } else { 0.0 };
+        let res = (yo - y * g).max(0.0);
+        for k in 0..3 {
+            let v = (c[k] * g + res).clamp(0.0, 1.0);
+            px[k] = enc[(v.sqrt() * ENC_N as f32 + 0.5) as usize];
+        }
+    }
+}
+
 /// Memo for `floor_pass` (REF `FLOORMAP`/`FLOORV`), reset when `lm`, `boost` or `spread` changes.
 pub struct FloorMemo {
     /// Direct-mapped (key, value); key `u32::MAX` marks an empty slot (real keys are 24-bit).
@@ -377,6 +549,7 @@ pub struct FloorMemo {
     v: f64,
     boost: f64,
     spread: f64,
+    faith: Option<FaithLut>,
 }
 
 const MEMO_BITS: u32 = 13;
@@ -389,6 +562,7 @@ impl FloorMemo {
             v: -1.0,
             boost: 1.0,
             spread: 0.0,
+            faith: None,
         }
     }
 }
@@ -567,5 +741,114 @@ mod tests {
     fn hex_and_palette() {
         assert_eq!(hex("#ffd23f"), p::SUN);
         assert_eq!(MASTER.len(), 32);
+    }
+
+    fn faith(map: LwToneMap, amb: f64) -> Faith {
+        Faith {
+            map,
+            black_l: 0.12,
+            reflect: 0.05,
+            peak: 1.0,
+            amb,
+        }
+    }
+
+    const MAPS: [LwToneMap; 4] = [
+        LwToneMap::MantiukSimple,
+        LwToneMap::Reinhard,
+        LwToneMap::Aces,
+        LwToneMap::Hable,
+    ];
+
+    #[test]
+    fn faithful_curves_are_monotone_bounded_and_lift_black_with_ambient() {
+        for map in MAPS {
+            let (n, d) = (
+                FaithLut::new(faith(map, 0.0)),
+                FaithLut::new(faith(map, 1.0)),
+            );
+            let mut prev = (-1.0f32, -1.0f32);
+            for i in 0..=100 {
+                let y = (i as f32 / 100.0).powi(2);
+                let (a, b) = (n.at(y), d.at(y));
+                assert!(
+                    a >= prev.0 && b >= prev.1 && a <= 1.0001 && b <= 1.0001,
+                    "{map:?}"
+                );
+                assert!(b >= a - 1e-6, "day black is lifted {map:?}");
+                prev = (a, b);
+            }
+            assert!((n.at(0.0) - 0.12f32.powi(3)).abs() < 1e-6, "{map:?}");
+            assert!(d.at(0.0) > n.at(0.0) + 0.04, "{map:?}");
+            assert!((n.at(1.0) - 1.0).abs() < 1e-3, "{map:?}");
+        }
+    }
+
+    #[test]
+    fn faithful_pass_is_finite_for_hostile_settings_and_keeps_exact_black() {
+        let mut fb: Vec<u8> = (0..=255u8).flat_map(|v| [v, 255 - v, v / 2]).collect();
+        fb[..3].copy_from_slice(&[0, 0, 0]);
+        let mut memo = FloorMemo::new();
+        for f in [
+            Faith {
+                map: LwToneMap::Hable,
+                black_l: f64::NAN,
+                reflect: f64::INFINITY,
+                peak: -1.0,
+                amb: f64::NAN,
+            },
+            faith(LwToneMap::Aces, 7.0),
+        ] {
+            let mut x = fb.clone();
+            tone_pass(
+                &mut x,
+                PhotoTone {
+                    sat: f64::NAN,
+                    faith: Some(f),
+                    ..PhotoTone::default()
+                },
+                &mut memo,
+            );
+            assert_eq!(&x[..3], [0, 0, 0]);
+            assert!(x[3..]
+                .chunks(3)
+                .all(|c| c != [0, 0, 0] || fb.chunks(3).any(|p| p == c)));
+        }
+    }
+
+    #[test]
+    fn faithful_pass_night_is_darker_than_day_and_lut_is_cached_per_bucket() {
+        let mut memo = FloorMemo::new();
+        let px = vec![30u8, 40, 50, 200, 180, 160];
+        let run = |amb, memo: &mut FloorMemo| {
+            let mut x = px.clone();
+            let t = PhotoTone {
+                faith: Some(faith(LwToneMap::MantiukSimple, amb)),
+                ..PhotoTone::default()
+            };
+            tone_pass(&mut x, t, memo);
+            x
+        };
+        let (n, d) = (run(0.0, &mut memo), run(1.0, &mut memo));
+        assert!(n[0] < d[0] && n[1] < d[1] && n[2] < d[2]);
+        let k = memo.faith.as_ref().unwrap().key;
+        run(1.0, &mut memo);
+        run(1.0 + 0.001, &mut memo);
+        assert_eq!(memo.faith.as_ref().unwrap().key, k);
+    }
+
+    #[test]
+    fn pixel_art_tone_is_untouched_without_faith() {
+        let mut a = vec![10u8, 90, 200, 0, 0, 0, 255, 255, 255];
+        let mut b = a.clone();
+        let mut memo = FloorMemo::new();
+        tone_pass(&mut a, PhotoTone::default(), &mut memo);
+        let t = PhotoTone {
+            faith: None,
+            ..PhotoTone::default()
+        };
+        tone_pass(&mut b, t, &mut memo);
+        assert_eq!(a, b);
+        assert_eq!(&a[3..6], [0, 0, 0]);
     }
 }
