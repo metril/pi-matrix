@@ -245,6 +245,7 @@ pub struct AppState {
     /// RAM only; nothing here is ever written to disk.
     lw: Mutex<LwRt>,
     time: Mutex<TimePoller>,
+    ptp: crate::lw::ptp::PtpShared,
     boot_id: String,
 }
 
@@ -343,6 +344,7 @@ impl AppState {
             reinit_s: 0.into(),
             lw: Mutex::new(LwRt::default()),
             time: Mutex::new(TimePoller::new()),
+            ptp: Default::default(),
             boot_id: read_boot_id(),
         })
     }
@@ -976,7 +978,8 @@ impl AppState {
         self.refresh_fans();
         let now = self.stats.read();
         let tcfg = self.settings.get().living_window.time;
-        let time = lock(&self.time).poll(Instant::now(), &tcfg).clone();
+        let ptp = lock(&self.ptp).clone();
+        let time = lock(&self.time).poll(Instant::now(), &tcfg, &ptp).clone();
         let mut l = lock(&self.live);
         l.time = time;
         let rev = self.library.revision();
@@ -989,6 +992,11 @@ impl AppState {
             l.stats_at = Instant::now();
             self.publish(Event::Stats(now));
         }
+    }
+
+    /// PTP status written by the `lw::ptp` driver, read by the time poller.
+    pub fn ptp_shared(&self) -> crate::lw::ptp::PtpShared {
+        self.ptp.clone()
     }
 
     /// Seconds between panel config re-sends (0 = never).

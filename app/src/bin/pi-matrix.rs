@@ -159,6 +159,7 @@ fn main() {
     };
     let engine = Engine::spawn(state.clone(), panel, strip);
     let ops: Arc<dyn pi_matrix::system::SystemOps> = Arc::new(CommandOps);
+    pi_matrix::lw::ptp::spawn(&state, ops.clone());
     let os = OsPaths::from_env();
     let app_dir = os.app.clone();
     let updater = pi_matrix::update::Updater::spawn(state.clone(), ops.clone(), os.clone());
