@@ -1,0 +1,44 @@
+import { Fold, Group, SegField, Slider, TextField } from '../../components/controls';
+import { FDEF, useLw, useLwState, type LwSettings } from '../../lib/lw';
+
+type P = { lw: LwSettings; setLw: (v: LwSettings) => void; unit: string };
+type Fl = typeof FDEF;
+const LIFT: [keyof Fl, string, number, number, number, number, string, string?][] = [
+  ['day', 'Dark-scene lift, day', 0, 80, 1, 100, '%', 'Lifts very dark pixels so scenes stay visible behind the diffuser.'],
+  ['night', 'Dark-scene lift, night', 0, 80, 1, 100, '%'],
+  ['chroma_boost', 'Colour boost', 1, 2, 0.05, 1, '×', 'Extra colour in the lifted pixels.'],
+  ['spread', 'Layer separation', 0, 30, 1, 100, '%', 'Keeps dark layers distinct instead of flattening them.'],
+];
+const LUX: [keyof Fl, string, number][] = [['lux_low', 'Night below (lx)', 1], ['lux_high', 'Day above (lx)', 10]];
+
+export function Light({ lw, setLw, unit }: P) {
+  const { put, err } = useLw(setLw, unit);
+  const lux = useLwState()?.ambient?.lux;
+  const fl = { ...FDEF, ...lw.floor };
+  const set = (p: Partial<Fl>) => void put({ floor: { ...fl, ...p } });
+  return (
+    <>
+      <Group title="Light and night">
+        <div class="pad">
+          <SegField name="night-by" label="Night time" value={fl.adaptive ? 's' : 'c'} options={[['c', 'Clock'], ['s', 'Light sensor']]} onChange={(v) => set({ adaptive: v === 's' })} />
+          {fl.adaptive && (
+            <>
+              {LUX.map(([k, l, step]) => (
+                <TextField key={k} label={l} type="number" inputMode="decimal" step={step} min={0.1} max={100000} value={fl[k] as number} onChange={(e) => { const n = parseFloat(e.currentTarget.value); if (Number.isFinite(n) && n !== fl[k]) set({ [k]: n }); }} helper={k === 'lux_low' ? `Needs an illuminance sensor in Home Assistant.${lux != null ? ` Reading now: ${Math.round(lux)} lx.` : ' No reading yet; the clock is used.'}` : 'Between the two, the lift blends smoothly.'} />
+              ))}
+            </>
+          )}
+          {err && <p class="errmsg" role="alert">{err}</p>}
+        </div>
+      </Group>
+      <Fold title="Dark-scene lift (advanced)" onReset={() => set({ day: FDEF.day, night: FDEF.night, chroma_boost: FDEF.chroma_boost, spread: FDEF.spread })}>
+        {LIFT.map(([k, l, min, max, step, m, u, h]) => (
+          <div key={k}>
+            <Slider label={l} unit={u} min={min} max={max} step={step} value={+((fl[k] as number) * m).toFixed(2)} onInput={() => {}} onCommit={(v) => set({ [k]: +(v / m).toFixed(3) })} />
+            {h && <p class="help">{h}</p>}
+          </div>
+        ))}
+      </Fold>
+    </>
+  );
+}

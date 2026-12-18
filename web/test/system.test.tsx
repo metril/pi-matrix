@@ -16,13 +16,8 @@ function html(cap = 50, update?: object) {
   return render(<AppCtx.Provider value={st}><System /></AppCtx.Provider>);
 }
 
-test('cap above 50 shows warning', () => {
-  expect(html(70)).toContain('Above 50');
-  expect(html(50)).not.toContain('Above 50');
-});
 test('static copy and update state', () => {
   const h = html();
-  expect(h).toContain('Maximum panel brightness.');
   expect(h).toContain('Up to date');
   expect(h).toContain('Forget this browser');
   expect(h).toContain('Reboot unit');
@@ -68,8 +63,8 @@ test('app and OS update rows each get an install button', () => {
 
 test('system keeps unit-level groups only', () => {
   const h = html();
-  for (const t of ['Panel', 'Updates', 'Network', 'Remote access (SSH)', 'Backup', 'This browser', 'Licences']) expect(h).toContain(t);
-  for (const t of ['Gallery', 'Mosaic', 'Floor, day', 'Temperature unit', 'Photo contrast']) expect(h).not.toContain(t);
+  for (const t of ['Unit', 'Unit details', 'Updates', 'Network and time', 'Remote access (SSH)', 'Backup', 'This browser', 'Licences', 'Restart']) expect(h).toContain(t);
+  for (const t of ['Gallery', 'Mosaic', 'Floor, day', 'Temperature unit', 'Photo contrast', 'Brightness cap', 'White balance']) expect(h).not.toContain(t);
   expect(h.match(/>Updates</g)?.length).toBe(1);
   expect(h).not.toContain('>Display<');
 });
