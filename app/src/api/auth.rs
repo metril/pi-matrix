@@ -1,10 +1,12 @@
 use super::{ApiError, Body, ErrorBody, Shared};
 use crate::models::{Content, FieldError, Rgb};
 use crate::settings::write_json_atomic_mode;
-use axum::extract::{RawQuery, Request, State};
+use axum::extract::connect_info::Connected;
+use axum::extract::{ConnectInfo, RawQuery, Request, State};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::Response;
+use axum::serve::IncomingStream;
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -315,18 +317,36 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> Vec<u8> {
     outer.finalize().to_vec()
 }
 
+/// The local address of an accepted connection (what the client actually reached).
+#[derive(Clone, Copy, Debug)]
+pub struct LocalAddr(pub std::net::SocketAddr);
+
+impl Connected<IncomingStream<'_, tokio::net::TcpListener>> for LocalAddr {
+    fn connect_info(s: IncomingStream<'_, tokio::net::TcpListener>) -> Self {
+        LocalAddr(
+            s.io()
+                .local_addr()
+                .unwrap_or_else(|_| ([0, 0, 0, 0], 0).into()),
+        )
+    }
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct ChallengeResponse {
     pub unit_id: String,
-    /// One proof per stored token: hex HMAC-SHA256 over `pi-matrix-challenge:<nonce>`, keyed
-    /// with the ASCII hex SHA-256 of that token. A client that holds a token finds its proof
-    /// in the list without the token ever leaving it.
+    /// One proof per stored token: hex HMAC-SHA256 over
+    /// `pi-matrix-challenge:<nonce>|<addr>`, keyed with the ASCII hex SHA-256 of that token.
+    /// A client that holds a token finds its proof in the list without the token ever leaving
+    /// it. `addr` binds the proof to the socket address the request arrived on, so a relay
+    /// that forwards the challenge gets proofs for a different address.
     pub proofs: Vec<String>,
+    /// `ip:port` the request was received on (`[ip]:port` for IPv6). For debugging.
+    pub addr: String,
 }
 
 impl Tokens {
-    fn proofs(&self, nonce: &str) -> Vec<String> {
-        let msg = format!("pi-matrix-challenge:{nonce}");
+    fn proofs(&self, nonce: &str, addr: &str) -> Vec<String> {
+        let msg = format!("pi-matrix-challenge:{nonce}|{addr}");
         lock(&self.list)
             .iter()
             .map(|t| hex::encode(hmac_sha256(t.sha256_hex.as_bytes(), msg.as_bytes())))
@@ -342,6 +362,7 @@ impl Tokens {
         (status = 429, body = ErrorBody, description = "More than 30 challenges in a minute")))]
 pub async fn challenge(
     State(c): State<Shared>,
+    ConnectInfo(LocalAddr(local)): ConnectInfo<LocalAddr>,
     RawQuery(q): RawQuery,
 ) -> Result<Json<ChallengeResponse>, ApiError> {
     let nonce = q
@@ -371,9 +392,11 @@ pub async fn challenge(
         }
         p.challenges.push_back(now);
     }
+    let addr = local.to_string();
     Ok(Json(ChallengeResponse {
         unit_id: c.cfg.unit_id.clone(),
-        proofs: c.tokens.proofs(nonce),
+        proofs: c.tokens.proofs(nonce, &addr),
+        addr,
     }))
 }
 
@@ -394,10 +417,10 @@ mod tests {
     #[test]
     fn challenge_proof_vector() {
         let key = sha_hex(&"a".repeat(64));
-        let msg = format!("pi-matrix-challenge:{}", "ab".repeat(16));
+        let msg = format!("pi-matrix-challenge:{}|192.0.2.7:8080", "ab".repeat(16));
         assert_eq!(
             hex::encode(hmac_sha256(key.as_bytes(), msg.as_bytes())),
-            "0a68ac5a5d021557b02c3319f3cbdc3fb95325d43a3310680c4af5fff2fae442"
+            "d76967d6a8cc18ab7badb008975f8f0ec9b4f2aac40afd42af8d527b07883a80"
         );
     }
 }

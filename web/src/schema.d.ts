@@ -713,10 +713,14 @@ export interface components {
             unit_id: string;
         };
         ChallengeResponse: {
+            /** @description `ip:port` the request was received on (`[ip]:port` for IPv6). For debugging. */
+            addr: string;
             /**
-             * @description One proof per stored token: hex HMAC-SHA256 over `pi-matrix-challenge:<nonce>`, keyed
-             *     with the ASCII hex SHA-256 of that token. A client that holds a token finds its proof
-             *     in the list without the token ever leaving it.
+             * @description One proof per stored token: hex HMAC-SHA256 over
+             *     `pi-matrix-challenge:<nonce>|<addr>`, keyed with the ASCII hex SHA-256 of that token.
+             *     A client that holds a token finds its proof in the list without the token ever leaving
+             *     it. `addr` binds the proof to the socket address the request arrived on, so a relay
+             *     that forwards the challenge gets proofs for a different address.
              */
             proofs: string[];
             unit_id: string;

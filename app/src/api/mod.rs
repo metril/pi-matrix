@@ -13,6 +13,7 @@ mod setup;
 mod update;
 mod web;
 
+pub use auth::LocalAddr;
 pub use setup::SetupWatcher;
 
 /// The `GET /lw/settings` JSON (Mosaic key redacted); also carried by `lw_settings` events.
