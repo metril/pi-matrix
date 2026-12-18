@@ -206,7 +206,12 @@ fn main() {
             Ok(l) => {
                 let app = app.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = axum::serve(l, app).await {
+                    if let Err(e) = axum::serve(
+                        l,
+                        app.into_make_service_with_connect_info::<pi_matrix::api::LocalAddr>(),
+                    )
+                    .await
+                    {
                         eprintln!("pi-matrix: captive listener: {e}");
                     }
                 });
@@ -225,7 +230,11 @@ fn main() {
         });
         let bl = blank.clone();
         run_until_drained(
-            axum::serve(l, app).with_graceful_shutdown(wait_signalled(&SIGNALLED)),
+            axum::serve(
+                l,
+                app.into_make_service_with_connect_info::<pi_matrix::api::LocalAddr>(),
+            )
+            .with_graceful_shutdown(wait_signalled(&SIGNALLED)),
             &SIGNALLED,
             move || bl(),
             DRAIN_GRACE,

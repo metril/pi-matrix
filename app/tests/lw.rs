@@ -234,7 +234,7 @@ async fn ride_block_roundtrips_and_est_ftp_and_the_pin_are_exposed() {
         &t,
         Method::PUT,
         "/lw/settings",
-        Some(json!({"enabled": false})),
+        Some(json!({"enabled": false, "ride": null})),
     )
     .await;
     assert_eq!(c, 200);
@@ -405,7 +405,7 @@ async fn enable_disable_restores_content_and_strip() {
         &t,
         Method::PUT,
         "/lw/settings",
-        Some(json!({"enabled": true})),
+        Some(json!({"enabled": true, "rotation": null})),
     )
     .await;
     assert_eq!(c, 200);
@@ -718,6 +718,7 @@ async fn mosaic_runs_only_while_enabled_and_fully_configured() {
         json!({"base_url": "http://mosaic.invalid", "api_key": KEY}),
         json!({"base_url": "http://mosaic.invalid", "group_id": "g", "clear_api_key": true}),
     ] {
+        lw_put(&s, &t, json!({"enabled": true, "mosaic": null})).await;
         lw_put(&s, &t, json!({"enabled": true, "mosaic": m})).await;
         assert!(mosaic_state().await.is_null());
     }
@@ -775,7 +776,7 @@ async fn mosaic_gallery_and_image_settings_are_validated() {
         ),
         (200, Some("fixed"), Some("floyd_steinberg"), Some("skip"))
     );
-    let (_, v) = lw_put(&s, &t, json!({"enabled": true})).await;
+    let (_, v) = lw_put(&s, &t, json!({"enabled": true, "gallery": null})).await;
     assert_eq!(
         (
             v["gallery"]["palette"].as_str(),
@@ -926,4 +927,125 @@ async fn look_presets_in_catalog_and_applied_on_put() {
     )
     .await;
     assert_eq!(v["gallery"]["look"], "custom");
+}
+
+#[tokio::test]
+async fn lw_settings_put_is_a_merge_patch() {
+    let s = start().await;
+    let t = s.token().await;
+    let disk = s._dir.path().join("data/settings.json");
+    let full = json!({
+        "enabled": true, "dryer_typical_min": 90,
+        "floor": {"day": 0.1, "adaptive": false},
+        "mosaic": mosaic(Some(KEY)),
+        "gallery": {"look": "custom"},
+        "time": {"primary": ["a.invalid"], "backup": ["b.invalid", "c.invalid"]},
+    });
+    let (c, before) = lw_put(&s, &t, full).await;
+    assert_eq!(c, 200, "{before}");
+    // Only `time` sent: every other setting stays, and arrays replace.
+    let (c, v) = lw_put(&s, &t, json!({"time": {"backup": ["d.invalid"]}})).await;
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(v["time"]["backup"], json!(["d.invalid"]));
+    assert_eq!(v["time"]["primary"], json!(["a.invalid"]));
+    for k in ["enabled", "dryer_typical_min", "floor", "mosaic", "gallery"] {
+        assert_eq!(v[k], before[k], "{k}");
+    }
+    // Nested: one floor field.
+    let (_, v) = lw_put(&s, &t, json!({"floor": {"adaptive": true}})).await;
+    assert_eq!(v["floor"]["adaptive"], true);
+    assert_eq!(v["floor"]["day"], before["floor"]["day"]);
+    // null resets to the default.
+    let (c, v) = lw_put(
+        &s,
+        &t,
+        json!({"dryer_typical_min": null, "floor": {"day": null}}),
+    )
+    .await;
+    assert_eq!(c, 200, "{v}");
+    assert!(v["dryer_typical_min"].is_null(), "omitted while default");
+    assert_eq!(v["floor"]["day"], pi_matrix::models::LwFloor::default().day);
+    assert_eq!(v["floor"]["adaptive"], true);
+    // Invalid merged result: 422 and nothing changes.
+    let stored = std::fs::read_to_string(&disk).unwrap();
+    let (c, e) = lw_put(
+        &s,
+        &t,
+        json!({"dryer_typical_min": 9999, "time": {"primary": []}}),
+    )
+    .await;
+    assert_eq!(c, 422, "{e}");
+    let (c, _) = lw_put(&s, &t, json!([1])).await;
+    assert_eq!(c, 422);
+    let (_, g) = call(&s, &t, Method::GET, "/lw/settings", None).await;
+    assert!(g["dryer_typical_min"].is_null());
+    assert_eq!(g["time"]["primary"], json!(["a.invalid"]));
+    assert_eq!(std::fs::read_to_string(&disk).unwrap(), stored);
+    // The key is neither exposed nor clobbered by patches that touch mosaic.
+    let (_, v) = lw_put(&s, &t, json!({"mosaic": {"group_id": "grp2"}})).await;
+    assert_eq!(v["mosaic"]["group_id"], "grp2");
+    assert_eq!(v["mosaic"]["has_api_key"], true);
+    assert!(!v.to_string().contains(KEY));
+    assert_eq!(s.state.settings.get().living_window.mosaic.api_key, KEY);
+    let (_, v) = lw_put(&s, &t, json!({"mosaic": {"has_api_key": false}})).await;
+    assert_eq!(v["mosaic"]["has_api_key"], true);
+    // PATCH is an alias.
+    let (c, v) = call(
+        &s,
+        &t,
+        Method::PATCH,
+        "/lw/settings",
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!((c, v["enabled"].as_bool()), (200, Some(false)), "{v}");
+    assert_eq!(v["floor"]["adaptive"], true);
+}
+
+#[tokio::test]
+async fn lw_settings_patch_keeps_disable_handling() {
+    let s = start().await;
+    let t = s.token().await;
+    lw_put(
+        &s,
+        &t,
+        json!({"enabled": true, "gallery": {"look": "custom"}}),
+    )
+    .await;
+    let (c, _) = call(
+        &s,
+        &t,
+        Method::PUT,
+        "/strip",
+        Some(json!({"on": true, "effect": "scene"})),
+    )
+    .await;
+    assert_eq!(c, 200);
+    let (c, _) = lw_put(&s, &t, json!({"enabled": false})).await;
+    assert_eq!(c, 200);
+    let (_, st) = call(&s, &t, Method::GET, "/state", None).await;
+    assert_eq!(st["strip"]["effect"], "solid");
+    assert_eq!(st["strip"]["on"], true);
+}
+
+#[test]
+fn concurrent_lw_patches_lose_no_updates() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let s = rt.block_on(start());
+    for i in 0..20u32 {
+        let (a, b) = (s.state.clone(), s.state.clone());
+        let ta =
+            std::thread::spawn(move || a.patch_lw_settings(json!({"dryer_typical_min": 100 + i})));
+        let tb = std::thread::spawn(move || {
+            b.patch_lw_settings(json!({"temp_unit": if i % 2 == 0 { "f" } else { "c" }}))
+        });
+        ta.join().unwrap().unwrap();
+        tb.join().unwrap().unwrap();
+        let lw = s.state.settings.get().living_window;
+        assert_eq!(lw.dryer_typical_min, 100 + i);
+        assert_eq!(
+            serde_json::to_value(lw.temp_unit).unwrap(),
+            if i % 2 == 0 { "f" } else { "c" }
+        );
+    }
 }

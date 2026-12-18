@@ -1,10 +1,12 @@
 use super::{ApiError, Body, ErrorBody, Shared};
 use crate::models::{Content, FieldError, Rgb};
 use crate::settings::write_json_atomic_mode;
-use axum::extract::{Request, State};
-use axum::http::{header, StatusCode};
+use axum::extract::connect_info::Connected;
+use axum::extract::{ConnectInfo, RawQuery, Request, State};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::Response;
+use axum::serve::IncomingStream;
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -77,6 +79,19 @@ impl Tokens {
         ok == 1
     }
 
+    /// Remove and persist the entry for `token`. False if there was none.
+    fn revoke(&self, token: &str) -> std::io::Result<bool> {
+        let h = sha_hex(token);
+        let mut l = lock(&self.list);
+        let next: Vec<TokenEntry> = l.iter().filter(|t| t.sha256_hex != h).cloned().collect();
+        if next.len() == l.len() {
+            return Ok(false);
+        }
+        write_json_atomic_mode(&self.dir, FILE, &next, 0o600)?;
+        *l = next;
+        Ok(true)
+    }
+
     /// Create, persist and return a new token.
     fn issue(&self, name: &str) -> std::io::Result<String> {
         let token = hex::encode(random_bytes::<32>());
@@ -95,8 +110,12 @@ impl Tokens {
     }
 }
 
+/// Challenge answers allowed per `START_WINDOW`.
+const MAX_CHALLENGES: usize = 30;
+
 #[derive(Default)]
 struct PairState {
+    challenges: VecDeque<Instant>,
     code: Option<(String, Instant)>,
     wrong: u32,
     starts: VecDeque<Instant>,
@@ -117,29 +136,54 @@ impl Pairing {
     }
 }
 
-/// Bearer check for protected routes. `/events` also accepts `?token=`.
-pub(crate) async fn require(State(c): State<Shared>, req: Request, next: Next) -> Response {
-    let bearer = req
-        .headers()
-        .get(header::AUTHORIZATION)
+fn bearer_in(h: &HeaderMap) -> Option<String> {
+    h.get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split_once(' '))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-        .map(|(_, t)| t.trim().to_owned());
-    let token = bearer.or_else(|| {
-        if !req.uri().path().ends_with("/events") {
+        .map(|(_, t)| t.trim().to_owned())
+}
+
+/// The bearer token of a request; `/events` also accepts `?token=`.
+pub(super) fn token_of(h: &HeaderMap, uri: &Uri) -> Option<String> {
+    bearer_in(h).or_else(|| {
+        if !uri.path().ends_with("/events") {
             return None;
         }
-        req.uri()
-            .query()?
+        uri.query()?
             .split('&')
             .find_map(|kv| kv.strip_prefix("token=").map(str::to_owned))
-    });
-    match token {
+    })
+}
+
+/// Bearer check for protected routes. `/events` also accepts `?token=`.
+pub(crate) async fn require(State(c): State<Shared>, req: Request, next: Next) -> Response {
+    match token_of(req.headers(), req.uri()) {
         Some(t) if c.tokens.valid(&t) => next.run(req).await,
         _ => {
             axum::response::IntoResponse::into_response(ApiError::Status(StatusCode::UNAUTHORIZED))
         }
+    }
+}
+
+/// Revoke the bearer token used for this request. Other tokens are unaffected.
+#[utoipa::path(delete, path = "/auth/token", tag = "pairing", security(("bearer" = [])),
+    responses((status = 204, description = "Token revoked"), (status = 401, body = ErrorBody),
+        (status = 500, body = ErrorBody)))]
+pub async fn revoke_token(State(c): State<Shared>, req: Request) -> Result<StatusCode, ApiError> {
+    let Some(t) = bearer_in(req.headers()) else {
+        return Err(ApiError::Status(StatusCode::UNAUTHORIZED));
+    };
+    let c2 = c.clone();
+    match tokio::task::spawn_blocking(move || c2.tokens.revoke(&t)).await {
+        Ok(Ok(true)) => {
+            // Wake the live event sockets; each one closes if its own token is gone.
+            let _ = c.revoked.send(());
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Ok(Ok(false)) => Err(ApiError::Status(StatusCode::UNAUTHORIZED)),
+        Ok(Err(e)) => Err(ApiError::Server(format!("cannot store tokens: {e}"))),
+        Err(e) => Err(ApiError::Server(e.to_string())),
     }
 }
 
@@ -253,5 +297,130 @@ pub async fn pair(
         Ok(Ok(token)) => Ok(Json(PairResponse { token })),
         Ok(Err(e)) => Err(ApiError::Server(format!("cannot store token: {e}"))),
         Err(e) => Err(ApiError::Server(e.to_string())),
+    }
+}
+
+fn hmac_sha256(key: &[u8], msg: &[u8]) -> Vec<u8> {
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let pad = |b: u8| k.map(|x| x ^ b);
+    let mut inner = Sha256::new();
+    inner.update(pad(0x36));
+    inner.update(msg);
+    let mut outer = Sha256::new();
+    outer.update(pad(0x5c));
+    outer.update(inner.finalize());
+    outer.finalize().to_vec()
+}
+
+/// The local address of an accepted connection (what the client actually reached).
+#[derive(Clone, Copy, Debug)]
+pub struct LocalAddr(pub std::net::SocketAddr);
+
+impl Connected<IncomingStream<'_, tokio::net::TcpListener>> for LocalAddr {
+    fn connect_info(s: IncomingStream<'_, tokio::net::TcpListener>) -> Self {
+        LocalAddr(
+            s.io()
+                .local_addr()
+                .unwrap_or_else(|_| ([0, 0, 0, 0], 0).into()),
+        )
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ChallengeResponse {
+    pub unit_id: String,
+    /// One proof per stored token: hex HMAC-SHA256 over
+    /// `pi-matrix-challenge:<nonce>|<addr>`, keyed with the ASCII hex SHA-256 of that token.
+    /// A client that holds a token finds its proof in the list without the token ever leaving
+    /// it. `addr` binds the proof to the socket address the request arrived on, so a relay
+    /// that forwards the challenge gets proofs for a different address.
+    pub proofs: Vec<String>,
+    /// `ip:port` the request was received on (`[ip]:port` for IPv6). For debugging.
+    pub addr: String,
+}
+
+impl Tokens {
+    fn proofs(&self, nonce: &str, addr: &str) -> Vec<String> {
+        let msg = format!("pi-matrix-challenge:{nonce}|{addr}");
+        lock(&self.list)
+            .iter()
+            .map(|t| hex::encode(hmac_sha256(t.sha256_hex.as_bytes(), msg.as_bytes())))
+            .collect()
+    }
+}
+
+/// Prove which tokens this unit holds, without revealing them. Lets a client that already
+/// has a token confirm it is talking to the same unit (e.g. before following a new address).
+#[utoipa::path(get, path = "/auth/challenge", tag = "pairing",
+    params(("nonce" = String, Query, description = "32-128 hex characters")),
+    responses((status = 200, body = ChallengeResponse), (status = 422, body = FieldError),
+        (status = 429, body = ErrorBody, description = "More than 30 challenges in a minute")))]
+pub async fn challenge(
+    State(c): State<Shared>,
+    ConnectInfo(LocalAddr(local)): ConnectInfo<LocalAddr>,
+    RawQuery(q): RawQuery,
+) -> Result<Json<ChallengeResponse>, ApiError> {
+    let nonce = q
+        .as_deref()
+        .unwrap_or("")
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("nonce="))
+        .unwrap_or("");
+    if !(32..=128).contains(&nonce.len()) || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ApiError::Field(FieldError::new(
+            "nonce",
+            "32-128 hex characters",
+        )));
+    }
+    {
+        let mut p = lock(&c.pairing.0);
+        let now = Instant::now();
+        while p
+            .challenges
+            .front()
+            .is_some_and(|t| now - *t >= START_WINDOW)
+        {
+            p.challenges.pop_front();
+        }
+        if p.challenges.len() >= MAX_CHALLENGES {
+            return Err(ApiError::Status(StatusCode::TOO_MANY_REQUESTS));
+        }
+        p.challenges.push_back(now);
+    }
+    let addr = local.to_string();
+    Ok(Json(ChallengeResponse {
+        unit_id: c.cfg.unit_id.clone(),
+        proofs: c.tokens.proofs(nonce, &addr),
+        addr,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hmac_matches_rfc4231_case2() {
+        let m = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+        assert_eq!(
+            hex::encode(m),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+    }
+
+    /// Same vector as `test_challenge_proof_vector` in the Home Assistant tests.
+    #[test]
+    fn challenge_proof_vector() {
+        let key = sha_hex(&"a".repeat(64));
+        let msg = format!("pi-matrix-challenge:{}|192.0.2.7:8080", "ab".repeat(16));
+        assert_eq!(
+            hex::encode(hmac_sha256(key.as_bytes(), msg.as_bytes())),
+            "d76967d6a8cc18ab7badb008975f8f0ec9b4f2aac40afd42af8d527b07883a80"
+        );
     }
 }

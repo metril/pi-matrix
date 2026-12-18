@@ -81,7 +81,14 @@ pub async fn start_full(
     watcher.spawn();
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    tokio::spawn(async move {
+        axum::serve(
+            l,
+            app.into_make_service_with_connect_info::<pi_matrix::api::LocalAddr>(),
+        )
+        .await
+        .unwrap()
+    });
     Srv {
         base: format!("http://{addr}/api/v1"),
         addr,

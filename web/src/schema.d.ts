@@ -4,6 +4,43 @@
  */
 
 export interface paths {
+    "/auth/challenge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Prove which tokens this unit holds, without revealing them. Lets a client that already
+         *     has a token confirm it is talking to the same unit (e.g. before following a new address).
+         */
+        get: operations["challenge"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke the bearer token used for this request. Other tokens are unaffected. */
+        delete: operations["revoke_token"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/capabilities": {
         parameters: {
             query?: never;
@@ -49,6 +86,12 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_fan"];
+        /**
+         * Update one fan's settings.
+         * @description Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+         *     recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+         *     result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
+         */
         put: operations["put_fan"];
         post?: never;
         delete?: never;
@@ -145,6 +188,13 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_settings"];
+        /**
+         * Update the Living Window settings.
+         * @description Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+         *     recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+         *     result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
+         *     The Mosaic `api_key` is write-only and kept unless `api_key` or `clear_api_key` is sent.
+         */
         put: operations["put_settings"];
         post?: never;
         delete?: never;
@@ -345,6 +395,12 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
+        /**
+         * Update the panel settings.
+         * @description Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+         *     recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+         *     result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
+         */
         put: operations["put_panel"];
         post?: never;
         delete?: never;
@@ -393,6 +449,12 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
+        /**
+         * Update the power limiter settings.
+         * @description Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+         *     recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+         *     result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
+         */
         put: operations["put_power"];
         post?: never;
         delete?: never;
@@ -461,6 +523,12 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
+        /**
+         * Update the LED strip settings.
+         * @description Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+         *     recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+         *     result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
+         */
         put: operations["put_strip"];
         post?: never;
         delete?: never;
@@ -590,6 +658,12 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_update"];
+        /**
+         * Update the automatic-update setting.
+         * @description Partial update (JSON merge-patch, RFC 7396): only the fields sent change. Objects merge
+         *     recursively; arrays and scalars replace; `null` resets a field to its default. The merged
+         *     result is validated as a whole (422 on failure, nothing changes). `PATCH` is an alias.
+         */
         put: operations["put_update"];
         post: operations["post_update"];
         delete?: never;
@@ -631,9 +705,24 @@ export interface components {
             media_used: components["schemas"]["MediaUsage"];
             page_types: string[];
             panel: components["schemas"]["PanelSize"];
+            /** @description `PUT`/`PATCH` on the settings endpoints are JSON merge-patches. */
+            settings_patch: boolean;
             strip_effects: string[];
             /** Format: int32 */
             strip_leds: number;
+            unit_id: string;
+        };
+        ChallengeResponse: {
+            /** @description `ip:port` the request was received on (`[ip]:port` for IPv6). For debugging. */
+            addr: string;
+            /**
+             * @description One proof per stored token: hex HMAC-SHA256 over
+             *     `pi-matrix-challenge:<nonce>|<addr>`, keyed with the ASCII hex SHA-256 of that token.
+             *     A client that holds a token finds its proof in the list without the token ever leaving
+             *     it. `addr` binds the proof to the socket address the request arrived on, so a relay
+             *     that forwards the challenge gets proofs for a different address.
+             */
+            proofs: string[];
             unit_id: string;
         };
         /** @description One update channel. */
@@ -734,6 +823,24 @@ export interface components {
             data: components["schemas"]["UpdateStatus"];
             /** @enum {string} */
             type: "update";
+        } | {
+            /** @description Same JSON as `GET /lw/time`. */
+            data: components["schemas"]["TimeStatus"];
+            /** @enum {string} */
+            type: "time";
+        } | {
+            /** @description Same JSON as `GET /lw/settings` (Mosaic key redacted). */
+            data: unknown;
+            /** @enum {string} */
+            type: "lw_settings";
+        } | {
+            /** @description The ride FTP estimate changed. */
+            data: {
+                /** Format: int32 */
+                est_ftp_w?: number | null;
+            };
+            /** @enum {string} */
+            type: "lw_ride";
         };
         FanMode: {
             /** @enum {string} */
@@ -795,6 +902,8 @@ export interface components {
             /** Format: int64 */
             library_revision: number;
             lw?: components["schemas"]["LwStatus"] | null;
+            /** @description The `GET /lw/settings` view (Mosaic key redacted). */
+            lw_settings?: unknown;
             panel: components["schemas"]["PanelSettings"];
             power: components["schemas"]["PowerStatus"];
             power_settings: components["schemas"]["PowerSettings"];
@@ -2464,7 +2573,7 @@ export interface components {
             brightness: number;
             /**
              * Format: int32
-             * @description Absent keeps the current cap. 1-100 % of hardware maximum.
+             * @description Absent keeps the current cap; null resets it. 1-100 % of hardware maximum.
              * @default null
              */
             brightness_cap: number | null;
@@ -2476,7 +2585,7 @@ export interface components {
             content: components["schemas"]["Content"];
             /**
              * Format: float
-             * @description Absent keeps the current gamma. 1.0-3.0.
+             * @description Absent keeps the current gamma; null resets it. 1.0-3.0.
              * @default null
              */
             gamma: number | null;
@@ -2864,6 +2973,7 @@ export interface components {
         };
         /** @description Nightly (03:xx) automatic OS update. */
         UpdateSettings: {
+            /** @default true */
             auto: boolean;
         };
         /** @enum {string} */
@@ -2914,6 +3024,79 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    challenge: {
+        parameters: {
+            query: {
+                /** @description 32-128 hex characters */
+                nonce: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChallengeResponse"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldError"];
+                };
+            };
+            /** @description More than 30 challenges in a minute */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    revoke_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Token revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     capabilities: {
         parameters: {
             query?: never;
