@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/auth/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke the bearer token used for this request. Other tokens are unaffected. */
+        delete: operations["revoke_token"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/capabilities": {
         parameters: {
             query?: never;
@@ -668,6 +685,8 @@ export interface components {
             media_used: components["schemas"]["MediaUsage"];
             page_types: string[];
             panel: components["schemas"]["PanelSize"];
+            /** @description `PUT`/`PATCH` on the settings endpoints are JSON merge-patches. */
+            settings_patch: boolean;
             strip_effects: string[];
             /** Format: int32 */
             strip_leds: number;
@@ -771,6 +790,24 @@ export interface components {
             data: components["schemas"]["UpdateStatus"];
             /** @enum {string} */
             type: "update";
+        } | {
+            /** @description Same JSON as `GET /lw/time`. */
+            data: components["schemas"]["TimeStatus"];
+            /** @enum {string} */
+            type: "time";
+        } | {
+            /** @description Same JSON as `GET /lw/settings` (Mosaic key redacted). */
+            data: unknown;
+            /** @enum {string} */
+            type: "lw_settings";
+        } | {
+            /** @description The ride FTP estimate changed. */
+            data: {
+                /** Format: int32 */
+                est_ftp_w?: number | null;
+            };
+            /** @enum {string} */
+            type: "lw_ride";
         };
         FanMode: {
             /** @enum {string} */
@@ -832,6 +869,8 @@ export interface components {
             /** Format: int64 */
             library_revision: number;
             lw?: components["schemas"]["LwStatus"] | null;
+            /** @description The `GET /lw/settings` view (Mosaic key redacted). */
+            lw_settings?: unknown;
             panel: components["schemas"]["PanelSettings"];
             power: components["schemas"]["PowerStatus"];
             power_settings: components["schemas"]["PowerSettings"];
@@ -2952,6 +2991,40 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    revoke_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Token revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     capabilities: {
         parameters: {
             query?: never;

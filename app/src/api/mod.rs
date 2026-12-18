@@ -15,6 +15,11 @@ mod web;
 
 pub use setup::SetupWatcher;
 
+/// The `GET /lw/settings` JSON (Mosaic key redacted); also carried by `lw_settings` events.
+pub fn lw_settings_view(s: &crate::models::LwSettings) -> serde_json::Value {
+    lw::with_defaults(s)
+}
+
 use crate::library::LibError;
 use crate::media::MediaError;
 use crate::models::FieldError;
@@ -183,7 +188,7 @@ impl Modify for Security {
 #[openapi(
     info(title = "pi-matrix", description = "Control API for the pi-matrix LED case. Malformed or invalid request bodies are answered with 422 and a FieldError."),
     paths(
-        routes::health, auth::pair_start, auth::pair, routes::state, routes::capabilities,
+        routes::health, auth::pair_start, auth::pair, auth::revoke_token, routes::state, routes::capabilities,
         routes::put_panel, routes::put_strip, routes::get_fan, routes::put_fan, routes::put_power,
         events::events, routes::licenses, routes::reboot, routes::shutdown, update::get_update, update::post_update, update::put_update,
         setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key,
@@ -259,6 +264,7 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
     let protected = Router::new()
         .route("/state", get(routes::state))
         .route("/capabilities", get(routes::capabilities))
+        .route("/auth/token", delete(auth::revoke_token))
         .route("/panel", put(routes::put_panel).patch(routes::put_panel))
         .route("/strip", put(routes::put_strip).patch(routes::put_strip))
         .route(

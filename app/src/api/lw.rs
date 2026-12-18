@@ -296,7 +296,7 @@ pub async fn get_settings(State(c): State<Shared>) -> Json<serde_json::Value> {
 }
 
 /// API view of the settings: `rotation` and `floor` are always present (persistence omits them while default).
-fn with_defaults(s: &LwSettings) -> serde_json::Value {
+pub(crate) fn with_defaults(s: &LwSettings) -> serde_json::Value {
     let mut shown = s.clone();
     shown.mosaic = s.mosaic.redacted();
     let mut v = serde_json::to_value(&shown).unwrap_or_default();

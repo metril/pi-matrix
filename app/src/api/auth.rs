@@ -77,6 +77,19 @@ impl Tokens {
         ok == 1
     }
 
+    /// Remove and persist the entry for `token`. False if there was none.
+    fn revoke(&self, token: &str) -> std::io::Result<bool> {
+        let h = sha_hex(token);
+        let mut l = lock(&self.list);
+        let next: Vec<TokenEntry> = l.iter().filter(|t| t.sha256_hex != h).cloned().collect();
+        if next.len() == l.len() {
+            return Ok(false);
+        }
+        write_json_atomic_mode(&self.dir, FILE, &next, 0o600)?;
+        *l = next;
+        Ok(true)
+    }
+
     /// Create, persist and return a new token.
     fn issue(&self, name: &str) -> std::io::Result<String> {
         let token = hex::encode(random_bytes::<32>());
@@ -117,16 +130,18 @@ impl Pairing {
     }
 }
 
-/// Bearer check for protected routes. `/events` also accepts `?token=`.
-pub(crate) async fn require(State(c): State<Shared>, req: Request, next: Next) -> Response {
-    let bearer = req
-        .headers()
+fn bearer_of(req: &Request) -> Option<String> {
+    req.headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split_once(' '))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-        .map(|(_, t)| t.trim().to_owned());
-    let token = bearer.or_else(|| {
+        .map(|(_, t)| t.trim().to_owned())
+}
+
+/// Bearer check for protected routes. `/events` also accepts `?token=`.
+pub(crate) async fn require(State(c): State<Shared>, req: Request, next: Next) -> Response {
+    let token = bearer_of(&req).or_else(|| {
         if !req.uri().path().ends_with("/events") {
             return None;
         }
@@ -140,6 +155,22 @@ pub(crate) async fn require(State(c): State<Shared>, req: Request, next: Next) -
         _ => {
             axum::response::IntoResponse::into_response(ApiError::Status(StatusCode::UNAUTHORIZED))
         }
+    }
+}
+
+/// Revoke the bearer token used for this request. Other tokens are unaffected.
+#[utoipa::path(delete, path = "/auth/token", tag = "pairing", security(("bearer" = [])),
+    responses((status = 204, description = "Token revoked"), (status = 401, body = ErrorBody),
+        (status = 500, body = ErrorBody)))]
+pub async fn revoke_token(State(c): State<Shared>, req: Request) -> Result<StatusCode, ApiError> {
+    let Some(t) = bearer_of(&req) else {
+        return Err(ApiError::Status(StatusCode::UNAUTHORIZED));
+    };
+    match tokio::task::spawn_blocking(move || c.tokens.revoke(&t)).await {
+        Ok(Ok(true)) => Ok(StatusCode::NO_CONTENT),
+        Ok(Ok(false)) => Err(ApiError::Status(StatusCode::UNAUTHORIZED)),
+        Ok(Err(e)) => Err(ApiError::Server(format!("cannot store tokens: {e}"))),
+        Err(e) => Err(ApiError::Server(e.to_string())),
     }
 }
 

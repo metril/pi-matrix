@@ -76,6 +76,8 @@ pub struct Capabilities {
     /// Living Window is built in (see `/lw/settings` for whether it is enabled).
     pub living_window: bool,
     pub unit_id: String,
+    /// `PUT`/`PATCH` on the settings endpoints are JSON merge-patches.
+    pub settings_patch: bool,
 }
 
 #[utoipa::path(get, path = "/capabilities", tag = "state", security(("bearer" = [])),
@@ -111,6 +113,7 @@ pub async fn capabilities(State(c): State<Shared>) -> Json<Capabilities> {
         api_version: 2,
         living_window: true,
         unit_id: c.cfg.unit_id.clone(),
+        settings_patch: true,
     })
 }
 

@@ -342,6 +342,7 @@ async fn capabilities_lists_content_types() {
             "api_version": 2,
             "living_window": true,
             "unit_id": "unit-test",
+            "settings_patch": true,
             "page_types": ["text", "value", "icon", "image", "progress", "graph", "clock"],
             "limits": {"upload_bytes": 4194304, "media_items": 200, "media_bytes": 67108864,
                 "pages": 100, "playlists": 32, "playlist_items": 64, "notifications": 16},
@@ -781,4 +782,53 @@ async fn settings_puts_are_merge_patches() {
     let (c, _) = put(reqwest::Method::PUT, "/system/update", json!({})).await;
     assert_eq!(c, 200);
     assert!(!s.state.settings.get().update.auto);
+}
+
+#[tokio::test]
+async fn delete_auth_token_revokes_only_that_token() {
+    let s = start().await;
+    let (a, b) = (s.token().await, s.token().await);
+    let get = |t: String| {
+        let (h, u) = (s.http.clone(), s.url("/state"));
+        async move { h.get(u).bearer_auth(t).send().await.unwrap().status() }
+    };
+    assert_eq!(get(a.clone()).await, 200);
+    let r = s
+        .http
+        .delete(s.url("/auth/token"))
+        .bearer_auth(&a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    assert_eq!(get(a.clone()).await, 401);
+    assert_eq!(get(b).await, 200);
+    let r = s.http.delete(s.url("/auth/token")).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+    let r = s
+        .http
+        .delete(s.url("/auth/token"))
+        .bearer_auth(&a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+}
+
+#[tokio::test]
+async fn state_has_lw_settings_and_time() {
+    let s = start().await;
+    let t = s.token().await;
+    let v: Value = s
+        .http
+        .get(s.url("/state"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(v["lw_settings"].is_object());
+    assert!(v["time"].is_object());
 }
