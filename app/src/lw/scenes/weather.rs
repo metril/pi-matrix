@@ -34,6 +34,8 @@ pub struct Overlay {
     pub hh: i32,
     pub mm: i32,
     pub ss: i32,
+    /// Seconds since the last second boundary (`INFINITY` = no digit roll).
+    pub frac: f64,
     pub temp: Option<i32>,
     /// Canonical Celsius of `temp` (colour is by C whatever the display unit).
     pub temp_c: Option<f64>,
@@ -94,6 +96,7 @@ pub fn draw_overlay(cv: &mut Canvas, o: &WorldOpts, k: &ClockCfg, t: f64, ov: Op
         Some(v) => (v.hh, v.mm, v.ss),
         None => (hh, mm, ((36 + m::floor(t) as i64) % 60) as i32),
     };
+    let since = ov.map_or(f64::INFINITY, |v| v.frac);
     let cap = match ov {
         Some(v) => v.caption.as_str(),
         None => caption(o),
@@ -112,6 +115,7 @@ pub fn draw_overlay(cv: &mut Canvas, o: &WorldOpts, k: &ClockCfg, t: f64, ov: Op
             outline: Some(black),
             ..TextOpts::default()
         },
+        since,
         ..ClockOpts::default()
     };
     draw_clock(cv, 4.0, 4.0, hh, mm, ss, k, t, p::TEXT, &co);
@@ -298,6 +302,7 @@ mod tests {
             hh: 12,
             mm: 0,
             ss: 0,
+            frac: f64::INFINITY,
             temp: Some(70),
             temp_c: Some(21.0),
             hi_lo: None,
@@ -315,6 +320,7 @@ mod tests {
             hh: 12,
             mm: 0,
             ss: 0,
+            frac: f64::INFINITY,
             temp: Some(20),
             temp_c: Some(20.0),
             hi_lo: Some((25, 15)),
