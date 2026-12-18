@@ -7,6 +7,7 @@ import { Group, Row, Toggle } from '../components/controls';
 import { Display } from './lw/Display';
 import { Light } from './lw/Light';
 import { Photos } from './lw/Photos';
+import { Ride } from './lw/Ride';
 import { Status } from './lw/Status';
 import { Tools } from './lw/Tools';
 import { Worlds as WorldsGroup } from './lw/Worlds';
@@ -47,6 +48,7 @@ export function LivingWindow() {
               <Light {...p} />
               <Photos {...p} looks={looks} />
               <Display {...p} />
+              <Ride {...p} />
               <Tools cards={cards} />
             </>
           )}

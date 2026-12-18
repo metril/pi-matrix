@@ -16,6 +16,7 @@ use super::scenes::gallery::GalleryView;
 use super::scenes::night::NightClock;
 use super::scenes::nowplaying::NowPlayingView;
 use super::scenes::printer::{PrinterState, PrinterView};
+use super::scenes::ride::{RideSumView, RideView};
 use super::scenes::vacuum::{VacActivity, VacState, VacuumView};
 use super::scenes::washer::WasherView;
 use super::scenes::weather::{Overlay, WeatherCtx};
@@ -253,6 +254,8 @@ fn render(sc: &Value) -> Out {
         "nowplaying" => SceneInput::NowPlaying(NowPlayingView::from_ref(Some(Arc::new(np_art())))),
         "printer" => SceneInput::Printer(PrinterView::from_state(st).unwrap()),
         "vacuum" => SceneInput::Vacuum(VacuumView::from_state(st).unwrap()),
+        "ride" => SceneInput::Ride(RideView::from_state(st).unwrap()),
+        "ridesum" => SceneInput::RideSummary(RideSumView::from_state(st)),
         // REF sentinel cycles 18 s: banner 0-6, alert 6-12 (kind n % 3), digest 12-18.
         "sentinel" => match sentinel_part(t) {
             "banner" => SceneInput::Banner(BannerView::from_ref()),
@@ -812,6 +815,39 @@ fn seam_guard() {
                 }),
             ));
         }
+    }
+    // Ride and summary: worst-case numbers in both unit systems, and all dashes.
+    for imperial in [false, true] {
+        cases.push((
+            "ride",
+            Box::new(move |_| {
+                let mut v = RideView::demo(0.0);
+                v.watts = Some(3000.0);
+                v.cadence_rpm = Some(250.0);
+                v.speed_kph = Some(400.0);
+                v.elapsed_s = Some(1e9);
+                v.imperial = imperial;
+                SceneInput::Ride(v)
+            }),
+        ));
+        cases.push((
+            "ride",
+            Box::new(move |_| SceneInput::Ride(RideView::empty(1000, imperial))),
+        ));
+        cases.push((
+            "ridesum",
+            Box::new(move |_| {
+                let mut v = RideSumView::demo();
+                v.elapsed_s = Some(1e9);
+                v.distance_km = Some(9999.0);
+                v.kcal = Some(99999.0);
+                v.avg_w = Some(3000.0);
+                v.max_w = Some(3000.0);
+                v.est_ftp_w = Some(3000);
+                v.imperial = imperial;
+                SceneInput::RideSummary(v)
+            }),
+        ));
     }
     for (id, mk) in &cases {
         for t in [0.0, 2.5, 7.0] {

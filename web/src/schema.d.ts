@@ -862,6 +862,8 @@ export interface components {
             /** Format: int64 */
             printer?: number | null;
             /** Format: int64 */
+            ride?: number | null;
+            /** Format: int64 */
             site?: number | null;
             /** Format: int64 */
             vacuum?: number | null;
@@ -1559,6 +1561,68 @@ export interface components {
             /** Format: int64 */
             rev: number;
         };
+        /**
+         * @description Stationary bike. `active` alone decides whether a ride is on (idle sensors read unknown, which
+         *     is null here, never 0). Speed and distance are metric; the unit converts for display. `started`
+         *     is trusted only while `active`. On the falling edge `distance_km` and `kcal` carry the final
+         *     values. The block expires after 10 s, so HA refreshes it every 4 s while a ride is on.
+         */
+        LwRide: {
+            /** @default null */
+            active: boolean | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            cadence_rpm: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            distance_km: number | null;
+            /**
+             * Format: int32
+             * @description Read only (ignored on input): estimated FTP of the current or last ride, the best 20
+             *     minute average times 0.95; null until a ride has lasted 20 minutes.
+             * @default null
+             */
+            est_ftp_w: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            kcal: number | null;
+            /**
+             * Format: double
+             * @description Recent peak power; the summary's maximum when no samples were taken.
+             * @default null
+             */
+            peak_w: number | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            speed_kph: number | null;
+            /**
+             * @description RFC 3339 start of the ride; read only while `active`.
+             * @default null
+             */
+            started: string | null;
+            /**
+             * Format: double
+             * @default null
+             */
+            watts: number | null;
+        };
+        /** @description Ride scene settings. */
+        LwRideSettings: {
+            /**
+             * Format: int32
+             * @description Functional threshold power in watts (50-1000, default 200). Power zones are fractions of it.
+             * @default 200
+             */
+            ftp_w: number;
+        };
         LwRotation: {
             /**
              * @description World id used by `fixed` (default `skyline`).
@@ -1768,6 +1832,13 @@ export interface components {
              */
             night: components["schemas"]["LwNight"];
             /**
+             * @description Ride scene settings. Omitted from settings.json while default.
+             * @default {
+             *       "ftp_w": 200
+             *     }
+             */
+            ride: components["schemas"]["LwRideSettings"];
+            /**
              * @description Which world the weather scene shows. Omitted from settings.json while default.
              * @default {
              *       "fixed_world": "skyline",
@@ -1883,6 +1954,8 @@ export interface components {
             /** @default null */
             printer: components["schemas"]["LwPrinter"] | null;
             /** @default null */
+            ride: components["schemas"]["LwRide"] | null;
+            /** @default null */
             site: components["schemas"]["LwSite"] | null;
             /** @default null */
             units: components["schemas"]["LwUnits"] | null;
@@ -1913,6 +1986,7 @@ export interface components {
             printer?: components["schemas"]["LwPrinter"] | null;
             /** Format: int64 */
             rev: number;
+            ride?: components["schemas"]["LwRide"] | null;
             site?: components["schemas"]["LwSite"] | null;
             status?: components["schemas"]["LwStatus"] | null;
             vacuum?: components["schemas"]["LwVacuum"] | null;
@@ -1923,6 +1997,12 @@ export interface components {
         LwStatus: {
             /** Format: float */
             brightness_scale: number;
+            /**
+             * Format: int32
+             * @description Estimated FTP of the current or last ride, watts: the best 20 minute average times 0.95.
+             *     Null until a ride has lasted 20 minutes.
+             */
+            est_ftp_w?: number | null;
             /** @description Running event of the world, if any. */
             event?: string | null;
             /** @description Active P0 interrupts (`alarm|leak|battery`). */

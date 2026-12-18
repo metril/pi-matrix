@@ -3186,32 +3186,82 @@ scenes.gallery = {
 };
 
 /* ---------- S13 ride ---------- */
+/* c.s (all optional; without `watts` the demo ride runs): { watts, rpm, speed (km/h), elapsed (s), ftp (W, default 200),
+   hist (watts, oldest first, at most 64), unit: 'c'|'f' (f shows MPH) }; null shows a dash. Zones follow %FTP. */
 function wattsAt(s) { return Math.round((212 + 36 * Math.sin(s * 0.21) + 14 * Math.sin(s * 0.9 + 1) + 30 * Math.sin(s * 0.047)) / 5) * 5; }
-function zoneOf(w) { return w < 130 ? 1 : w < 180 ? 2 : w < 220 ? 3 : w < 260 ? 4 : 5; }
+function zoneOf(w, ftp) { var q = w * 100; return q < 55 * ftp ? 1 : q < 75 * ftp ? 2 : q < 90 * ftp ? 3 : q < 105 * ftp ? 4 : 5; }
 var ZCOL = ['', P.text2, P.accent, P.ok, P.warn, P.danger];
+var KM_MI = 1.609344;
+function rideDemo(sec) {
+  var h = [], i;
+  for (i = 0; i < 64; i++) h.push(wattsAt(sec - 63 + i));
+  return { watts: wattsAt(sec), rpm: 88 + Math.round(3 * Math.sin(sec * 0.7)), speed: 32.4, elapsed: 2537 + sec, ftp: 230, hist: h, unit: 'c' };
+}
+function hms(sec) { var n = Math.min(359999, Math.max(0, Math.floor(sec))); return Math.floor(n / 3600) + ':' + p2(Math.floor(n / 60) % 60) + ':' + p2(n % 60); }
+function hmShort(sec) { var m = Math.min(5999, Math.max(0, Math.floor(sec / 60))); return Math.floor(m / 60) + ':' + p2(m % 60); }
+function tenth(x) { var r = Math.min(9999, Math.max(0, Math.round(x * 10))); return Math.floor(r / 10) + '.' + (r % 10); }
 scenes.ride = {
   nice: 8,
   draw: function (c) {
-    var t = c.t, sec = Math.floor(t), w = wattsAt(sec), z = zoneOf(w), zc = ZCOL[z], rpm = 88 + Math.round(3 * Math.sin(sec * 0.7)), i, y, x;
+    var t = c.t, s = (c.s && c.s.watts !== undefined) ? c.s : rideDemo(Math.floor(t)), i, y;
+    var ftp = s.ftp || 200, mph = s.unit === 'f', w = s.watts, z = (w === null || w === undefined) ? 0 : zoneOf(w, ftp), zc = z ? ZCOL[z] : P.text2;
+    var rpm = s.rpm === undefined ? null : s.rpm, spd = s.speed === undefined ? null : s.speed, hist = (s.hist || []).slice(-64);
     var sky = [[0, '#1c2a78'], [0.55, '#3a2a7a'], [1, '#e0457b']];
     vgrad(0, 0, W, 22, sky, 6);
     for (y = 0; y < 14; y++) { var wd = Math.round(Math.sqrt(Math.max(0, 14 * 14 - (14 - y) * (14 - y)))); var cut = y > 5 && ((y + Math.floor(t * 2)) % 3 === 0); if (!cut) hl(64 - wd, 22 - 14 + y, wd * 2, grad([[0, '#ffd23f'], [1, '#ff4f8a']], y / 14, 5)); }
     rect(0, 22, W, 42, '#1c1040');
-    var spd = 32.4, rate = spd / 40, pc = (t * rate) % 1;
+    var rate = (spd || 0) / 40, pc = (t * rate) % 1;
     for (i = -9; i <= 9; i++) line(64, 22, 64 + i * 17, 63, '#a02a8a', 0.9);
     for (var k = 0; k < 9; k++) { var u = (k + pc) / 9, yy = 22 + 42 * Math.pow(u, 2.3); hl(0, Math.round(yy), W, '#e0457b', 0.3 + 0.7 * u); }
     hl(0, 22, W, '#ff7ab0');
-    for (i = 0; i < 64; i++) { var ww = wattsAt(sec - 63 + i), h = 2 + Math.round(ww / 300 * 8); rect(i * 2, 22 - h, 2, h, scl(ZCOL[zoneOf(ww)], 0.8)); hl(i * 2, 22 - h, 2, mix(ZCOL[zoneOf(ww)], '#ffffff', 0.3)); }
-    text('glyph', '0:42:17', 4, 2, P.text, { outline: '#000000' });
-    var wd2 = text('slab', String(w), 4, 30, zc, { outline: '#000000' }); text('slab', 'W', 4 + wd2 + 2, 30, mix(zc, '#000000', 0.25), { outline: '#000000' });
-    text('slab', String(rpm), 124, 30, P.text, { align: 'r', outline: '#000000' });
-    text('mote', 'Z' + z + ' ZONE', 4, 47, zc, { outline: '#000000' }); text('mote', 'RPM', 124, 47, P.text, { align: 'r', outline: '#000000' });
-    var rv = (t * rpm / 60) % 1, rcx = 113, rcy = 18;
+    for (i = 0; i < hist.length; i++) {
+      var ww = hist[i], hh = 2 + Math.round(Math.min(ww, 2 * ftp) / (2 * ftp) * 17), zz = ZCOL[zoneOf(ww, ftp)], xx = (64 - hist.length + i) * 2;
+      rect(xx, 22 - hh, 2, hh, scl(zz, 0.8)); hl(xx, 22 - hh, 2, mix(zz, '#ffffff', 0.3));
+    }
+    text('glyph', s.elapsed === null || s.elapsed === undefined ? '-:--:--' : hms(s.elapsed), 4, 2, P.text, { outline: '#000000' });
+    var wd2 = text('slab', w === null || w === undefined ? '--' : String(Math.round(w)), 4, 30, zc, { outline: '#000000' }); text('slab', 'W', 4 + wd2 + 2, 30, mix(zc, '#000000', 0.25), { outline: '#000000' });
+    text('slab', rpm === null ? '--' : String(Math.round(rpm)), 124, 30, P.text, { align: 'r', outline: '#000000' });
+    text('mote', z ? 'Z' + z + ' ZONE' : 'ZONE --', 4, 47, zc, { outline: '#000000' }); text('mote', 'RPM', 124, 47, P.text, { align: 'r', outline: '#000000' });
+    var rv = rpm ? (t * rpm / 60) % 1 : 0, rcx = 113, rcy = 18;
     ring(rcx, rcy, 6, P.structure, 1, 1); arc(rcx, rcy, 6, -PI / 2 + rv * TAU - 0.9, -PI / 2 + rv * TAU, P.text2, 1, 2);
     if (rv < 0.2) disc(rcx, rcy, 2, P.text, 1 - rv * 5);
-    text('mote', '32.4 KM/H', 124, 57, P.text, { align: 'r', outline: '#000000' });
+    text('mote', (spd === null ? '--.-' : tenth(mph ? spd / KM_MI : spd)) + (mph ? ' MPH' : ' KM/H'), 124, 57, P.text, { align: 'r', outline: '#000000' });
   },
-  strip: function (c) { var w = wattsAt(Math.floor(c.t)), rv = (c.t * 88 / 60) % 1; return stripColor(ZCOL[zoneOf(w)], 0.45 + 0.55 * (1 - rv)); }
+  strip: function (c) {
+    var s = (c.s && c.s.watts !== undefined) ? c.s : rideDemo(Math.floor(c.t)), w = s.watts, rpm = s.rpm === undefined ? null : s.rpm;
+    var zc = (w === null || w === undefined) ? P.text2 : ZCOL[zoneOf(w, s.ftp || 200)], rv = rpm ? (c.t * rpm / 60) % 1 : 1;
+    return stripColor(zc, 0.45 + 0.55 * (1 - rv));
+  }
+};
+
+/* ---------- S13b ride summary ---------- */
+/* c.s (all optional; none = demo): { elapsed (s), dist (km), kcal, avg (W), max (W), ftp (W), zones [s1..s5] (seconds per zone),
+   est (estimated FTP, W; only for rides of 20 min or more), unit: 'c'|'f' (f shows MI) }; null shows a dash. */
+scenes.ridesum = {
+  nice: 8,
+  draw: function (c) {
+    var s = def(c.s, { elapsed: 2537, dist: 21.3, kcal: 612, avg: 187, max: 412, ftp: 200, zones: [180, 640, 900, 640, 177], est: 210 }), i, y;
+    var ftp = s.ftp || 200, mi = s.unit === 'f', zs = s.zones || [0, 0, 0, 0, 0], tot = 0, dom = 0;
+    for (i = 0; i < 5; i++) { tot += zs[i]; if (zs[i] > zs[dom]) dom = i; }
+    text('mote', 'RIDE', 4, 4, P.text2);
+    text('slab', s.elapsed === null ? '-:--' : hmShort(s.elapsed), 4, 12, P.text, { outline: '#000000' });
+    var dw = text('glyph', s.dist === null ? '--' : tenth(mi ? s.dist / KM_MI : s.dist), 4, 33, P.text);
+    text('mote', mi ? 'MI' : 'KM', 4 + dw + 3, 34, P.text2);
+    var kw = text('glyph', s.kcal === null ? '--' : String(Math.round(s.kcal)), 4, 45, P.text);
+    text('mote', 'KCAL', 4 + kw + 3, 46, P.text2);
+    var rows = [['AVG W', s.avg === null ? '--' : String(Math.round(s.avg))], ['MAX W', s.max === null ? '--' : String(Math.round(s.max))],
+      ['%FTP', s.avg === null ? '--' : Math.round(s.avg / ftp * 100) + '%']];
+    if (s.est !== null && s.est !== undefined) rows.push(['EST FTP', String(Math.round(s.est))]);
+    for (i = 0; i < rows.length; i++) { text('mote', rows[i][0], 66, 5 + i * 11, P.text2); text('glyph', rows[i][1], 124, 4 + i * 11, i === 3 ? P.ok : P.text, { align: 'r' }); }
+    rect(66, 50, 60, 8, P.structure);
+    var acc = 0, x0 = 66;
+    for (i = 0; i < 5; i++) { acc += zs[i]; var x1 = tot ? 66 + Math.round(60 * acc / tot) : 66; if (x1 > x0) rect(x0, 50, x1 - x0, 8, ZCOL[i + 1]); x0 = x1; }
+  },
+  strip: function (c) {
+    var s = def(c.s, { zones: [180, 640, 900, 640, 177] }), zs = s.zones || [0, 0, 0, 0, 0], dom = 0, i, tot = 0;
+    for (i = 0; i < 5; i++) { tot += zs[i]; if (zs[i] > zs[dom]) dom = i; }
+    return stripColor(tot ? ZCOL[dom + 1] : P.text2, 0.5);
+  }
 };
 
 /* ---------- S14 night ---------- */
