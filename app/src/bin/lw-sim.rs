@@ -125,6 +125,7 @@ fn run() -> Result<(), String> {
             run.tone = pi_matrix::lw::gfx::color::PhotoTone {
                 f: a.num("--tone-f", run.tone.f)?,
                 gamma: a.num("--gamma", run.tone.gamma)?,
+                sat: a.num("--sat", run.tone.sat)?,
             };
             let look = |fb: &[u8], b: f64| {
                 if led {
