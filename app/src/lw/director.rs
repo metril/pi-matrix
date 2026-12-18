@@ -1137,14 +1137,14 @@ mod tests {
     #[test]
     fn photo_tone_follows_the_day_weight() {
         let g = crate::models::LwGallery::default();
-        assert_eq!(photo_tone(&g, day_weight(Tod::Night, false, None)).f, 0.30);
-        assert_eq!(photo_tone(&g, day_weight(Tod::Day, false, None)).f, 0.45);
+        assert_eq!(photo_tone(&g, day_weight(Tod::Night, false, None)).f, 0.20);
+        assert_eq!(photo_tone(&g, day_weight(Tod::Day, false, None)).f, 0.40);
         assert_eq!(
             photo_tone(&g, day_weight(Tod::Day, true, Some(1.0))).f,
-            0.30
+            0.20
         );
         let mid = photo_tone(&g, day_weight(Tod::Day, false, Some(0.5)));
-        assert!((mid.f - 0.375).abs() < 1e-9 && mid.gamma == 0.7);
+        assert!((mid.f - 0.30).abs() < 1e-9 && mid.gamma == 0.85);
     }
 
     #[test]

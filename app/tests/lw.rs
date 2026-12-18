@@ -651,7 +651,8 @@ async fn mosaic_gallery_and_image_settings_are_validated() {
         ),
         (Some("adaptive"), Some("crop_fit"))
     );
-    assert!(v["gallery"].get("shadow_gamma").is_some_and(|g| g == 0.7));
+    assert!(v["gallery"].get("shadow_gamma").is_some_and(|g| g == 0.85));
+    assert_eq!(v["gallery"]["auto_levels"], true);
     for bad in [
         json!({"shadow_gamma": 0.2}),
         json!({"floor_day": 0.9}),

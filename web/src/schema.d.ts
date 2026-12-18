@@ -1049,18 +1049,23 @@ export interface components {
         };
         /** @description Gallery treatment (captions are never drawn). */
         LwGallery: {
+            /**
+             * @description Stretch each photo's contrast (1st to 99th percentile of lightness, gain at most 3x).
+             * @default true
+             */
+            auto_levels: boolean;
             /** @default bayer */
             dither: components["schemas"]["LwDither"];
             /**
              * Format: double
-             * @description Lightness floor by day (OKLab L, 0-0.6, default 0.45).
-             * @default 0.45
+             * @description Lightness floor by day (OKLab L, 0-0.6, default 0.40).
+             * @default 0.4
              */
             floor_day: number;
             /**
              * Format: double
-             * @description Lightness floor by night (OKLab L, 0-0.6, default 0.30).
-             * @default 0.3
+             * @description Lightness floor by night (OKLab L, 0-0.6, default 0.20).
+             * @default 0.2
              */
             floor_night: number;
             /** @default adaptive */
@@ -1078,8 +1083,8 @@ export interface components {
             portrait_crop_aspect: number;
             /**
              * Format: double
-             * @description Shadow-lift exponent (0.4-1.0, default 0.7; lower lifts shadows more).
-             * @default 0.7
+             * @description Shadow-lift exponent (0.4-1.0, default 0.85; lower lifts shadows more).
+             * @default 0.85
              */
             shadow_gamma: number;
         };
@@ -1440,13 +1445,14 @@ export interface components {
             /**
              * @description Gallery treatment. Omitted from settings.json while default.
              * @default {
+             *       "auto_levels": true,
              *       "dither": "bayer",
-             *       "floor_day": 0.45,
-             *       "floor_night": 0.3,
+             *       "floor_day": 0.4,
+             *       "floor_night": 0.2,
              *       "palette": "adaptive",
              *       "portrait": "crop_fit",
              *       "portrait_crop_aspect": 1,
-             *       "shadow_gamma": 0.7
+             *       "shadow_gamma": 0.85
              *     }
              */
             gallery: components["schemas"]["LwGallery"];
