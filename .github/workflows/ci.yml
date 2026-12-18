@@ -125,6 +125,26 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: uv run pytest -n auto $(ls tests/test_*.py | awk -v s=$SHARD 'NR % 2 == s')
 
+  ha-test-min:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install minimum supported HA (hacs.json) test deps
+        run: |
+          uv venv --python 3.14
+          uv pip install -r requirements-test-min.txt
+      - env:
+          SHARD: ${{ matrix.shard }}
+        run: .venv/bin/python -m pytest -n auto $(ls tests/test_*.py | awk -v s=$SHARD 'NR % 2 == s')
+
   hassfest:
     runs-on: ubuntu-latest
     steps:
@@ -142,7 +162,7 @@ jobs:
 
   tests:
     if: always()
-    needs: [fmt, clippy, test, web, lw-parity, deny, cross, ha-lint, ha-test, hassfest, hacs]
+    needs: [fmt, clippy, test, web, lw-parity, deny, cross, ha-lint, ha-test, ha-test-min, hassfest, hacs]
     runs-on: ubuntu-latest
     defaults:
       run:
