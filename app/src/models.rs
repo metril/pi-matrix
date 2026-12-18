@@ -534,6 +534,10 @@ impl Default for LwClock {
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case", default)]
 pub struct LwNight {
+    /// Night mode on (default). Off: the night window never applies (`night_force` still does).
+    /// Omitted from settings.json while on.
+    #[serde(skip_serializing_if = "is_true")]
+    pub enabled: bool,
     /// "HH:MM", local time.
     pub start: String,
     /// "HH:MM", local time.
@@ -545,6 +549,7 @@ pub struct LwNight {
 impl Default for LwNight {
     fn default() -> Self {
         Self {
+            enabled: true,
             start: "21:30".into(),
             end: "07:00".into(),
             brightness_pct: 15,
@@ -666,6 +671,10 @@ pub struct LwMosaic {
     /// Write-only: forget the stored key.
     #[serde(skip_serializing_if = "is_false")]
     pub clear_api_key: bool,
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 fn is_false(v: &bool) -> bool {
@@ -1865,6 +1874,22 @@ mod tests {
             s.ride.ftp_w = bad;
             assert_eq!(s.validate().unwrap_err().field, "ride.ftp_w");
         }
+    }
+
+    #[test]
+    fn lw_night_enabled_default_omitted() {
+        let mut s = LwSettings::default();
+        assert!(s.night.enabled);
+        assert!(!serde_json::to_string(&s)
+            .unwrap()
+            .contains("enabled\":true,\"start"));
+        let json = serde_json::to_string(&s.night).unwrap();
+        assert!(!json.contains("enabled"));
+        assert!(serde_json::from_str::<LwNight>("{}").unwrap().enabled);
+        s.night.enabled = false;
+        let json = serde_json::to_string(&s.night).unwrap();
+        assert!(json.contains("\"enabled\":false"));
+        assert_eq!(serde_json::from_str::<LwNight>(&json).unwrap(), s.night);
     }
 
     #[test]

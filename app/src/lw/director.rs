@@ -370,6 +370,9 @@ fn hhmm(s: &str) -> Option<u32> {
 }
 
 pub(super) fn in_night_window(inp: &LwInputs, wall: &Wall) -> bool {
+    if !inp.settings.night.enabled {
+        return false;
+    }
     let now = u32::from(wall.local.hour) * 60 + u32::from(wall.local.minute);
     let (Some(s), Some(e)) = (
         hhmm(&inp.settings.night.start),
@@ -1124,6 +1127,9 @@ mod tests {
         assert!(!in_night_window(&i, &wall(7, 0)));
         assert!(!in_night_window(&i, &wall(21, 29)));
         assert!(in_night_window(&i, &wall(21, 30)));
+        let mut off = inputs(1, true, None);
+        off.settings.night.enabled = false;
+        assert!(!in_night_window(&off, &wall(23, 0)));
     }
 
     #[test]

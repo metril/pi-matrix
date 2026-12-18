@@ -1482,6 +1482,12 @@ export interface components {
              */
             brightness_pct: number;
             /**
+             * @description Night mode on (default). Off: the night window never applies (`night_force` still does).
+             *     Omitted from settings.json while on.
+             * @default true
+             */
+            enabled: boolean;
+            /**
              * @description "HH:MM", local time.
              * @default 07:00
              */

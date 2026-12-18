@@ -408,6 +408,8 @@ struct RideAcc {
     rise: Option<Instant>,
     /// `started` of the block (UTC seconds), when it parses.
     started: Option<i64>,
+    /// Wall clock (UTC seconds) of the rising edge.
+    rise_utc: f64,
     next: Option<Instant>,
     sum: f64,
     n: u32,
@@ -495,6 +497,8 @@ pub struct Sched {
     summary: Option<RideSummary>,
     /// The summary card shows until this.
     sum_until: Option<Instant>,
+    /// Last valid FTP estimate; survives a new ride and short rides.
+    est_ftp: Option<u32>,
     hist_at: Option<Instant>,
     seen: HashMap<String, Instant>,
     banner: Option<Banner>,
@@ -547,6 +551,7 @@ impl Sched {
             ride: RideAcc::default(),
             summary: None,
             sum_until: None,
+            est_ftp: None,
             hist_at: None,
             seen: HashMap::new(),
             banner: None,
@@ -632,22 +637,25 @@ impl Sched {
 
     /// Estimated FTP of the current or last ride, watts.
     pub fn est_ftp_w(&self) -> Option<u32> {
-        self.ride.est_ftp()
+        self.est_ftp
     }
 
     fn summary_showing(&self, now: Instant) -> bool {
         self.sum_until.is_some_and(|u| now < u)
     }
 
-    /// Elapsed ride seconds: from `started` when it is sane (not in the future, under a day old),
-    /// else from the unit's own rising edge.
+    /// Elapsed ride seconds: from `started` when it is no earlier than 120 s before our rising
+    /// edge and not in the future (a stale or never-reset value is ignored), else from the unit's
+    /// own rising edge.
     fn ride_elapsed(&self, now: Instant, wall: &Wall) -> f64 {
         let own = self
             .ride
             .rise
             .map_or(0.0, |r| now.saturating_duration_since(r).as_secs_f64());
         match self.ride.started {
-            Some(s) if (0.0..=86_400.0).contains(&(wall.utc_s - s as f64)) => wall.utc_s - s as f64,
+            Some(s) if s as f64 >= self.ride.rise_utc - 120.0 && s as f64 <= wall.utc_s => {
+                wall.utc_s - s as f64
+            }
             _ => own,
         }
     }
@@ -661,6 +669,7 @@ impl Sched {
             self.ride = RideAcc {
                 active: true,
                 rise: Some(now),
+                rise_utc: wall.utc_s,
                 ..RideAcc::default()
             };
             // A rise during the summary returns straight to the HUD.
@@ -678,7 +687,13 @@ impl Sched {
                     .filter(|n| now < *n + Duration::from_secs(1))
                     .unwrap_or(now);
                 self.ride.next = Some(base + Duration::from_secs(1));
-                self.ride.sample(r.watts.unwrap_or(0.0), f64::from(ftp));
+                // No reading: no sample (it must not drag the average, zones or the window).
+                if let Some(w) = r.watts {
+                    self.ride.sample(w, f64::from(ftp));
+                    if let Some(e) = self.ride.est_ftp() {
+                        self.est_ftp = Some(e);
+                    }
+                }
             }
         } else if self.ride.active {
             // Falling edge, or the block went stale mid-ride. The finals ride on the falling block.
@@ -2244,9 +2259,49 @@ mod tests {
         ride_tick(&mut s, t0, &ride(false, None), 2800.0, &AUTO);
         assert_eq!(s.est_ftp_w(), Some(hard));
         assert_eq!(s.ride_sum_view(false).unwrap().est_ftp_w, Some(hard));
-        // The next ride starts over.
+        // The next ride keeps the last valid estimate until it produces a new one.
         ride_tick(&mut s, t0, &ride(true, Some(100.0)), 2801.0, &AUTO);
-        assert_eq!(s.est_ftp_w(), None);
+        assert_eq!(s.est_ftp_w(), Some(hard));
+        ride_tick(&mut s, t0, &ride(false, None), 2802.0, &AUTO);
+        assert_eq!(s.ride_sum_view(false).unwrap().est_ftp_w, None);
+        assert_eq!(s.est_ftp_w(), Some(hard), "a short ride does not clear it");
+    }
+
+    #[test]
+    fn a_missing_power_reading_is_not_sampled() {
+        let t0 = Instant::now();
+        let mut s = Sched::new();
+        ride_tick(&mut s, t0, &ride(true, Some(200.0)), 0.0, &AUTO);
+        for k in 1..6 {
+            ride_tick(&mut s, t0, &ride(true, None), f64::from(k), &AUTO);
+        }
+        ride_tick(&mut s, t0, &ride(true, Some(100.0)), 6.0, &AUTO);
+        assert_eq!(s.ride.n, 2);
+        assert_eq!(s.ride.zones.iter().sum::<u32>(), 2);
+        assert_eq!(s.ride.win.len(), 2);
+        ride_tick(&mut s, t0, &ride(false, None), 7.0, &AUTO);
+        assert_eq!(s.ride_sum_view(false).unwrap().avg_w, Some(150.0));
+        // Elapsed kept advancing while nothing was sampled.
+        assert_eq!(s.ride.elapsed, 6.0);
+    }
+
+    #[test]
+    fn night_mode_off_never_enters_night_but_night_force_still_does() {
+        let t0 = Instant::now();
+        let mut i = inp(&LwSnapshot::default(), t0);
+        let mut s = Sched::new();
+        assert_eq!(s.tick(t0, &wall(23), &i, &AUTO).base.scene, "night");
+        i.settings.night.enabled = false;
+        let mut s = Sched::new();
+        assert_eq!(s.tick(t0, &wall(23), &i, &AUTO).base.scene, "weather");
+        let forced = LwSnapshot {
+            night_force: Some(Some(true)),
+            ..LwSnapshot::default()
+        };
+        let mut f = inp(&forced, t0);
+        f.settings.night.enabled = false;
+        let mut s = Sched::new();
+        assert_eq!(s.tick(t0, &wall(12), &f, &AUTO).base.scene, "night");
     }
 
     #[test]
@@ -2286,14 +2341,23 @@ mod tests {
         let mut s = Sched::new();
         let mut snap = ride(true, Some(150.0));
         if let Some(Some(r)) = &mut snap.ride {
-            // 12:00:00Z is the wall clock: started 25 minutes ago.
+            // 12:00:00Z is the wall clock and our rising edge: started 60 s earlier is accepted.
+            r.started = Some("2026-01-01T11:59:00Z".into());
+        }
+        let i = inp(&snap, t0);
+        s.tick(t0, &wall(12), &i, &AUTO);
+        assert_eq!(s.ride_view(t0, &wall(12), &i, false).elapsed_s, Some(60.0));
+        // Earlier than 120 s before the rising edge: not trusted (a leftover or a restart).
+        let mut s = Sched::new();
+        if let Some(Some(r)) = &mut snap.ride {
             r.started = Some("2026-01-01T11:35:00Z".into());
         }
         let i = inp(&snap, t0);
         s.tick(t0, &wall(12), &i, &AUTO);
+        assert_eq!(s.ride_view(t0, &wall(12), &i, false).elapsed_s, Some(0.0));
         assert_eq!(
-            s.ride_view(t0, &wall(12), &i, false).elapsed_s,
-            Some(1500.0)
+            s.ride.elapsed, 0.0,
+            "the summary duration follows the same rule"
         );
         // A `started` from days ago (never reset) is not trusted: the unit's own clock counts.
         let mut s = Sched::new();
