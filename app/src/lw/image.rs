@@ -8,7 +8,10 @@
 use super::gfx::canvas::bayer;
 use super::gfx::color::{lerp, mix, p, Rgb, MASTER};
 use super::m;
-use crate::models::{LwBarFill, LwDither, LwFocus, LwGallery, LwLandscape, LwPalette, LwPortrait};
+use crate::models::{
+    LwBarFill, LwDither, LwDownscale, LwFocus, LwGallery, LwLandscape, LwPalette, LwPortrait,
+    LwStyle,
+};
 use image::{ImageFormat, ImageReader};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
@@ -77,12 +80,26 @@ pub struct Indexed {
     pub px: Vec<u8>,
     pub pal: Vec<Rgb>,
     pub sw: Swatches,
+    /// Full-colour pixels (`w * h * 3`) of a faithful photo; empty for a palettised image
+    /// (`pal` is then only the strip/swatch palette).
+    pub rgb: Vec<u8>,
 }
 
 impl Indexed {
     pub fn at(&self, x: usize, y: usize) -> Rgb {
+        if !self.rgb.is_empty() {
+            let o = (y * self.w + x) * 3;
+            return [self.rgb[o], self.rgb[o + 1], self.rgb[o + 2]];
+        }
         self.pal[self.px[y * self.w + x] as usize]
     }
+}
+
+/// 64x64 blue-noise threshold texture (scripts/gen-blue-noise.py, void-and-cluster).
+static BLUE: &[u8; 4096] = include_bytes!("../../assets/blue_noise_64.bin");
+
+fn blue(x: usize, y: usize) -> f64 {
+    (f64::from(BLUE[(y & 63) * 64 + (x & 63)]) + 0.5) / 256.0
 }
 
 fn luma(c: Rgb) -> f64 {
@@ -234,6 +251,7 @@ pub fn treat_art_src(src: &[u8]) -> Indexed {
         px,
         pal,
         sw,
+        rgb: Vec::new(),
     }
 }
 
@@ -332,6 +350,16 @@ pub fn quant_photo(f: &[f32], pal: Vec<Rgb>, dither: LwDither, strength: f64) ->
                 }
             }
         }
+        LwDither::BlueNoise => {
+            for y in 0..GAL_H {
+                for x in 0..GAL_W {
+                    let i = y * GAL_W + x;
+                    let o = (blue(x, y) - 0.5) * 38.0 * strength;
+                    let v = [0, 1, 2].map(|k| f64::from(f[i * 3 + k]) + o);
+                    px[i] = nearest(v, &pal) as u8;
+                }
+            }
+        }
         LwDither::None => {
             for i in 0..GAL_W * GAL_H {
                 let v = [0, 1, 2].map(|k| f64::from(f[i * 3 + k]));
@@ -369,6 +397,7 @@ pub fn quant_photo(f: &[f32], pal: Vec<Rgb>, dither: LwDither, strength: f64) ->
         px,
         pal,
         sw,
+        rgb: Vec::new(),
     }
 }
 
@@ -416,12 +445,46 @@ pub fn decode(bytes: &[u8]) -> Result<Rgb8, String> {
 }
 
 /// Area (box) downscale of the crop `cw x ch` at `(ox, oy)` to `dw x dh`, as floats.
-fn area(
+fn area(s: &Rgb8, win: (usize, usize, usize, usize), dw: usize, dh: usize) -> Vec<f32> {
+    area_mix(s, win, dw, dh, Mix::Srgb)
+}
+
+/// How a block of source pixels becomes one output pixel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mix {
+    /// Average of the encoded values (the REF way).
+    Srgb,
+    /// Average in linear light.
+    Linear,
+    /// Encoded average, pushed toward a thin high-contrast feature of the block (a cheap
+    /// stand-in for content-adaptive downscaling, Kopf et al. 2013: ideas only).
+    Feature,
+}
+
+fn mix_of(o: &LwGallery) -> Mix {
+    match (o.style, o.downscale) {
+        (LwStyle::Faithful, _) => Mix::Linear,
+        (LwStyle::PixelArt, LwDownscale::Feature) => Mix::Feature,
+        _ => Mix::Srgb,
+    }
+}
+
+fn area_mix(
     s: &Rgb8,
     (ox, oy, cw, ch): (usize, usize, usize, usize),
     dw: usize,
     dh: usize,
+    mix: Mix,
 ) -> Vec<f32> {
+    let lin: Vec<f64> = (0..=255u8)
+        .map(|v| {
+            if mix == Mix::Linear {
+                f64::from(srgb_to_lin(f32::from(v)))
+            } else {
+                f64::from(v)
+            }
+        })
+        .collect();
     let spans = |o: usize, c: usize, n: usize| -> Vec<(usize, Vec<f64>)> {
         (0..n)
             .map(|i| {
@@ -449,18 +512,73 @@ fn area(
                     let w = vx * vy;
                     let o = (row * s.w + col) * 3;
                     for (a, p) in acc.iter_mut().zip(&s.px[o..o + 3]) {
-                        *a += f64::from(*p) * w;
+                        *a += lin[usize::from(*p)] * w;
                     }
                     tot += w;
                 }
             }
             let q = (dy * dw + dx) * 3;
-            for (o, a) in out[q..q + 3].iter_mut().zip(acc) {
-                *o = (a / tot) as f32;
+            let mut mean = acc.map(|a| a / tot);
+            if mix == Mix::Feature {
+                mean = feature_pick(s, (y0, wy, x0, wx), mean);
+            }
+            for (o, a) in out[q..q + 3].iter_mut().zip(mean) {
+                *o = if mix == Mix::Linear {
+                    lin_to_srgb(a as f32)
+                } else {
+                    a as f32
+                };
             }
         }
     }
     out
+}
+
+/// `mean` moved toward the half of the block (darker or lighter than the mean) that is the
+/// thinner and farther one: a thin line or bright speck survives, an edge (halves alike) and
+/// low-contrast texture (noise) stay at the average.
+fn feature_pick(
+    s: &Rgb8,
+    (y0, wy, x0, wx): (&usize, &[f64], &usize, &[f64]),
+    mean: [f64; 3],
+) -> [f64; 3] {
+    let lf = |c: [f64; 3]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+    let ml = lf(mean);
+    let (mut lo, mut hi) = (([0.0f64; 3], 0.0f64), ([0.0f64; 3], 0.0f64));
+    for (j, vy) in wy.iter().enumerate() {
+        let row = (y0 + j).min(s.h - 1);
+        for (i, vx) in wx.iter().enumerate() {
+            let col = (x0 + i).min(s.w - 1);
+            let o = (row * s.w + col) * 3;
+            let c = [s.px[o], s.px[o + 1], s.px[o + 2]];
+            let w = vx * vy;
+            let h = if lf(c.map(f64::from)) < ml {
+                &mut lo
+            } else {
+                &mut hi
+            };
+            for k in 0..3 {
+                h.0[k] += f64::from(c[k]) * w;
+            }
+            h.1 += w;
+        }
+    }
+    let tot = lo.1 + hi.1;
+    if lo.1 <= 0.0 || hi.1 <= 0.0 || tot <= 0.0 {
+        return mean;
+    }
+    let m_of = |h: &([f64; 3], f64)| h.0.map(|v| v / h.1);
+    let (a, b) = (m_of(&lo), m_of(&hi));
+    let dev = |c: [f64; 3]| (lf(c) - ml).abs();
+    let (e, frac) = if dev(a) >= dev(b) {
+        (a, lo.1 / tot)
+    } else {
+        (b, hi.1 / tot)
+    };
+    let gate = ((dev(e) - 12.0) / 48.0).clamp(0.0, 1.0);
+    let thin = (1.0 - frac * 2.0).clamp(0.0, 1.0);
+    let k = 0.75 * gate * thin;
+    [0, 1, 2].map(|i| mean[i] + k * (e[i] - mean[i]))
 }
 
 /// Centre crop of `s` with aspect `aw:ah`.
@@ -672,6 +790,47 @@ pub fn sharpen(f: &mut [f32], amount: f32) {
 /// The stored float source to its treated image: optional auto-levels, quantisation, and no
 /// pure-black palette entry (the photo tone pass leaves exact black alone).
 pub fn treat_src(src: &[f32], o: LwGallery) -> Indexed {
+    let st = prepare(src, &o);
+    if o.style == LwStyle::Faithful {
+        return faithful(&st);
+    }
+    let mut q = quant_gallery(&st, o);
+    for c in &mut q.pal {
+        if *c == [0, 0, 0] {
+            *c = [1, 1, 1];
+        }
+    }
+    q
+}
+
+/// Full 8-bit colour (no palette, no dither); the palette is only for the strip and swatches.
+/// No pixel is pure black: the display tone pass leaves exact black alone (transitions).
+fn faithful(f: &[f32]) -> Indexed {
+    let rgb: Vec<u8> = f
+        .chunks(3)
+        .flat_map(|c| {
+            let v = [0, 1, 2].map(|k| m::round(f64::from(c[k])).clamp(0.0, 255.0) as u8);
+            if v == [0, 0, 0] {
+                [1, 1, 1]
+            } else {
+                v
+            }
+        })
+        .collect();
+    let pal = kmeans_pal(f, 16);
+    let sw = swatches(&pal);
+    Indexed {
+        w: GAL_W,
+        h: GAL_H,
+        px: Vec::new(),
+        pal,
+        sw,
+        rgb,
+    }
+}
+
+/// Auto-levels, grade and sharpen of the stored float source (both styles).
+fn prepare(src: &[f32], o: &LwGallery) -> Vec<f32> {
     let mut st = src.to_vec();
     if o.auto_levels && o.auto_levels_strength > 0.0 {
         auto_levels_by(&mut st, o.auto_levels_strength as f32);
@@ -690,16 +849,10 @@ pub fn treat_src(src: &[f32], o: LwGallery) -> Indexed {
         d.tint,
         d.highlight_rolloff,
     ) {
-        grade(&mut st, &o);
+        grade(&mut st, o);
     }
     sharpen(&mut st, o.sharpen as f32);
-    let mut q = quant_gallery(&st, o);
-    for c in &mut q.pal {
-        if *c == [0, 0, 0] {
-            *c = [1, 1, 1];
-        }
-    }
-    q
+    st
 }
 
 /// Maps the OKLab lightness of every pixel through `map` (chroma kept).
@@ -775,7 +928,7 @@ fn fit_frame(s: &Rgb8, win: (usize, usize, usize, usize), o: &LwGallery) -> Vec<
             bg
         }
     };
-    let part = area(s, win, nw, nh);
+    let part = area_mix(s, win, nw, nh, mix_of(o));
     let (x0, y0) = ((GAL_W - nw) / 2, (GAL_H - nh) / 2);
     for y in 0..nh {
         let (d, o) = (((y + y0) * GAL_W + x0) * 3, y * nw * 3);
@@ -789,17 +942,24 @@ fn fit_frame(s: &Rgb8, win: (usize, usize, usize, usize), o: &LwGallery) -> Vec<
 pub fn gallery_src_for(s: &Rgb8, o: &LwGallery) -> Option<Vec<f32>> {
     if !is_portrait(s, o.landscape_threshold) {
         return Some(match o.landscape {
-            LwLandscape::Crop => area(s, focused(s, centre(s, 2, 1), o.focus), GAL_W, GAL_H),
+            LwLandscape::Crop => area_mix(
+                s,
+                focused(s, centre(s, 2, 1), o.focus),
+                GAL_W,
+                GAL_H,
+                mix_of(o),
+            ),
             LwLandscape::Fit => fit_frame(s, (0, 0, s.w, s.h), o),
         });
     }
     match o.portrait {
         LwPortrait::Skip => None,
-        LwPortrait::Crop => Some(area(
+        LwPortrait::Crop => Some(area_mix(
             s,
             focused(s, salient_window(s, 2.0), o.focus),
             GAL_W,
             GAL_H,
+            mix_of(o),
         )),
         LwPortrait::CropFit => {
             let win = focused(
@@ -895,7 +1055,7 @@ fn treat_key(o: &LwGallery) -> u64 {
             o.bar_fill,
             o.bar_darken,
             o.focus,
-            o.auto_levels,
+            (o.auto_levels, o.style, o.downscale),
             (
                 o.brightness.to_bits(),
                 o.contrast.to_bits(),
@@ -2004,5 +2164,196 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         assert_eq!(st.get(Slot::NowPlaying).map(|g| g.0), Some(rev));
+    }
+
+    fn scene_photo(w: usize, h: usize) -> Rgb8 {
+        let mut px = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                let line = y % 16 == 7;
+                let v = if line { 20 } else { 200 };
+                px.extend_from_slice(&[v, (x * 255 / w) as u8, ((y * 255) / h) as u8]);
+            }
+        }
+        Rgb8 { w, h, px }
+    }
+
+    fn style(st: LwStyle) -> LwGallery {
+        LwGallery {
+            style: st,
+            ..LwGallery::default()
+        }
+    }
+
+    #[test]
+    fn default_is_pixel_art_area_bayer_and_palettised() {
+        let d = LwGallery::default();
+        assert_eq!(
+            (d.style, d.downscale, d.dither),
+            (LwStyle::PixelArt, LwDownscale::Area, LwDither::Bayer)
+        );
+        let s = scene_photo(400, 200);
+        let f = gallery_src_for(&s, &d).unwrap();
+        assert_eq!(f, area(&s, centre(&s, 2, 1), GAL_W, GAL_H));
+        assert!(treat_src(&f, d).rgb.is_empty());
+    }
+
+    #[test]
+    fn faithful_is_full_colour_without_black_or_palette_limit() {
+        let s = scene_photo(400, 200);
+        let o = style(LwStyle::Faithful);
+        let f = gallery_src_for(&s, &o).unwrap();
+        let q = treat_src(&f, o);
+        assert_eq!(q.rgb.len(), GAL_W * GAL_H * 3);
+        let mut seen = std::collections::HashSet::new();
+        for c in q.rgb.chunks(3) {
+            assert_ne!(c, [0, 0, 0]);
+            seen.insert([c[0], c[1], c[2]]);
+        }
+        assert!(seen.len() > 256, "{}", seen.len());
+        assert_eq!(
+            q.at(3, 4),
+            [
+                q.rgb[(4 * GAL_W + 3) * 3],
+                q.rgb[(4 * GAL_W + 3) * 3 + 1],
+                q.rgb[(4 * GAL_W + 3) * 3 + 2]
+            ]
+        );
+        assert!(!q.pal.is_empty());
+    }
+
+    #[test]
+    fn linear_light_downscale_is_brighter_than_encoded_average() {
+        // Black and white stripes: the linear mean is 0.5 (code 188), the encoded mean 127.
+        let px = (0..8 * 8)
+            .flat_map(|i| {
+                let v = if i % 2 == 0 { 0 } else { 255 };
+                [v, v, v]
+            })
+            .collect();
+        let s = Rgb8 { w: 8, h: 8, px };
+        let win = (0, 0, 8, 8);
+        let a = area_mix(&s, win, 1, 1, Mix::Srgb)[0];
+        let l = area_mix(&s, win, 1, 1, Mix::Linear)[0];
+        assert!(
+            (a - 127.5).abs() < 0.01 && (l - 188.0).abs() < 1.5,
+            "{a} {l}"
+        );
+    }
+
+    #[test]
+    fn feature_downscale_keeps_a_thin_line_and_leaves_edges_and_flat_alone() {
+        let mut px = vec![200u8; 10 * 10 * 3];
+        for x in 0..10 {
+            for c in 0..3 {
+                px[(4 * 10 + x) * 3 + c] = 10;
+            }
+        }
+        let s = Rgb8 { w: 10, h: 10, px };
+        let win = (0, 0, 10, 10);
+        let a = area_mix(&s, win, 1, 1, Mix::Srgb)[0];
+        let f = area_mix(&s, win, 1, 1, Mix::Feature)[0];
+        assert!(f < a - 10.0, "{f} {a}");
+        let flat = Rgb8 {
+            w: 6,
+            h: 6,
+            px: vec![90; 108],
+        };
+        assert_eq!(
+            area_mix(&flat, (0, 0, 6, 6), 2, 2, Mix::Feature),
+            area(&flat, (0, 0, 6, 6), 2, 2)
+        );
+        let edge = Rgb8 {
+            w: 8,
+            h: 8,
+            px: (0..64)
+                .flat_map(|i| if i % 8 < 4 { [0; 3] } else { [255; 3] })
+                .collect(),
+        };
+        let e = area_mix(&edge, (0, 0, 8, 8), 1, 1, Mix::Feature)[0];
+        assert!((e - 127.5).abs() < 0.01, "{e}");
+    }
+
+    #[test]
+    fn blue_noise_texture_is_a_uniform_ranking_and_dithers() {
+        let mut n = [0u32; 256];
+        for &v in BLUE.iter() {
+            n[v as usize] += 1;
+        }
+        assert!(n.iter().all(|&c| c == 16));
+        // Mid grey against a black/white palette: about half the pixels lit, no long runs.
+        let f = vec![127.5f32; GAL_W * GAL_H * 3];
+        let q = quant_photo(
+            &f,
+            vec![[0, 0, 0], [255, 255, 255]],
+            LwDither::BlueNoise,
+            1.0,
+        );
+        let lit = q.px.iter().filter(|&&p| p == 1).count() as f64 / q.px.len() as f64;
+        assert!((lit - 0.5).abs() < 0.08, "{lit}");
+        assert_ne!(
+            q.px,
+            quant_photo(&f, vec![[0, 0, 0], [255, 255, 255]], LwDither::Bayer, 1.0).px
+        );
+    }
+
+    #[test]
+    fn style_and_downscale_retreat_but_tone_settings_do_not() {
+        let st = ImageStore::default();
+        let d = LwGallery::default();
+        for o in [
+            style(LwStyle::Faithful),
+            LwGallery {
+                downscale: LwDownscale::Feature,
+                ..d
+            },
+            LwGallery {
+                dither: LwDither::BlueNoise,
+                ..d
+            },
+        ] {
+            assert!(st.set_gallery_opts(o), "{o:?}");
+            assert!(st.set_gallery_opts(d));
+        }
+        for o in [
+            LwGallery {
+                tone_map: crate::models::LwToneMap::Aces,
+                ..d
+            },
+            LwGallery {
+                display_black_l: 0.2,
+                ..d
+            },
+            LwGallery {
+                reflectance: 0.1,
+                ..d
+            },
+            LwGallery { peak: 0.8, ..d },
+        ] {
+            assert!(!st.set_gallery_opts(o), "{o:?}");
+            assert!(!st.set_gallery_opts(d));
+        }
+    }
+
+    #[test]
+    fn faithful_treatment_is_nan_safe() {
+        let s = scene_photo(64, 32);
+        let o = LwGallery {
+            style: LwStyle::Faithful,
+            sharpen: 1.0,
+            contrast: 1.5,
+            highlight_rolloff: 1.0,
+            ..LwGallery::default()
+        };
+        let q = treat_src(&gallery_src_for(&s, &o).unwrap(), o);
+        assert_eq!(q.rgb.len(), GAL_W * GAL_H * 3);
+        // A flat black photo stays valid (no black pixel, no panic).
+        let z = Rgb8 {
+            w: 8,
+            h: 8,
+            px: vec![0; 192],
+        };
+        let q = treat_src(&gallery_src_for(&z, &o).unwrap(), o);
+        assert!(q.rgb.chunks(3).all(|c| c != [0, 0, 0]));
     }
 }
