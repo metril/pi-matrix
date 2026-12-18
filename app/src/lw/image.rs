@@ -557,8 +557,8 @@ fn feature_pick(
             } else {
                 &mut hi
             };
-            for k in 0..3 {
-                h.0[k] += f64::from(c[k]) * w;
+            for (acc, v) in h.0.iter_mut().zip(c) {
+                *acc += f64::from(v) * w;
             }
             h.1 += w;
         }
