@@ -4,9 +4,10 @@
 //!    the done-hold alone does not leave Night, it shows as the P1 corner icon) > Night (window or
 //!    `night_force`) > Home. A pinned `lw-<name>` disables P2 switching.
 //!  - Home loop: Weather 20, Almanac 10, Calendar 12, Energy 12, then conditional Air / digest
-//!    10 s each; missing/stale blocks are skipped. Laundry loop: washer/dryer/split 30 s, Weather 10 s.
+//!    10 s each; missing/stale blocks are skipped. Now playing (15 s) follows Weather and Energy
+//!    while a player is playing. Laundry loop: washer/dryer/split 30 s, Weather 10 s.
 //!  - P0 takeover preempts everything (Night: `bright_k` 0.4). P1 banner 8 s every 60 s; Night:
-//!    corner icon + one amber strip LED at 5%; Ride: none. P3: `insert_next` hook only.
+//!    corner icon + one amber strip LED at 5%; Ride: none. P3: `insert_next` hook (music start).
 //!  - Events pause during takeover and banner (`Plan::pause_events`).
 
 use super::data::{parse_rfc3339, LwData};
@@ -44,6 +45,7 @@ const ALMANAC_S: u64 = 10;
 const CALENDAR_S: u64 = 12;
 const ENERGY_S: u64 = 12;
 const COND_S: u64 = 10;
+const NOWPLAYING_S: u64 = 15;
 const LAUNDRY_S: u64 = 30;
 const LAUNDRY_WEATHER_S: u64 = 10;
 const P3_S: u64 = 10;
@@ -401,6 +403,8 @@ pub struct Sched {
     loop_n: u64,
     skip: bool,
     p3: Option<&'static str>,
+    /// A player was playing at the last tick (music start raises P3).
+    music: bool,
     hist_at: Option<Instant>,
     seen: HashMap<String, Instant>,
     banner: Option<Banner>,
@@ -447,6 +451,7 @@ impl Sched {
             loop_n: 0,
             skip: false,
             p3: None,
+            music: false,
             hist_at: None,
             seen: HashMap::new(),
             banner: None,
@@ -515,6 +520,7 @@ impl Sched {
             "air" => AirView::from_data(d, now).is_some(),
             "energy" => d.energy(now).is_some(),
             "digest" => DigestView::from_data(d, now, wall.utc_s).is_some(),
+            "nowplaying" => d.media(now).is_some_and(|(m, _)| m.playing()),
             _ => true,
         }
     }
@@ -614,17 +620,29 @@ impl Sched {
         let s = |id, secs, ord| Slot { id, secs, ord };
         match kind {
             LoopKind::Home => {
+                // Now playing follows Weather and Energy while a player is playing.
+                let np = self.available("nowplaying", now, wall, inp);
                 let mut v = vec![s("weather", WEATHER_S, 0)];
+                if np {
+                    v.push(s("nowplaying", NOWPLAYING_S, 1));
+                }
                 if self.alm_ok {
-                    v.push(s("almanac", ALMANAC_S, 1));
+                    v.push(s("almanac", ALMANAC_S, 2));
                 }
                 for (id, secs, ord) in [
-                    ("calendar", CALENDAR_S, 2),
-                    ("energy", ENERGY_S, 3),
-                    ("air", COND_S, 4),
-                    ("digest", COND_S, 5),
+                    ("calendar", CALENDAR_S, 3),
+                    ("energy", ENERGY_S, 4),
+                    ("nowplaying", NOWPLAYING_S, 5),
+                    ("air", COND_S, 6),
+                    ("digest", COND_S, 7),
                 ] {
-                    if self.available(id, now, wall, inp) {
+                    // The second now-playing slot exists only behind an Energy slot.
+                    let ok = if id == "nowplaying" {
+                        np && v.iter().any(|x| x.id == "energy")
+                    } else {
+                        self.available(id, now, wall, inp)
+                    };
+                    if ok {
                         v.push(s(id, secs, ord));
                     }
                 }
@@ -693,6 +711,9 @@ impl Sched {
             } else {
                 None
             };
+            // The regular next slot is that scene already: no double showing.
+            let next_id = slots.iter().find(|x| x.ord > cur.ord).map(|x| x.id);
+            let p3 = p3.filter(|id| Some(*id) != next_id);
             cur = match p3 {
                 Some(id) => Cur {
                     p3: true,
@@ -729,6 +750,13 @@ impl Sched {
     pub fn tick(&mut self, now: Instant, wall: &Wall, inp: &LwInputs, mode: &LwMode) -> Plan {
         self.update_washer(now, wall, inp);
         self.update_hist(now, wall, inp);
+        let music = self.available("nowplaying", now, wall, inp);
+        if music && !self.music {
+            self.insert_next("nowplaying");
+        } else if !music && self.p3 == Some("nowplaying") {
+            self.p3 = None;
+        }
+        self.music = music;
         let card = matches!(mode, LwMode::TestCard { until, .. } if now < *until);
         let pin = match mode {
             LwMode::Playlist(p) => *p,
@@ -1432,6 +1460,80 @@ mod tests {
         s.insert_next("calendar");
         s.next();
         assert_eq!(s.tick(at(t0, 2.0), &w, &i, &AUTO).base.scene, "calendar");
+    }
+
+    fn media(state: &str) -> LwSnapshot {
+        LwSnapshot {
+            media: Some(Some(crate::lw::data::LwMedia {
+                state: Some(state.into()),
+                title: "T".into(),
+                ..Default::default()
+            })),
+            ..LwSnapshot::default()
+        }
+    }
+
+    fn scene_at(s: &mut Sched, t0: Instant, i: &LwInputs, secs: f64) -> &'static str {
+        s.tick(at(t0, secs), &wall(12), i, &AUTO).base.scene
+    }
+
+    #[test]
+    fn now_playing_follows_weather_and_energy_while_playing() {
+        let t0 = Instant::now();
+        let mut snap = media("playing");
+        snap.energy = Some(Some(LwEnergy {
+            house_w: Some(500.0),
+            ..LwEnergy::default()
+        }));
+        let i = inp(&snap, t0);
+        let mut s = Sched::new();
+        // Weather 20, now playing 15, energy 12, now playing 15, then the loop restarts.
+        let got: Vec<_> = [0.0, 19.0, 21.0, 34.0, 36.0, 46.0, 48.0, 61.0, 63.0]
+            .iter()
+            .map(|t| scene_at(&mut s, t0, &i, *t))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "weather",
+                "weather",
+                "nowplaying",
+                "nowplaying",
+                "energy",
+                "energy",
+                "nowplaying",
+                "nowplaying",
+                "weather"
+            ]
+        );
+        // Paused: no now playing.
+        let mut snap = media("paused");
+        snap.energy = Some(Some(LwEnergy::default()));
+        let i = inp(&snap, t0);
+        let mut s = Sched::new();
+        let seen: Vec<_> = (0..90)
+            .map(|t| scene_at(&mut s, t0, &i, f64::from(t)))
+            .collect();
+        assert!(!seen.contains(&"nowplaying"));
+    }
+
+    #[test]
+    fn music_start_raises_p3_once() {
+        let t0 = Instant::now();
+        let mut s = Sched::new();
+        s.alm_ok = true;
+        let idle = inp(&LwSnapshot::default(), t0);
+        assert_eq!(scene_at(&mut s, t0, &idle, 0.0), "weather");
+        // Music starts mid-weather: it follows at once (the regular slot is next anyway).
+        let play = inp(&media("playing"), at(t0, 5.0));
+        assert_eq!(scene_at(&mut s, t0, &play, 5.0), "weather");
+        assert_eq!(scene_at(&mut s, t0, &play, 21.0), "nowplaying");
+        assert_eq!(scene_at(&mut s, t0, &play, 40.0), "almanac");
+        // Music stops: a pending insert is dropped.
+        s.insert_next("nowplaying");
+        let stop = inp(&media("idle"), at(t0, 41.0));
+        scene_at(&mut s, t0, &stop, 41.0);
+        assert_eq!(s.p3, None);
     }
 
     #[test]

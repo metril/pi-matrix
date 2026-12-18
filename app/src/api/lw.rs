@@ -2,14 +2,17 @@
 
 use super::{ApiError, Body, ErrorBody, Shared};
 use crate::lw::data::{
-    LwAges, LwAir, LwAmbient, LwCalendar, LwDryer, LwEnergy, LwHouse, LwSnapshot, LwWasher,
-    LwWeather, WxDerived,
+    LwAges, LwAir, LwAmbient, LwCalendar, LwDryer, LwEnergy, LwHouse, LwMedia, LwSnapshot,
+    LwWasher, LwWeather, WxDerived,
 };
+use crate::lw::image::{ImageStore, Slot};
 use crate::lw::world::{world_events, WORLD_META};
 use crate::lw::{LwStatus, TimeStatus};
 use crate::models::{FieldError, LwSettings, LwSite};
 use crate::state::{LwControlAck, LwControlReq, LwCtlError, LW_CARDS, LW_PLAYLISTS, LW_SCENES};
-use axum::extract::State;
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 use serde::{Deserialize, Serialize};
@@ -36,11 +39,54 @@ pub struct LwStateView {
     pub house: Option<LwHouse>,
     pub calendar: Option<LwCalendar>,
     pub ambient: Option<LwAmbient>,
+    pub media: Option<LwMedia>,
+    /// Treated images held in RAM, by slot.
+    pub images: LwImagesView,
     /// Null when the weather block is absent or expired (3 h).
     pub derived: Option<WxDerived>,
     /// Seconds since each block was received.
     pub ages: LwAges,
     pub status: Option<LwStatus>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+pub struct LwImageInfo {
+    /// Revision to quote in `media.art_rev`.
+    pub rev: u64,
+    pub w: u32,
+    pub h: u32,
+    pub age_s: u64,
+}
+
+/// What each image slot holds (null while empty).
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+pub struct LwImagesView {
+    pub now_playing: Option<LwImageInfo>,
+    pub gallery: Option<LwImageInfo>,
+    pub printer: Option<LwImageInfo>,
+}
+
+fn images_view(s: &ImageStore) -> LwImagesView {
+    let f = |slot| {
+        s.info(slot).map(|i| LwImageInfo {
+            rev: i.rev,
+            w: i.w as u32,
+            h: i.h as u32,
+            age_s: i.age_s,
+        })
+    };
+    LwImagesView {
+        now_playing: f(Slot::NowPlaying),
+        gallery: f(Slot::Gallery),
+        printer: f(Slot::Printer),
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
+pub struct LwImageAck {
+    pub slot: String,
+    /// Revision the image gets once the unit has treated it.
+    pub rev: u64,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
@@ -144,6 +190,8 @@ fn view(c: &Shared) -> LwStateView {
         house: raw.house.flatten(),
         calendar: raw.calendar.flatten(),
         ambient: raw.ambient.flatten(),
+        media: raw.media.flatten(),
+        images: images_view(&data.images.0),
         derived: data.derived(now, crate::state::utc_now_s()),
         ages: data.ages(now),
         status: c.state.snapshot().lw,
@@ -248,4 +296,49 @@ pub async fn post_control(
         )),
         Err(LwCtlError::Invalid(f)) => Err(ApiError::Field(f)),
     }
+}
+
+#[utoipa::path(put, path = "/lw/images/{slot}", tag = "living-window", security(("bearer" = [])),
+    params(("slot" = String, Path, description = "now_playing, gallery or printer")),
+    request_body(content = Vec<u8>, content_type = "application/octet-stream",
+        description = "PNG, JPEG or GIF bytes, at most 4 MiB. Held in RAM only."),
+    responses((status = 202, body = LwImageAck), (status = 401, body = ErrorBody),
+        (status = 404, body = ErrorBody, description = "Unknown slot"),
+        (status = 409, body = ErrorBody, description = "lw_disabled"),
+        (status = 413, body = ErrorBody), (status = 415, body = ErrorBody)))]
+pub async fn put_image(
+    State(c): State<Shared>,
+    Path(slot): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<(StatusCode, Json<LwImageAck>), ApiError> {
+    let Some(sl) = Slot::parse(&slot) else {
+        return Err(ApiError::Status(StatusCode::NOT_FOUND));
+    };
+    if !c.state.settings.get().living_window.enabled {
+        return Err(ApiError::StatusMsg(
+            StatusCode::CONFLICT,
+            "lw_disabled".into(),
+        ));
+    }
+    let body = body.map_err(|e| {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            ApiError::TooLarge
+        } else {
+            ApiError::Field(FieldError::new("body", &e.body_text()))
+        }
+    })?;
+    if !matches!(
+        image::guess_format(&body),
+        Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::Gif)
+    ) {
+        return Err(ApiError::StatusMsg(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "only PNG, JPEG and GIF are supported".into(),
+        ));
+    }
+    let rev = c
+        .state
+        .lw_put_image(sl, body.into())
+        .map_err(|_| ApiError::StatusMsg(StatusCode::CONFLICT, "lw_disabled".into()))?;
+    Ok((StatusCode::ACCEPTED, Json(LwImageAck { slot, rev })))
 }
