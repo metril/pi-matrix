@@ -142,9 +142,28 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
         }
         "almanac" => SceneInput::Almanac(super::scenes::almanac::AlmanacView::reference()),
         "dryer" => SceneInput::Dryer(DryerView::from_ref(v["view"].as_str())),
-        "calendar" => SceneInput::Calendar(CalendarView::from_ref(
-            v["min"].as_i64().unwrap_or(42) as i32
-        )),
+        "calendar" => {
+            let mut c = CalendarView::from_ref(v["min"].as_i64().unwrap_or(42) as i32);
+            for (k, dst) in [("title", &mut c.title), ("title2", &mut c.title2)] {
+                if let Some(s) = v[k].as_str().and_then(crate::lw::gfx::text::clean) {
+                    *dst = s;
+                }
+            }
+            SceneInput::Calendar(c)
+        }
+        "nowplaying" => {
+            let mut n = super::scenes::nowplaying::NowPlayingView::from_ref(None);
+            for (k, dst) in [
+                ("title", &mut n.title),
+                ("artist", &mut n.artist),
+                ("album", &mut n.album),
+            ] {
+                if let Some(s) = v[k].as_str().and_then(crate::lw::gfx::text::clean) {
+                    *dst = s;
+                }
+            }
+            SceneInput::NowPlaying(n)
+        }
         "air" => SceneInput::Air(AirView::from_ref(
             v["indoor"].as_f64().unwrap_or(48.0),
             v["outdoor"].as_f64().unwrap_or(6.0),
@@ -565,6 +584,7 @@ pub const BENCH: &[(&str, &str, &str)] = &[
     ("card:clock", "card:clock", "{}"),
     ("card:night", "card:night", "{}"),
     ("card:strip-map", "card:strip-map", "{}"),
+    ("card:text_i18n", "card:text_i18n", "{}"),
     ("director:auto-day", "director:day", "{}"),
     ("director:auto-night", "director:night", "{}"),
     ("director:laundry", "director:laundry", "{}"),

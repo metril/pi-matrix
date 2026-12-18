@@ -1,7 +1,8 @@
 //! S11 now playing (REF L3059-3098): sleeve art with a spinning vinyl behind it, title marquee,
 //! artist and album, elapsed / remaining time and a progress bar tinted from the art swatches.
 //! Without art (the slot is empty or older than the track) a vinyl placeholder in ACCENT shows.
-//! All text sits at x >= 68; long lines scroll in a 56 px window (never truncated).
+//! All text sits at x >= 68; long lines scroll in a 56 px window (never truncated). Rows with CJK or
+//! emoji use the 12 px line (`gfx::wide`); the ASCII layout is unchanged.
 //! Parity: `np-t*`.
 
 use super::{FrameCtx, Scene, SceneFlags};
@@ -9,7 +10,8 @@ use crate::lw::data::{parse_rfc3339, LwData};
 use crate::lw::gfx::canvas::{strip_fill, Canvas};
 use crate::lw::gfx::color::{hex, mix, mix_lab, p, Rgb};
 use crate::lw::gfx::font::{fmt_time, marquee, text, Align, FontId, TextOpts};
-use crate::lw::gfx::text::display_text;
+use crate::lw::gfx::text::clean;
+use crate::lw::gfx::wide;
 use crate::lw::image::{Indexed, Slot, Swatches};
 use crate::lw::m;
 use std::sync::Arc;
@@ -77,18 +79,14 @@ impl NowPlayingView {
                 .filter(|(rev, _)| *rev == r)
                 .map(|(_, i)| i)
         });
-        let artist = display_text(&m.artist);
-        let title = display_text(&m.title)
+        let artist = clean(&m.artist);
+        let title = clean(&m.title)
             .or_else(|| artist.clone())
             .unwrap_or_else(|| "NOW PLAYING".into());
         Some(Self {
             title,
             artist: artist.unwrap_or_default(),
-            album: m
-                .album
-                .as_deref()
-                .and_then(display_text)
-                .unwrap_or_default(),
+            album: m.album.as_deref().and_then(clean).unwrap_or_default(),
             duration_s: dur,
             position_s: pos,
             playing,
@@ -109,10 +107,19 @@ impl NowPlayingView {
     }
 }
 
-fn line(cv: &mut Canvas, font: FontId, s: &str, y: f64, col: Rgb, t: f64) {
-    if !s.is_empty() {
-        marquee(cv, font, s, TX, y, TW, col, t, &TextOpts::default());
+/// Draws one text row at `y` (the ASCII row position); a 12 px row (CJK / emoji) starts one px
+/// higher. Returns the extra rows it needs below the ASCII row height.
+fn line(cv: &mut Canvas, font: FontId, s: &str, y: f64, col: Rgb, t: f64) -> bool {
+    if s.is_empty() {
+        return false;
     }
+    let o = TextOpts::default();
+    if wide::needs_wide(s) {
+        wide::marquee(cv, s, TX, y - 1.0, TW, col, t, &o);
+        return true;
+    }
+    marquee(cv, font, s, TX, y, TW, col, t, &o);
+    false
 }
 
 pub fn render(cv: &mut Canvas, t: f64, v: &NowPlayingView) {
@@ -185,20 +192,33 @@ pub fn render(cv: &mut Canvas, t: f64, v: &NowPlayingView) {
     cv.hl(3.0, 60.0, 58, oc, 1.0);
     cv.vl(3.0, 3.0, 58, oc, 1.0);
     cv.vl(60.0, 3.0, 58, oc, 1.0);
+    // ASCII rows: title 7, artist 20, album 27. A 12 px title fits the gap above the artist; a
+    // 12 px artist pushes the album down.
     line(cv, FontId::Glyph, &v.title, 7.0, a.bright, t);
-    line(
+    let artist = if wide::needs_wide(&v.artist) {
+        v.artist.clone()
+    } else {
+        v.artist.to_uppercase()
+    };
+    let album = if wide::needs_wide(&v.album) {
+        v.album.clone()
+    } else {
+        v.album.to_uppercase()
+    };
+    let aw = line(
         cv,
         FontId::Mote,
-        &v.artist.to_uppercase(),
+        &artist,
         20.0,
         mix(a.bright, BLACK, 0.25),
         t,
     );
+    let ay = if aw { 33.0 } else { 27.0 };
     line(
         cv,
         FontId::Mote,
-        &v.album.to_uppercase(),
-        27.0,
+        &album,
+        ay,
         mix(a.sat, hex("#ffffff"), 0.15),
         t,
     );
@@ -359,5 +379,85 @@ mod tests {
         render(&mut cv, 1.0, &v);
         // The vinyl label (radius < 7 at the sleeve centre) is the accent colour.
         assert_eq!(cv.getpx(36.0, 32.0), p::ACCENT);
+    }
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    use super::*;
+    use crate::lw::data::{LwMedia, LwSnapshot};
+    use crate::lw::gfx::font::{seamlog_start, seamlog_take};
+
+    fn view(title: &str, artist: &str, album: &str) -> NowPlayingView {
+        NowPlayingView {
+            title: title.into(),
+            artist: artist.into(),
+            album: album.into(),
+            ..NowPlayingView::from_ref(None)
+        }
+    }
+
+    #[test]
+    fn cjk_text_survives_from_data() {
+        let mut d = LwData::default();
+        let now = Instant::now();
+        let m = LwMedia {
+            state: Some("playing".into()),
+            title: "まぁいっか / Oh Well".into(),
+            artist: "White Girl".into(),
+            album: Some("ポップコーン \" Popcorn \"".into()),
+            ..LwMedia::default()
+        };
+        d.apply(
+            &LwSnapshot {
+                media: Some(Some(m)),
+                ..LwSnapshot::default()
+            },
+            now,
+            true,
+        );
+        let v = NowPlayingView::from_data(&d, now, 1_767_268_800.0, 0.0).unwrap();
+        assert_eq!(v.title, "まぁいっか / Oh Well");
+        assert_eq!(v.album, "ポップコーン \" Popcorn \"");
+    }
+
+    #[test]
+    fn wide_rows_keep_the_seam_and_the_art_clear() {
+        for v in [
+            view(
+                "まぁいっか / Oh Well",
+                "White Girl",
+                "ポップコーン \" Popcorn \"",
+            ),
+            view("Midnight", "宇多田ヒカル", "初恋 😊"),
+            view(
+                "你好世界 你好世界 你好世界",
+                "안녕하세요 안녕하세요",
+                "Ελλάδα Привет",
+            ),
+        ] {
+            for t in [0.0, 1.0, 4.0, 9.0, 33.0] {
+                let mut cv = Canvas::new();
+                seamlog_start();
+                render(&mut cv, t, &v);
+                assert!(seamlog_take().is_empty(), "{v:?} t={t}");
+            }
+        }
+    }
+
+    #[test]
+    fn ascii_rows_do_not_move() {
+        // The 12 px title only uses the gap above the artist: the ASCII artist row is the same.
+        let rows = |v: &NowPlayingView| {
+            let mut cv = Canvas::new();
+            render(&mut cv, 0.0, v);
+            (20..32)
+                .map(|y| cv.fb[(y * 128 + 68) * 3..(y * 128 + 124) * 3].to_vec())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rows(&view("Midnight", "ARTIST", "ALBUM")),
+            rows(&view("まぁいっか", "ARTIST", "ALBUM"))
+        );
     }
 }

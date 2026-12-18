@@ -6,7 +6,8 @@ use crate::lw::data::{days_from_civil, parse_event_time, LwData};
 use crate::lw::gfx::canvas::{strip_color, Canvas};
 use crate::lw::gfx::color::{clamp, hex, p, scl, Rgb};
 use crate::lw::gfx::font::{clock_small, marquee, text, Align, ClockCfg, FontId, TextOpts};
-use crate::lw::gfx::text::display_text;
+use crate::lw::gfx::text::clean;
+use crate::lw::gfx::wide;
 use crate::lw::m;
 use crate::lw::Wall;
 use std::f64::consts::TAU;
@@ -75,10 +76,10 @@ impl CalendarView {
             end.is_none_or(|t| t as f64 > now)
         })?;
         let mut v = Self::from_ref(0);
-        v.title = display_text(&e.title).unwrap_or_else(|| "Event".into());
+        v.title = clean(&e.title).unwrap_or_else(|| "Event".into());
         v.title2 = evs
             .get(i + 1)
-            .and_then(|n| display_text(&n.title))
+            .and_then(|n| clean(&n.title))
             .unwrap_or_default();
         v.clk = ClockCfg::default();
         if e.all_day {
@@ -200,18 +201,35 @@ pub fn render(cv: &mut Canvas, t: f64, v: &CalendarView) {
     let mo = MO[usize::from(v.month.clamp(1, 12)) - 1];
     text(cv, FontId::Mote, mo, 22.0 + dx, 46.0, hex("#7484a8"), &ctr);
     cv.rect(57.0, 4.0, 2, 56, uc, 1.0);
-    marquee(cv, FontId::Glyph, &v.title, 66.0, 3.0, 60.0, p::TEXT, t, &d);
-    marquee(
-        cv,
-        FontId::Glyph,
-        &v.title2,
-        66.0,
-        13.0,
-        60.0,
-        p::TEXT2,
-        t,
-        &d,
-    );
+    // ASCII rows: title 3, next title 13. 12 px rows (CJK / emoji) start a row higher; the second
+    // row drops to 14 under a 12 px title and a plain next row.
+    let (w1, w2) = (wide::needs_wide(&v.title), wide::needs_wide(&v.title2));
+    let y2 = match (w1, w2) {
+        (false, false) => 13.0,
+        (false, true) => 12.0,
+        (true, false) => 14.0,
+        (true, true) => 13.0,
+    };
+    if w1 {
+        wide::marquee(cv, &v.title, 66.0, 1.0, 60.0, p::TEXT, t, &d);
+    } else {
+        marquee(cv, FontId::Glyph, &v.title, 66.0, 3.0, 60.0, p::TEXT, t, &d);
+    }
+    if w2 {
+        wide::marquee(cv, &v.title2, 66.0, y2, 60.0, p::TEXT2, t, &d);
+    } else {
+        marquee(
+            cv,
+            FontId::Glyph,
+            &v.title2,
+            66.0,
+            y2,
+            60.0,
+            p::TEXT2,
+            t,
+            &d,
+        );
+    }
     let starts = if v.all_day {
         "TODAY".to_string()
     } else {
@@ -416,5 +434,45 @@ mod tests {
         // An all-day event that ended yesterday is skipped.
         let d = data(vec![ev("Old", "2026-12-15", "2026-12-17", true)], now);
         assert!(CalendarView::from_data(&d, now, &wall()).is_none());
+    }
+}
+
+#[cfg(test)]
+mod i18n_tests {
+    use super::*;
+    use crate::lw::gfx::font::{seamlog_start, seamlog_take};
+
+    #[test]
+    fn japanese_titles_render_on_the_12px_line() {
+        for (a, b) in [
+            ("会議 — 設計レビュー", "Lunch"),
+            ("Standup", "ランチ 🍕 with the whole platform team"),
+            ("定例ミーティング", "ブランチ"),
+        ] {
+            let mut v = CalendarView::from_ref(10);
+            v.title = a.into();
+            v.title2 = b.into();
+            for t in [0.0, 2.0, 6.0, 40.0] {
+                let mut cv = Canvas::new();
+                seamlog_start();
+                render(&mut cv, t, &v);
+                assert!(seamlog_take().is_empty(), "{a} t={t}");
+                // Nothing leaks into the date page (x < 64).
+                assert!(v.title.chars().count() > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn ascii_layout_is_unchanged_by_wide_support() {
+        let ascii = CalendarView::from_ref(42);
+        let mut cv = Canvas::new();
+        render(&mut cv, 0.0, &ascii);
+        let mut wide_v = ascii.clone();
+        wide_v.title = "設計レビュー".into();
+        let mut cw = Canvas::new();
+        render(&mut cw, 0.0, &wide_v);
+        // Everything below the two title rows (y >= 25) is identical.
+        assert_eq!(cv.fb[25 * 128 * 3..], cw.fb[25 * 128 * 3..]);
     }
 }

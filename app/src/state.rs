@@ -68,7 +68,7 @@ pub const LW_SCENES: [&str; 10] = [
     "nowplaying",
 ];
 /// Test cards (`POST /lw/control test_card`).
-pub const LW_CARDS: [&str; 8] = [
+pub const LW_CARDS: [&str; 9] = [
     "seam",
     "floor",
     "palette",
@@ -77,6 +77,7 @@ pub const LW_CARDS: [&str; 8] = [
     "clock",
     "night",
     "strip-map",
+    "text_i18n",
 ];
 
 pub fn is_lw_playlist(id: &str) -> bool {

@@ -3,6 +3,7 @@
 use super::canvas::Canvas;
 use super::color::{mix, scl, Rgb};
 use super::fonts_data::{GlyphDef, GLYPH, GLYPH_H, MOTE, MOTE_H, SLAB, SLAB_H};
+use super::fonts_ext::{GLYPH_EXT, MOTE_EXT};
 use crate::lw::m;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -50,9 +51,10 @@ fn resolve(g: &HashMap<char, Glyph>, up: bool, ch: char) -> Option<char> {
         .or_else(|| g.contains_key(&'?').then_some('?'))
 }
 
-fn build(defs: &[GlyphDef], h: usize, up: bool, bevel: bool) -> Font {
+fn build(defs: &[GlyphDef], ext: &[GlyphDef], h: usize, up: bool, bevel: bool) -> Font {
     let g = defs
         .iter()
+        .chain(ext)
         .map(|&(ch, w, d)| {
             (
                 ch,
@@ -92,9 +94,9 @@ fn font(id: FontId) -> &'static Font {
     static F: OnceLock<[Font; 3]> = OnceLock::new();
     let f = F.get_or_init(|| {
         [
-            build(MOTE, MOTE_H, true, false),
-            build(GLYPH, GLYPH_H, false, false),
-            build(SLAB, SLAB_H, false, true),
+            build(MOTE, MOTE_EXT, MOTE_H, true, false),
+            build(GLYPH, GLYPH_EXT, GLYPH_H, false, false),
+            build(SLAB, &[], SLAB_H, false, true),
         ]
     });
     &f[id as usize]
@@ -223,6 +225,19 @@ pub fn seamlog_start() {
 #[cfg(any(test, feature = "sim"))]
 pub fn seamlog_take() -> Vec<String> {
     SEAMLOG.with(|s| s.borrow_mut().take().unwrap_or_default())
+}
+
+/// Records a run of `w` px at (`x`, `y`) when it crosses the panel seam (test / sim builds only).
+#[cfg_attr(not(any(test, feature = "sim")), allow(unused_variables))]
+pub fn seam_note(cv: &Canvas, tag: &str, s: &str, x: f64, w: usize, y: f64) {
+    #[cfg(any(test, feature = "sim"))]
+    if x.max(cv.clip.x0) <= 63.0 && (x + w as f64).min(cv.clip.x1) >= 65.0 {
+        SEAMLOG.with(|l| {
+            if let Some(v) = l.borrow_mut().as_mut() {
+                v.push(format!("{tag}:{s}@{x},{y}"));
+            }
+        });
+    }
 }
 
 pub fn text(cv: &mut Canvas, id: FontId, s: &str, x: f64, y: f64, col: Rgb, o: &TextOpts) -> usize {
