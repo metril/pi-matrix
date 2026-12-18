@@ -1513,7 +1513,7 @@ pub enum LwPtpTransport {
 #[serde(rename_all = "snake_case", default)]
 pub struct LwPtp {
     pub enabled: bool,
-    /// Wired interface name; fixed to `eth0` by the UI.
+    /// Wired interface name, or `auto` to pick the first wired port.
     pub interface: String,
     /// PTP domain number, 0 to 127.
     #[schema(minimum = 0, maximum = 127)]
@@ -1525,7 +1525,7 @@ impl Default for LwPtp {
     fn default() -> Self {
         Self {
             enabled: false,
-            interface: "eth0".into(),
+            interface: "auto".into(),
             domain: 0,
             transport: LwPtpTransport::Udpv4,
         }

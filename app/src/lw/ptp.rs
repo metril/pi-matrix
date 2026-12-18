@@ -61,6 +61,8 @@ pub struct PtpStatus {
     /// Offset from the grandmaster, nanoseconds.
     pub offset_ns: Option<i64>,
     pub gm_identity: Option<String>,
+    /// Wired interface actually used (resolved from the setting), if any.
+    pub interface: Option<String>,
 }
 
 pub type PtpShared = Arc<Mutex<PtpStatus>>;
@@ -456,6 +458,7 @@ impl Supervisor {
             gm_identity: v
                 .filter(|v| live && v.gm_present)
                 .and_then(|v| v.gm_identity.clone()),
+            interface: None,
         };
     }
 }
@@ -485,6 +488,33 @@ impl Default for PtpPaths {
 impl PtpPaths {
     fn available(&self) -> bool {
         self.ptp4l.is_file() && self.pmc.is_file() && self.unit.is_file()
+    }
+
+    /// Interface to use: the configured one when present, else the first wired
+    /// physical port (carrier preferred, then name order).
+    pub fn resolve_iface(&self, configured: &str) -> Option<String> {
+        if configured != "auto" && self.sys_net.join(configured).exists() {
+            return Some(configured.to_string());
+        }
+        let mut c: Vec<(bool, String)> = std::fs::read_dir(&self.sys_net)
+            .ok()?
+            .flatten()
+            .filter_map(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                let d = e.path();
+                (n != "lo"
+                    && d.join("device").exists()
+                    && !d.join("wireless").exists()
+                    && !d.join("phy80211").exists())
+                .then(|| {
+                    let up =
+                        std::fs::read_to_string(d.join("carrier")).is_ok_and(|c| c.trim() == "1");
+                    (!up, n)
+                })
+            })
+            .collect();
+        c.sort();
+        c.into_iter().next().map(|(_, n)| n)
     }
 
     /// (wired and up, wireless)
@@ -583,6 +613,12 @@ impl Driver {
     }
 
     pub fn tick(&mut self, now: Instant, cfg: &LwPtp) {
+        let iface = self.paths.resolve_iface(&cfg.interface);
+        let eff = LwPtp {
+            interface: iface.clone().unwrap_or_else(|| cfg.interface.clone()),
+            ..cfg.clone()
+        };
+        let cfg = &eff;
         let available = self.paths.available();
         let (wired, wifi) = self.paths.link(&cfg.interface);
         if self.sup.running() && available {
@@ -627,7 +663,9 @@ impl Driver {
         if !actions.is_empty() {
             self.exec(now, cfg, actions);
         }
-        *self.shared.lock().unwrap_or_else(PoisonError::into_inner) = self.sup.status().clone();
+        let mut st = self.sup.status().clone();
+        st.interface = iface;
+        *self.shared.lock().unwrap_or_else(PoisonError::into_inner) = st;
     }
 }
 
@@ -1203,7 +1241,7 @@ mod tests {
             render_conf(&c, false),
             want.replace("free_running 1", "free_running 0")
         );
-        assert_eq!(render_env(&c), "PIM_PTP_IFACE=eth0\nPIM_PTP_TRANSPORT=-4\n");
+        assert_eq!(render_env(&c), "PIM_PTP_IFACE=auto\nPIM_PTP_TRANSPORT=-4\n");
         let l2 = LwPtp {
             transport: LwPtpTransport::L2,
             ..c
@@ -1225,7 +1263,7 @@ mod tests {
                 std::fs::write(f, "").unwrap();
             }
         }
-        std::fs::create_dir_all(p.sys_net.join("eth0")).unwrap();
+        std::fs::create_dir_all(p.sys_net.join("eth0/device")).unwrap();
         std::fs::write(p.sys_net.join("eth0/carrier"), carrier).unwrap();
         if wifi {
             std::fs::create_dir(p.sys_net.join("eth0/wireless")).unwrap();
@@ -1373,12 +1411,12 @@ mod tests {
         // settings saved before PTP existed still load, PTP off
         let t: LwTime = serde_json::from_str(r#"{"primary":["a.example"]}"#).unwrap();
         assert_eq!(t.ptp, LwPtp::default());
-        assert!(!t.ptp.enabled && t.ptp.interface == "eth0" && t.ptp.domain == 0);
+        assert!(!t.ptp.enabled && t.ptp.interface == "auto" && t.ptp.domain == 0);
         assert_eq!(t.ptp.transport, LwPtpTransport::Udpv4);
         let t: LwTime =
             serde_json::from_str(r#"{"ptp":{"enabled":true,"transport":"l2","domain":7}}"#)
                 .unwrap();
-        assert!(t.ptp.enabled && t.ptp.domain == 7 && t.ptp.interface == "eth0");
+        assert!(t.ptp.enabled && t.ptp.domain == 7 && t.ptp.interface == "auto");
         assert_eq!(t.ptp.transport, LwPtpTransport::L2);
         assert!(t.validate().is_ok());
         for (iface, dom, ok) in [
@@ -1399,5 +1437,41 @@ mod tests {
         }
         let st: crate::lw::TimeStatus = serde_json::from_str(r#"{"synced":true,"source":"ptp","state":"ok","server":null,"server_role":null,"offset_ms":null,"last_update_s":null}"#).unwrap();
         assert_eq!(st.ptp.state, PtpState::Off);
+    }
+
+    fn mk_net(names: &[(&str, &[&str], &str)]) -> (tempfile::TempDir, PtpPaths) {
+        let d = tempfile::tempdir().unwrap();
+        let p = PtpPaths {
+            sys_net: d.path().join("net"),
+            ..PtpPaths::default()
+        };
+        for (n, ents, carrier) in names {
+            let i = p.sys_net.join(n);
+            std::fs::create_dir_all(&i).unwrap();
+            for e in *ents {
+                std::fs::create_dir(i.join(e)).unwrap();
+            }
+            std::fs::write(i.join("carrier"), carrier).unwrap();
+        }
+        (d, p)
+    }
+
+    #[test]
+    fn resolve_iface_cases() {
+        let r = |p: &PtpPaths, c: &str| p.resolve_iface(c);
+        let (_d, p) = mk_net(&[("lo", &[], "1"), ("end0", &["device"], "1")]);
+        assert_eq!(r(&p, "eth0").as_deref(), Some("end0"));
+        assert_eq!(r(&p, "auto").as_deref(), Some("end0"));
+        let (_d, p) = mk_net(&[("eth0", &["device"], "0"), ("end0", &["device"], "1")]);
+        assert_eq!(r(&p, "eth0").as_deref(), Some("eth0"));
+        assert_eq!(r(&p, "auto").as_deref(), Some("end0"));
+        let (_d, p) = mk_net(&[
+            ("wlan0", &["device", "wireless"], "1"),
+            ("end0", &["device"], "0"),
+        ]);
+        assert_eq!(r(&p, "auto").as_deref(), Some("end0"));
+        let (_d, p) = mk_net(&[("docker0", &[], "1"), ("veth1", &[], "1"), ("lo", &[], "1")]);
+        assert_eq!(r(&p, "auto"), None);
+        assert_eq!(r(&p, "eth0"), None);
     }
 }

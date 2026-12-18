@@ -417,6 +417,7 @@ mod tests {
             port_state: Some(port.into()),
             offset_ns: Some(off),
             gm_identity: None,
+            interface: None,
         };
         let on = ptp(PtpState::Ptp, "slave", 20_000);
         assert!(ptp_synced(&on, || false));
