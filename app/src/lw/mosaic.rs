@@ -16,6 +16,7 @@ use super::image::{nice_thread, process_gallery, ImageStore, Photo};
 use crate::models::LwMosaic;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -71,6 +72,8 @@ pub struct Timing {
     pub long: Duration,
     /// A connection that lasted this long resets the backoff.
     pub stable: Duration,
+    /// No frame at all for this long: the link is dead, reconnect.
+    pub idle: Duration,
 }
 
 impl Default for Timing {
@@ -81,6 +84,7 @@ impl Default for Timing {
             cap: Duration::from_secs(60),
             long: Duration::from_secs(300),
             stable: Duration::from_secs(30),
+            idle: Duration::from_secs(60),
         }
     }
 }
@@ -124,6 +128,15 @@ pub struct Mosaic {
     cfg: MosaicCfg,
     status: Shared,
     stop: watch::Sender<bool>,
+    stopped: Arc<AtomicBool>,
+}
+
+/// What a session needs to install photos safely.
+#[derive(Clone)]
+struct Env {
+    /// Store epoch when the client started; installs after a `clear` are dropped.
+    epoch: u64,
+    stopped: Arc<AtomicBool>,
 }
 
 impl Mosaic {
@@ -135,6 +148,11 @@ impl Mosaic {
         }));
         let (stop, rx) = watch::channel(false);
         let (c, s) = (cfg.clone(), status.clone());
+        let env = Env {
+            epoch: store.epoch(),
+            stopped: Arc::new(AtomicBool::new(false)),
+        };
+        let stopped = env.stopped.clone();
         let spawned = std::thread::Builder::new()
             .name("lw-mosaic".into())
             .spawn(move || {
@@ -142,14 +160,19 @@ impl Mosaic {
                     .enable_all()
                     .build()
                 {
-                    Ok(rt) => rt.block_on(run(c, store, opts, s, rx)),
+                    Ok(rt) => rt.block_on(run(c, store, opts, s, rx, env)),
                     Err(e) => eprintln!("lw mosaic: {e}"),
                 }
             });
         if let Err(e) = spawned {
             eprintln!("lw mosaic: {e}");
         }
-        Mosaic { cfg, status, stop }
+        Mosaic {
+            cfg,
+            status,
+            stop,
+            stopped,
+        }
     }
 
     pub fn cfg(&self) -> &MosaicCfg {
@@ -163,6 +186,7 @@ impl Mosaic {
 
 impl Drop for Mosaic {
     fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
         let _ = self.stop.send(true);
     }
 }
@@ -196,13 +220,14 @@ async fn run(
     o: Opts,
     st: Shared,
     mut stop: watch::Receiver<bool>,
+    env: Env,
 ) {
     let mut fails = 0u32;
     loop {
         set(&st, "connecting", false);
         let t0 = Instant::now();
         let end = tokio::select! {
-            e = session(&cfg, &store, &o, &st) => e,
+            e = session(&cfg, &store, &o, &st, &env) => e,
             _ = stop.changed() => return,
         };
         let up = t0.elapsed();
@@ -299,7 +324,8 @@ pub fn image_url(base: &Url, raw: &str) -> Option<String> {
 
 enum Done {
     Preload(String, Result<Photo, String>),
-    Assign(Result<Photo, String>),
+    /// Sequence number of the ASSIGN it answers.
+    Assign(u64, Result<Photo, String>),
 }
 
 /// Treats `bytes` on a low-priority thread (a decode never delays the render loop).
@@ -337,8 +363,14 @@ where
         .map_err(|e| e.to_string())
 }
 
-async fn session(cfg: &MosaicCfg, store: &Arc<ImageStore>, o: &Opts, st: &Shared) -> End {
-    match session_inner(cfg, store, o, st).await {
+async fn session(
+    cfg: &MosaicCfg,
+    store: &Arc<ImageStore>,
+    o: &Opts,
+    st: &Shared,
+    env: &Env,
+) -> End {
+    match session_inner(cfg, store, o, st, env).await {
         Ok(end) => end,
         Err(e) => End::Err(e),
     }
@@ -349,6 +381,7 @@ async fn session_inner(
     store: &Arc<ImageStore>,
     o: &Opts,
     st: &Shared,
+    env: &Env,
 ) -> Result<End, String> {
     let base = parse_url(&cfg.base_url).map_err(|e| format!("base_url: {e}"))?;
     let mut fetcher = Fetcher::new(&base.host, &cfg.allowed_hosts, Some(cfg.api_key.clone()));
@@ -372,6 +405,7 @@ async fn session_inner(
         store,
         o,
         st,
+        env,
         base: &base,
         fetcher: &fetcher,
     };
@@ -379,10 +413,11 @@ async fn session_inner(
     if base.tls {
         let name = rustls::pki_types::ServerName::try_from(base.host.clone())
             .map_err(|_| "bad host name".to_string())?;
-        let tls = super::fetch::tls_connector()
-            .connect(name, tcp)
-            .await
-            .map_err(|_| "tls handshake failed".to_string())?;
+        let tls =
+            tokio::time::timeout(hs_timeout, super::fetch::tls_connector().connect(name, tcp))
+                .await
+                .map_err(|_| "tls handshake timed out".to_string())?
+                .map_err(|_| "tls handshake failed".to_string())?;
         let ws = tokio::time::timeout(hs_timeout, client_async_with_config(req, tls, Some(wsc)))
             .await
             .map_err(|_| "handshake timed out".to_string())?;
@@ -400,8 +435,18 @@ struct Ctx<'a> {
     store: &'a Arc<ImageStore>,
     o: &'a Opts,
     st: &'a Shared,
+    env: &'a Env,
     base: &'a Url,
     fetcher: &'a Fetcher,
+}
+
+impl Ctx<'_> {
+    /// Installs a photo unless the client was stopped or the store cleared since it started.
+    fn install(&self, p: Photo) {
+        if !self.env.stopped.load(Ordering::Relaxed) {
+            self.store.install_gallery_at(self.env.epoch, p);
+        }
+    }
 }
 
 type Hs<S> =
@@ -424,6 +469,10 @@ where
         Err(_) => return Err("handshake failed".into()),
     };
     let _ = c.cfg;
+    // ASSIGN results older than the last SWITCH install are stale.
+    let mut counter = 0u64;
+    let mut floor = 0u64;
+    let mut last_rx = tokio::time::Instant::now();
     let (tx, mut rx) = mpsc::channel::<Done>(4);
     let mut tasks: JoinSet<()> = JoinSet::new();
     // The photo being fetched for the next SWITCH, and the one ready for it.
@@ -449,6 +498,10 @@ where
         };
     loop {
         tokio::select! {
+            () = tokio::time::sleep_until(last_rx + c.o.timing.idle) => {
+                return Err("no data from Mosaic".into());
+            }
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
             _ = beat.tick() => send(&mut ws, json!({"type": "HEARTBEAT"})).await?,
             Some(d) = rx.recv() => match d {
                 Done::Preload(id, r) => {
@@ -467,9 +520,11 @@ where
                         }
                     }
                 }
-                Done::Assign(r) => match r {
+                Done::Assign(seq, r) => match r {
                     Ok(p) => {
-                        c.store.install_gallery(p);
+                        if seq > floor {
+                            c.install(p);
+                        }
                     }
                     Err(e) => fail(c.st, e),
                 },
@@ -477,6 +532,7 @@ where
             m = ws.next() => {
                 let Some(m) = m else { return Ok(End::Close(None)) };
                 let m = m.map_err(|_| "connection error".to_string())?;
+                last_rx = tokio::time::Instant::now();
                 let text = match m {
                     Message::Text(t) => t,
                     Message::Close(f) => {
@@ -490,7 +546,9 @@ where
                     "ASSIGN" => {
                         if let Some(a) = assign.take() { a.abort(); }
                         let raw = v["image_url"].as_str().unwrap_or("");
-                        assign = Some(spawn_load(&mut tasks, raw, Box::new(Done::Assign)));
+                        counter += 1;
+                        let seq = counter;
+                        assign = Some(spawn_load(&mut tasks, raw, Box::new(move |r| Done::Assign(seq, r))));
                     }
                     "NO_IMAGES" => fail(c.st, "the group has no images"),
                     "PRELOAD" => {
@@ -504,7 +562,9 @@ where
                     }
                     "SWITCH" => match staged.take() {
                         Some((_, p)) => {
-                            c.store.install_gallery(p);
+                            c.install(p);
+                            counter += 1;
+                            floor = counter;
                             send(&mut ws, json!({"type": "SWITCH_COMPLETE"})).await?;
                         }
                         None => {
@@ -584,6 +644,9 @@ mod tests {
                     } else {
                         let _ = s.read(&mut b).await;
                         lg.lock().unwrap().push(line.clone());
+                        if line.contains("slow") {
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                        }
                         let r = if line.contains("/api/image/ok") {
                             let p = png();
                             let mut r = format!("HTTP/1.0 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n", p.len()).into_bytes();
@@ -620,6 +683,7 @@ mod tests {
                     cap: Duration::from_millis(160),
                     long: Duration::from_millis(900),
                     stable: Duration::from_secs(30),
+                    idle: Duration::from_millis(700),
                 },
                 allow_loopback: true,
                 resolver: Some(resolver),
@@ -740,6 +804,78 @@ mod tests {
             1
         );
         until(|| log.lock().unwrap().len() >= 2).await;
+    }
+
+    #[tokio::test]
+    async fn silent_link_reconnects() {
+        let (port, log) = fake(|_, mut ws| async move {
+            tx(&mut ws, json!({"type": "WELCOME"})).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        })
+        .await;
+        let store = Arc::new(ImageStore::default());
+        let _m = start(port, &store);
+        until(|| {
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|x| x.contains("/ws/"))
+                .count()
+                >= 2
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn stale_assign_never_replaces_a_switched_photo() {
+        let (port, _) = fake(|_, mut ws| async move {
+            tx(
+                &mut ws,
+                json!({"type": "ASSIGN", "image_id": "s", "image_url": "/api/image/ok_slow.png"}),
+            )
+            .await;
+            tx(
+                &mut ws,
+                json!({"type": "PRELOAD", "image_id": "a", "image_url": "/api/image/ok1.png"}),
+            )
+            .await;
+            assert_eq!(recv(&mut ws).await["type"], "PRELOAD_READY");
+            tx(&mut ws, json!({"type": "SWITCH"})).await;
+            assert_eq!(recv(&mut ws).await["type"], "SWITCH_COMPLETE");
+            for _ in 0..10 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                tx(&mut ws, json!({"type": "NIGHT_MODE"})).await;
+            }
+        })
+        .await;
+        let store = Arc::new(ImageStore::default());
+        let _m = start(port, &store);
+        let g = super::super::image::Slot::Gallery;
+        until(|| store.get(g).is_some()).await;
+        let rev = store.get(g).unwrap().0;
+        // The slow ASSIGN finishes after the SWITCH and is dropped.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(store.get(g).unwrap().0, rev);
+    }
+
+    #[tokio::test]
+    async fn photos_arriving_after_a_clear_are_dropped() {
+        let (port, log) = fake(|_, mut ws| async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            tx(
+                &mut ws,
+                json!({"type": "ASSIGN", "image_id": "c", "image_url": "/api/image/ok2.png"}),
+            )
+            .await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        })
+        .await;
+        let store = Arc::new(ImageStore::default());
+        let _m = start(port, &store);
+        until(|| !log.lock().unwrap().is_empty()).await;
+        store.clear();
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert!(store.get(super::super::image::Slot::Gallery).is_none());
     }
 
     #[test]

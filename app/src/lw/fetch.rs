@@ -146,7 +146,21 @@ pub fn classify(ip: IpAddr, own: &[IpAddr], allow_loopback: bool) -> Result<bool
                     Err(FetchError::Address)
                 };
             }
-            let seg = a.segments()[0];
+            let sg = a.segments();
+            // Embedded IPv4: compatible (::a.b.c.d), NAT64 (64:ff9b::/96) and 6to4 (2002::/16).
+            let v4 = |hi: u16, lo: u16| {
+                Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8)
+            };
+            if sg[..6].iter().all(|x| *x == 0) && !a.is_unspecified() {
+                return classify(IpAddr::V4(v4(sg[6], sg[7])), own, allow_loopback);
+            }
+            if sg[0] == 0x64 && sg[1] == 0xff9b && sg[2..6].iter().all(|x| *x == 0) {
+                return classify(IpAddr::V4(v4(sg[6], sg[7])), own, allow_loopback);
+            }
+            if sg[0] == 0x2002 {
+                return classify(IpAddr::V4(v4(sg[1], sg[2])), own, allow_loopback);
+            }
+            let seg = sg[0];
             if a.is_unspecified() || a.is_multicast() || (seg & 0xffc0) == 0xfe80 {
                 return Err(FetchError::Address);
             }
@@ -611,6 +625,15 @@ mod tests {
         assert_eq!(c("2001:db8::1"), Ok(false));
         assert_eq!(c("::ffff:127.0.0.1"), Err(FetchError::Address));
         assert_eq!(c("fe80::1"), Err(FetchError::Address));
+        // Embedded IPv4 is unwrapped and judged as IPv4.
+        assert_eq!(c("::7f00:1"), Err(FetchError::Address));
+        assert_eq!(c("::a9fe:1"), Err(FetchError::Address));
+        assert_eq!(c("64:ff9b::7f00:1"), Err(FetchError::Address));
+        assert_eq!(c("2002:7f00:1::"), Err(FetchError::Address));
+        assert_eq!(c("2002:a9fe:101::1"), Err(FetchError::Address));
+        assert_eq!(c("64:ff9b::a00:1"), Ok(true));
+        assert_eq!(c("2002:c633:6407::"), Ok(false));
+        assert_eq!(c("::0a00:1"), Ok(true));
         assert_eq!(c("255.255.255.255"), Err(FetchError::Address));
     }
 

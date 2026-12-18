@@ -719,17 +719,22 @@ impl ImageStore {
         }
     }
 
-    /// Installs a gallery photo under a fresh revision; returns it.
-    pub fn install_gallery(&self, photo: Photo) -> u64 {
+    /// The current epoch (changes on `clear`); a client captures it when it starts.
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Relaxed)
+    }
+
+    /// Installs a gallery photo under a fresh revision unless the store was cleared since
+    /// `epoch`; returns the revision.
+    pub fn install_gallery_at(&self, epoch: u64, photo: Photo) -> u64 {
         let rev = self.next_rev();
-        self.install_src(
-            self.epoch.load(Ordering::Relaxed),
-            Slot::Gallery,
-            rev,
-            photo.0,
-            Some(photo.1),
-        );
+        self.install_src(epoch, Slot::Gallery, rev, photo.0, Some(photo.1));
         rev
+    }
+
+    /// `install_gallery_at` under the current epoch.
+    pub fn install_gallery(&self, photo: Photo) -> u64 {
+        self.install_gallery_at(self.epoch(), photo)
     }
 
     #[cfg(test)]
