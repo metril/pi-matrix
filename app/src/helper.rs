@@ -675,7 +675,12 @@ mod tests {
             std::fs::read_to_string(p.state.join("country")).unwrap(),
             "FR\n"
         );
-        h.run_file(&p.run_pim, "ptp.env", "A=1\n").unwrap();
+        h.run_file(
+            &p.run_pim,
+            "ptp.env",
+            "PIM_PTP_IFACE=auto\nPIM_PTP_TRANSPORT=-4\n",
+        )
+        .unwrap();
         assert!(p.run_pim.join("ptp.env").exists());
         assert!(h.run(&["sh", "-c", "touch x"]).is_err());
         assert!(h.run(&["systemctl", "restart", "sshd"]).is_err());

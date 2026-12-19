@@ -478,6 +478,8 @@ impl Inner {
 
     fn install_os(&self, latest: &str) -> Result<(), String> {
         let url = format!("{DOWNLOAD_URL}/os-v{latest}/{OS_ASSET}");
+        // The install reboots the unit: settings still in the debounce window go to disk first.
+        self.state.flush();
         self.ops
             .run_deadline(&["pi-matrix-update", &url], INSTALL_DEADLINE)
     }
@@ -522,6 +524,7 @@ impl Inner {
         })();
         let _ = std::fs::remove_dir_all(&stage);
         res?;
+        self.state.flush();
         // Fans first; the restart also stops this process.
         self.ops.run(&[
             "systemctl",

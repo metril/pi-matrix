@@ -227,14 +227,16 @@ fn main() {
         data_dir: data,
         unit_id,
         reboot: {
-            let ops = ops.clone();
+            let (ops, st) = (ops.clone(), state.clone());
             Arc::new(move || {
+                st.flush();
                 let _ = ops.run(&["systemctl", "reboot"]);
             })
         },
         shutdown: {
-            let ops = ops.clone();
+            let (ops, st) = (ops.clone(), state.clone());
             Arc::new(move || {
+                st.flush();
                 let _ = ops.run(&["systemctl", "poweroff"]);
             })
         },
