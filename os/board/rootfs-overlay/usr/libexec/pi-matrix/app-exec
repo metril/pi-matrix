@@ -19,7 +19,9 @@ if [ -x "$cur" ]; then
     # one-time write to /data does not persist, and reports the OS version the bundle needs.
     # Resolve once and exec from the verified dir, so a swapped symlink cannot slip in.
     dir=$(readlink -f "$PIM_ROOT/data/app/current")
-    if [ -x "$dir/$bin" ] && out=$(timeout 10 "$PIM_ROOT/usr/local/bin/pi-matrix" --verify-app "$dir" 2>&1); then
+    if ! command -v timeout >/dev/null 2>&1; then
+      echo "app-exec: timeout(1) missing, cannot verify $cv; using the factory binary" >&2
+    elif [ -x "$dir/$bin" ] && out=$(timeout 10 "$PIM_ROOT/usr/local/bin/pi-matrix" --verify-app "$dir" 2>&1); then
       min=$(printf '%s\n' "$out" | sed -n 's/^min_os=//p' | head -n1)
       os=$(os_version)
       if [ -z "$min" ] || [ -z "$os" ] || ver_ge "$os" "$min"; then
