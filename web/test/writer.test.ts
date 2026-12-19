@@ -2,7 +2,7 @@ import { expect, test, vi, beforeEach } from 'vitest';
 
 vi.mock('../src/lib/api', () => ({ client: { GET: vi.fn() } }));
 import { client } from '../src/lib/api';
-import { load, resetLibrary, nameMaps } from '../src/lib/library';
+import { fetchPage, load, resetLibrary, nameMaps } from '../src/lib/library';
 import { createWriter } from '../src/lib/panel';
 
 beforeEach(() => resetLibrary());
@@ -78,4 +78,15 @@ test('re-patching a key with a new value while in flight is sent', async () => {
   expect(bodies[1]).toEqual({ on: false });
   rel[1]();
   expect(await Promise.all([p1, p2])).toEqual([true, true]);
+});
+
+test('fetchPage reads one page fresh and tolerates failure', async () => {
+  const get = client.GET as never as ReturnType<typeof vi.fn>;
+  get.mockResolvedValueOnce({ data: { id: 'v', value: '42' } });
+  expect(await fetchPage('v')).toEqual({ id: 'v', value: '42' });
+  expect(get).toHaveBeenLastCalledWith('/pages/{id}', { params: { path: { id: 'v' } } });
+  get.mockRejectedValueOnce(new Error('offline'));
+  expect(await fetchPage('v')).toBeUndefined();
+  get.mockResolvedValueOnce({ error: {}, response: { status: 404 } });
+  expect(await fetchPage('zz')).toBeUndefined();
 });

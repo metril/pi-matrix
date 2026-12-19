@@ -322,7 +322,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** One page with its current live data (a page list can be a revision behind live values). */
+        get: operations["get_page"];
+        /**
+         * Creates or replaces a page. Live data (text, value, percent, points) pushed by
+         *     `PATCH /pages/{id}/data` is kept in memory only. If the body's data fields equal the last
+         *     saved ones (a client echoing what it loaded), the page keeps its current live data, so a
+         *     stale copy cannot overwrite a newer value. A body whose data differs from the saved data
+         *     is taken as an edit and replaces the live data.
+         */
         put: operations["put_page"];
         post?: never;
         delete: operations["delete_page"];
@@ -3995,6 +4003,43 @@ export interface operations {
                 };
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_page: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
