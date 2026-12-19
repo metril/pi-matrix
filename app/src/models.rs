@@ -502,9 +502,12 @@ impl Default for UpdateSettings {
     }
 }
 
-/// When a changed `stats` value is worth an event. A value publishes once it differs by at
-/// least its delta from the last published one (hysteresis); every field also republishes
-/// after `heartbeat_s`. Uptime alone never publishes.
+/// When a changed `stats` value is worth an event. Each field is gated on its own: it is
+/// updated in the event once it differs by at least its delta from the value last published
+/// (hysteresis), so an event never carries jitter below a field's delta. After `heartbeat_s` an
+/// event goes out with the previously published values and the current uptime; the heartbeat does
+/// not refresh gated fields, since a drift under the delta is within tolerance by definition.
+/// Uptime alone never publishes. `/state` always serves the latest sample.
 #[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Debug)]
 #[serde(default)]
 pub struct StatsReporting {
@@ -516,7 +519,7 @@ pub struct StatsReporting {
     pub mem_pct_delta: f32,
     /// Disk used step in percentage points, 0.001 to 5.
     pub disk_pct_delta: f32,
-    /// Seconds after which stats publish even if nothing moved, 30 to 3600.
+    /// Seconds after which stats publish even if nothing moved, 30 to 3600. Refreshes uptime only; gated fields keep their published values.
     pub heartbeat_s: u32,
 }
 
