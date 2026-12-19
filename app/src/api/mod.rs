@@ -192,7 +192,7 @@ impl Modify for Security {
     info(title = "pi-matrix", description = "Control API for the pi-matrix LED case. Malformed or invalid request bodies are answered with 422 and a FieldError."),
     paths(
         routes::health, auth::pair_start, auth::pair, auth::revoke_token, auth::challenge, routes::state, routes::capabilities,
-        routes::put_panel, routes::put_strip, routes::get_fan, routes::put_fan, routes::put_power,
+        routes::put_panel, routes::put_strip, routes::get_fan, routes::put_fan, routes::put_power, routes::get_telemetry, routes::put_telemetry,
         events::events, routes::licenses, routes::reboot, routes::shutdown, update::get_update, update::post_update, update::put_update,
         setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key,
         setup::get_ssh_key, setup::get_network,
@@ -278,6 +278,12 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
                 .patch(routes::put_fan),
         )
         .route("/power", put(routes::put_power).patch(routes::put_power))
+        .route(
+            "/telemetry",
+            get(routes::get_telemetry)
+                .put(routes::put_telemetry)
+                .patch(routes::put_telemetry),
+        )
         .route("/events", get(events::events))
         .route("/pages", get(library::list_pages))
         .route(

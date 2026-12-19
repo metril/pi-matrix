@@ -158,6 +158,33 @@ fn rpm_and_fault() {
 }
 
 #[test]
+fn window_is_validated_live_and_does_not_delay_fault() {
+    let d = tempfile::tempdir().unwrap();
+    let dm = Daemon::start(d.path(), 60_000, Duration::from_millis(200));
+    let c = client(d.path());
+    wait_for("connect", || status(&c).is_some());
+    assert!(c.set_window(1).is_err());
+    assert!(c.set_window(61).is_err());
+    c.set_window(60).unwrap();
+    // A 60 s window must not delay stall detection.
+    let io = dm.io.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let fs = stop.clone();
+    let feeder = spawn(move || {
+        while !fs.load(Ordering::Relaxed) {
+            io.add_pulses(0, 1);
+            sleep(Duration::from_millis(5));
+        }
+    });
+    wait_for("fault on fan 2 only", || {
+        status(&c).is_some_and(|s| s.fans[1].fault && !s.fans[0].fault && s.fans[0].rpm > 0)
+    });
+    c.set_window(2).unwrap();
+    stop.store(true, Ordering::Relaxed);
+    feeder.join().unwrap();
+}
+
+#[test]
 fn client_reports_unavailable_then_reconnects() {
     let d = tempfile::tempdir().unwrap();
     let c = client(d.path());
