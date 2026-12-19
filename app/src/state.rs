@@ -14,8 +14,9 @@ use crate::lw::time::TimePoller;
 use crate::lw::{LwControl, LwInputs, LwMode, LwPlaylist, LwStatus, TimeStatus};
 use crate::media::{MediaError, MediaInfo, MediaStore, Prepared};
 use crate::models::{
-    Content, FanSettings, FieldError, LwSettings, PanelSettings, PanelUpdate, PowerSettings,
-    StatsReporting, StripEffect, StripSettings, TelemetrySettings, UpdateSettings, Validate,
+    Content, FanSettings, FieldError, LwSettings, NetworkSettings, PanelSettings, PanelUpdate,
+    PowerSettings, StatsReporting, StripEffect, StripSettings, TelemetrySettings, UpdateSettings,
+    Validate,
 };
 use crate::pages::MediaSource;
 use crate::power::{PowerEstimate, PowerStatus};
@@ -857,6 +858,14 @@ impl AppState {
         let _o = lock(&self.order);
         let t = apply_patch(&self.settings.get_arc().telemetry, patch)?;
         self.set_telemetry_locked(t)
+    }
+
+    /// Merge-patch (RFC 7396) of the network access settings.
+    pub fn patch_network(&self, patch: Value) -> Result<NetworkSettings, SettingsError> {
+        let _o = lock(&self.order);
+        let n: NetworkSettings = apply_patch(&self.settings.get_arc().network, patch)?;
+        n.validate().map_err(SettingsError::Invalid)?;
+        Ok(self.settings.update(|s| s.network = n)?.network)
     }
 
     pub fn set_telemetry(&self, t: TelemetrySettings) -> Result<TelemetrySettings, SettingsError> {

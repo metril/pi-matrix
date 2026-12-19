@@ -31,7 +31,9 @@ for u in pi-matrix-helper pi-matrix-fans pi-matrix; do
     install -m 0644 "$src" "/etc/systemd/system/$u.service"
 done
 install -d -m 0770 -o pi-matrix -g pi-matrix /var/lib/pi-matrix
-install -m 0644 "$here/systemd/pi-matrix.tmpfiles.conf" /etc/tmpfiles.d/pi-matrix.conf
+tf="$here/systemd/pi-matrix.tmpfiles.conf"
+[ -f "$tf" ] || tf="$here/pi-matrix.tmpfiles.conf"
+install -m 0644 "$tf" /etc/tmpfiles.d/pi-matrix.conf
 
 systemctl daemon-reload
 systemctl enable pi-matrix-helper.service pi-matrix-fans.service pi-matrix.service

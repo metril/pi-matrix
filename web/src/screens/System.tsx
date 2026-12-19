@@ -216,6 +216,32 @@ function Tokens({ unit }: { unit: string }) {
   );
 }
 
+function HostNames({ unit }: { unit: string }) {
+  const st = useContext(AppCtx);
+  const [text, setText] = useState<string | null>(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { void client.GET('/settings/network').then((r) => r.data && setText(r.data.allowed_hosts.join('\n'))).catch(() => {}); }, []);
+  if (text === null) return null;
+  const save = async () => {
+    setBusy(true);
+    setErr('');
+    try {
+      const r = await client.PUT('/settings/network', { body: { allowed_hosts: text.split('\n').map((h) => h.trim().toLowerCase()).filter(Boolean) } });
+      if (r.response.status === 200) st.set({ toast: 'Host names saved' });
+      else if (r.response.status === 422) setErr('Use lowercase DNS names, one per line (at most 16).');
+      else setErr(errorText('generic', r.response.status, unit));
+    } catch { setErr(errorText('generic', 'network', unit)); }
+    setBusy(false);
+  };
+  return (
+    <Fold title="Extra host names">
+      <Textarea class="mono" label="Names" rows={3} placeholder="matrix.example.org" value={text} error={err} spellcheck={false} autocapitalize="none" autocorrect="off" onInput={(e) => setText(e.currentTarget.value)} helper={`Other DNS names ${unit} answers to, e.g. behind a reverse proxy. Its own name, .local names and IP addresses always work.`} />
+      <div class="acts mt12"><Button kind="primary" busy={busy} onClick={() => void save()}>Save names</Button></div>
+    </Fold>
+  );
+}
+
 function TimeServers({ unit }: { unit: string }) {
   const st = useContext(AppCtx);
   const [lw, setLw] = useState<LwSettings | null>(null);
@@ -436,6 +462,7 @@ export function System() {
       <BackupGroup unit={unit} name={name} />
       <Remote unit={unit} />
       <Tokens unit={unit} />
+      <HostNames unit={unit} />
       <Group title="This browser">
         <div class="pad">
           <Button onClick={() => setToken(null)}>Forget this browser</Button>
