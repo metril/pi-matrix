@@ -22,19 +22,16 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
   run_mg
   [ "$status" -eq 0 ]
   grep -q '^rauc status mark-good' "$STUB_LOG"
-  [ "$(logged 'systemctl is-active')" -eq 2 ]
+  [ "$(logged 'systemctl is-active')" -eq 1 ]
   grep -q '^curl .*http://127.0.0.1:8080/api/v1/health' "$STUB_LOG"
 }
 
-@test "pending_needs_uplink_then_marks_good" {
-  echo A >"$M"
-  run_mg   # no route yet: waits, then fails
-  [ "$(logged 'rauc status mark-bad booted')" -eq 1 ]
-  : >"$STUB_LOG"
-  echo A >"$M"
-  STUB_IP4=$BATS_TEST_TMPDIR/route run_mg
+@test "pending_does_not_need_uplink" {
+  echo A >"$M"   # no default route: the app being healthy is the gate
+  run_mg
   [ "$status" -eq 0 ]
   grep -q '^rauc status mark-good' "$STUB_LOG"
+  [ "$(logged 'rauc status mark-bad')" -eq 0 ]
   [ ! -e "$M" ]
 }
 
@@ -47,11 +44,17 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
   [ "$(logged sleep)" -ge 2 ]
 }
 
-@test "non_pending_fail_only_logs" {
+@test "non_pending_unhealthy_still_marks_good_never_reboots" {
   STUB_FAIL=curl run_mg
-  [ "$(logged 'rauc status')" -eq 0 ]
-  [ "$(logged 'systemctl reboot')" -eq 0 ]
   [ "$status" -eq 0 ]
+  [ "$(logged 'rauc status mark-good')" -eq 1 ]
+  [ "$(logged 'rauc status mark-bad')" -eq 0 ]
+  [ "$(logged 'systemctl reboot')" -eq 0 ]
+}
+
+@test "fans_service_state_is_not_checked" {
+  run_mg
+  ! grep -q 'pi-matrix-fans' "$STUB_LOG"
 }
 
 @test "marker_for_other_slot_removed" {
@@ -65,7 +68,7 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
   # wall clock frozen at 1 (as after an NTP step); the deadline must still fire from uptime
   printf '#!/bin/sh\necho 1\n' >"$BATS_TEST_TMPDIR/date"; chmod +x "$BATS_TEST_TMPDIR/date"
   echo A >"$M"
-  PATH=$BATS_TEST_TMPDIR:$PATH run_mg
+  STUB_FAIL=curl PATH=$BATS_TEST_TMPDIR:$PATH run_mg
   grep -q '^rauc status mark-bad booted' "$STUB_LOG"
 }
 
@@ -74,6 +77,7 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
   STUB_IP4=$BATS_TEST_TMPDIR/route STUB_FAIL=rauc run_mg
   [ "$status" -ne 0 ]
   [ -e "$M" ]
+  [ "$(logged 'rauc status mark-good')" -eq 5 ]
   [ "$(logged 'systemctl reboot')" -eq 0 ]
 }
 

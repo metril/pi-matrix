@@ -51,9 +51,12 @@ fi
 
 if [ "$safe" = 1 ]; then
   mkdir -p "$boot"
-  if mount -o rw "$bootdev" "$boot"; then
+  # Boot FAT stays read-only unless a factory reset has to delete its flag.
+  if mount -o ro "$bootdev" "$boot"; then
     flag=$boot/factory-reset
-    if [ -e "$flag" ]; then
+    if [ -e "$flag" ] && ! mount -o remount,rw "$boot"; then
+      log "cannot remount boot rw, skipping factory reset"
+    elif [ -e "$flag" ]; then
       stamp=$(stat -c %Y "$flag" 2>/dev/null)
       if [ "$(readmarker)" = "$stamp" ]; then
         log "factory-reset flag could not be deleted earlier and was already applied, skipping"

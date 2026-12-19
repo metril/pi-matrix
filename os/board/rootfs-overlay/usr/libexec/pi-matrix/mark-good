@@ -1,8 +1,11 @@
 #!/bin/sh
 # Confirm the booted slot after an update. Runs once per boot of a RAUC-booted slot.
-# Within 300 s the app and fan services must be active and the health endpoint must answer.
-# The first boot of a freshly installed slot (update-pending names it) also needs an uplink.
-# A failure of that first boot marks the slot bad and reboots into the other slot.
+# Within 300 s the app service must be active and the health endpoint must answer. Network and
+# fans are deliberately not part of it: slow Wi-Fi or a fan fault is no reason to roll back an update.
+# Only the first boot of a freshly installed slot (update-pending names it) can be rolled back: that
+# failure marks the slot bad and reboots into the other slot. Any other boot marks the slot good
+# even when unhealthy, so a fault of the unit (not of the image) cannot burn the slot's boot tries
+# and make U-Boot ping-pong between slots.
 # shellcheck source=lib.sh source-path=SCRIPTDIR
 . "$(dirname "$0")/lib.sh"
 
@@ -21,9 +24,7 @@ fi
 
 healthy() {
   systemctl is-active --quiet pi-matrix.service &&
-    systemctl is-active --quiet pi-matrix-fans.service &&
-    curl -fsS --max-time 5 http://127.0.0.1:8080/api/v1/health >/dev/null &&
-    { [ "$pending" = 0 ] || has_uplink; }
+    curl -fsS --max-time 5 http://127.0.0.1:8080/api/v1/health >/dev/null
 }
 
 start=$(now)
@@ -33,15 +34,20 @@ until healthy; do
       echo "mark-good: slot $slot failed its first boot, marking bad and rebooting" >&2
       rauc status mark-bad booted
       systemctl reboot || true
-    else
-      echo "mark-good: slot $slot not healthy after 300 s, leaving it unmarked" >&2
+      exit 0
     fi
-    exit 0
+    echo "mark-good: slot $slot not healthy after 300 s, marking it good anyway (not an update)" >&2
+    break
   fi
   sleep 5
 done
 
-if ! rauc status mark-good; then
+ok=0
+for _try in 1 2 3 4 5; do
+  if rauc status mark-good; then ok=1; break; fi
+  sleep 3
+done
+if [ "$ok" != 1 ]; then
   echo "mark-good: rauc status mark-good failed, slot $slot not marked" >&2
   exit 1
 fi

@@ -1,11 +1,11 @@
 [Unit]
 Description=Mark the booted slot good once the app is healthy
 ConditionKernelCommandLine=rauc.slot
-After=pi-matrix.service pi-matrix-fans.service NetworkManager.service rauc.service
+After=pi-matrix.service rauc.service
 Wants=rauc.service
 
 [Service]
-Type=oneshot
+Type=exec
 ExecStart=/usr/libexec/pi-matrix/mark-good
 
 [Install]
