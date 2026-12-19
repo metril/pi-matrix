@@ -282,6 +282,9 @@ pub struct FanSettings {
     pub mode: FanMode,
     /// 2-8 points, temperatures strictly increasing.
     pub curve: Vec<CurvePoint>,
+    /// Auto mode only: the speed falls only once the curve at this many degrees above the
+    /// current temperature is lower; rises are immediate. 0 to 10 degC, 0 turns it off.
+    pub hysteresis_c: f32,
 }
 
 impl FanSettings {
@@ -315,6 +318,7 @@ impl Default for FanSettings {
         Self {
             mode: FanMode::Auto,
             curve: Self::default_curve(),
+            hysteresis_c: 2.0,
         }
     }
 }
@@ -325,6 +329,9 @@ impl Validate for FanSettings {
             if percent > 100 {
                 return Err(FieldError::new("mode.percent", "must be 0-100"));
             }
+        }
+        if !self.hysteresis_c.is_finite() || !(0.0..=10.0).contains(&self.hysteresis_c) {
+            return Err(FieldError::new("hysteresis_c", "must be between 0 and 10"));
         }
         if !(2..=8).contains(&self.curve.len()) {
             return Err(FieldError::new("curve", "must have 2-8 points"));

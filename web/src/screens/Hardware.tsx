@@ -210,12 +210,12 @@ export function Hardware() {
   if (!full || !stats) return <Skeleton rows={6} />;
   const { power, power_settings: ps } = full;
 
-  const put = async (i: number, body: FanSettings): Promise<boolean> => {
-    const r = await sendPut(st, name, client.PUT('/fans/{n}', { params: { path: { n: i + 1 } }, body }), (d) => setFanSet((s) => { const c = s.slice(); c[i] = d; return c; }), '');
+  const put = async (i: number, body: Partial<FanSettings>): Promise<boolean> => {
+    const r = await sendPut(st, name, client.PUT('/fans/{n}', { params: { path: { n: i + 1 } }, body: body as FanSettings }), (d) => setFanSet((s) => { const c = s.slice(); c[i] = d; return c; }), '');
     if (r.err) st.set({ toast: errorText('generic', 422, name) });
     return !!r.ok;
   };
-  const save = (i: number) => async (s: FanSettings, what: 'curve' | 'mode') => {
+  const save = (i: number) => async (s: Partial<FanSettings>, what: 'curve' | 'mode') => {
     const ok = await put(i, s);
     if (ok && what === 'curve') st.set({ toast: 'Curve saved' });
     return ok;
