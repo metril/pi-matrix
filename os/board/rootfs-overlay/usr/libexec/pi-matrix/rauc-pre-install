@@ -1,0 +1,14 @@
+#!/bin/sh
+# RAUC pre-install handler: refuse a bundle older than the running OS (a signed old bundle is a
+# valid downgrade path to known-vulnerable images). Reinstalling the same version is allowed.
+set -eu
+# shellcheck source=lib.sh source-path=SCRIPTDIR
+. "$(dirname "$0")/lib.sh"
+new=${RAUC_MF_VERSION:-}
+cur=$(os_version)
+[ -n "$new" ] || { echo "rauc-pre-install: bundle has no version, refusing" >&2; exit 1; }
+[ -n "$cur" ] || exit 0
+if ! ver_ge "$new" "$cur"; then
+  echo "rauc-pre-install: bundle $new is older than the running OS $cur, refusing" >&2
+  exit 1
+fi
