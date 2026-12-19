@@ -1,14 +1,25 @@
 #!/usr/bin/env bash
-# Release gate: the tagged commit must be on origin/main and every other check run on it must have succeeded.
-# Fails closed on pending, failed, or zero checks. Needs GH_TOKEN (checks: read), GH_REPO, GITHUB_SHA, GITHUB_RUN_ID
-# and a checkout with full history.
+# Release gate: the tagged commit must be on origin/main and the checks of its main-branch workflow runs must be green.
+# Only check runs of Actions runs with head_branch=main are considered. This excludes this tag run and the sibling
+# tag run (app.yml vs os.yml gates on the same SHA), so gates never wait on each other, and PR-branch runs.
+# Waits (poll 60 s, up to GATE_TIMEOUT seconds, default 6 h) until none is queued/in_progress, then decides:
+# success|skipped|neutral pass; anything else, or zero checks, fails closed. Needs GH_TOKEN (checks+actions: read),
+# GH_REPO, GITHUB_SHA and a checkout with full history.
 set -euo pipefail
 git fetch --no-tags origin main
 git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "gate: $GITHUB_SHA is not an ancestor of origin/main" >&2; exit 1; }
-runs=$(gh api --paginate "repos/$GH_REPO/commits/$GITHUB_SHA/check-runs?per_page=100" --jq '.check_runs[]' |
-  jq -s --arg run "/actions/runs/$GITHUB_RUN_ID/" '[.[] | select((.details_url // "") | contains($run) | not)]')
-n=$(jq length <<<"$runs")
-[ "$n" -gt 0 ] || { echo "gate: no check runs on $GITHUB_SHA" >&2; exit 1; }
-bad=$(jq -r '.[] | select(.status != "completed" or .conclusion != "success") | "\(.name): \(.status)/\(.conclusion)"' <<<"$runs")
+deadline=$((SECONDS + ${GATE_TIMEOUT:-21600}))
+while :; do
+  ids=$(gh api --paginate "repos/$GH_REPO/actions/runs?head_sha=$GITHUB_SHA&per_page=100" --jq '.workflow_runs[] | select(.head_branch == "main") | .id' | jq -s -c .)
+  runs=$(gh api --paginate "repos/$GH_REPO/commits/$GITHUB_SHA/check-runs?per_page=100" --jq '.check_runs[]' |
+    jq -s --argjson ids "$ids" '[.[] | select((.details_url // "") as $u | any($ids[]; . as $i | $u | contains("/actions/runs/\($i)/")))]')
+  n=$(jq length <<<"$runs")
+  pending=$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")
+  if [ "$n" -gt 0 ] && [ "$pending" -eq 0 ]; then break; fi
+  [ "$SECONDS" -lt "$deadline" ] || { echo "gate: timed out ($n checks, $pending pending) on $GITHUB_SHA" >&2; exit 1; }
+  echo "gate: waiting ($n checks, $pending pending)"
+  sleep 60
+done
+bad=$(jq -r '.[] | select(.conclusion | IN("success","skipped","neutral") | not) | "\(.name): \(.conclusion)"' <<<"$runs")
 if [ -n "$bad" ]; then echo "gate: checks not green on $GITHUB_SHA:" >&2; echo "$bad" >&2; exit 1; fi
 echo "gate: $n checks green, $GITHUB_SHA is on main"

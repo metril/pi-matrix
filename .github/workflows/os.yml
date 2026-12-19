@@ -37,10 +37,11 @@ jobs:
   gate:
     if: startsWith(github.ref, 'refs/tags/os-v')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 380
     permissions:
       contents: read
       checks: read
+      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { fetch-depth: 0 }
@@ -133,7 +134,8 @@ jobs:
           trap 'rm -f "$key" "$cert"' EXIT
           printf '%s\n' "$RAUC_KEY_PEM" >"$key"
           printf '%s\n' "$RAUC_CERT_PEM" >"$cert"
-          cmp "$cert" os/board/rauc/release-cert.pem
+          fp() { openssl x509 -noout -fingerprint -sha256 -in "$1"; }
+          [ "$(fp "$cert")" = "$(fp os/board/rauc/release-cert.pem)" ] || { echo "RAUC_CERT_PEM is not the committed release cert" >&2; exit 1; }
           mv out/pi-matrix-rpi4.raucb "$RUNNER_TEMP/in.raucb"
           rauc resign --no-verify --cert "$cert" --key "$key" "$RUNNER_TEMP/in.raucb" out/pi-matrix-rpi4.raucb
           rauc info --keyring os/board/rauc/release-cert.pem out/pi-matrix-rpi4.raucb
