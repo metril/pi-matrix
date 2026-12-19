@@ -17,12 +17,13 @@ if [ -x "$cur" ]; then
   if [ -z "$fv" ] || ver_ge "$cv" "$fv"; then
     # The factory binary (on the read-only root) checks the bundle signature at every start, so a
     # one-time write to /data does not persist, and reports the OS version the bundle needs.
+    # Resolve once and exec from the verified dir, so a swapped symlink cannot slip in.
     dir=$(readlink -f "$PIM_ROOT/data/app/current")
-    if out=$("$PIM_ROOT/usr/local/bin/pi-matrix" --verify-app "$dir" 2>&1); then
+    if [ -x "$dir/$bin" ] && out=$(timeout 10 "$PIM_ROOT/usr/local/bin/pi-matrix" --verify-app "$dir" 2>&1); then
       min=$(printf '%s\n' "$out" | sed -n 's/^min_os=//p' | head -n1)
       os=$(os_version)
       if [ -z "$min" ] || [ -z "$os" ] || ver_ge "$os" "$min"; then
-        exec "$cur" "$@"
+        exec "$dir/$bin" "$@"
       fi
       echo "app-exec: $cv needs OS $min, running $os; using the factory binary" >&2
     else

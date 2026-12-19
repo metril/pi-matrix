@@ -23,7 +23,7 @@ now() { [ -z "${PIM_NOW:-}" ] || { echo "$PIM_NOW"; return; }; cut -d. -f1 "$PIM
 # Numeric part of a version, e.g. 1.2.3 from 1.2.3-rc1 or 1.2.3-3-gabc.
 base() { printf '%s' "$1" | sed 's/^[^0-9]*\([0-9.]*\).*/\1/'; }
 # "-rc1" style suffix; "-3-gabc" (git describe) is not a pre-release.
-ispre() { case ${1#"$(base "$1")"} in -[A-Za-z]*) return 0 ;; esac; return 1; }
+ispre() { _v=${1#v}; case ${_v#"$(base "$_v")"} in -[A-Za-z]*) return 0 ;; esac; return 1; }
 # $1 >= $2, pre-releases below the plain version, as is_newer in the app.
 ver_ge() {
   _a=$(base "$1") _b=$(base "$2")
