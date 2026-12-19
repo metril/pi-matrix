@@ -62,6 +62,7 @@ impl Scene for Card {
                 lint: night::LINT,
                 nofloor: night::NOFLOOR,
                 photo: false,
+                strip_rows: None,
             },
             // Raw rows: the floor pass and lint would lift every row to the floor and hide
             // which ones are visible.

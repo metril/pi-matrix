@@ -134,6 +134,7 @@ impl Scene for GalleryScene {
     fn flags(&self) -> SceneFlags {
         SceneFlags {
             photo: self.view.photo,
+            strip_rows: Some((61, 63)),
             ..SceneFlags::default()
         }
     }

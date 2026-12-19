@@ -43,6 +43,8 @@ pub struct SceneFlags {
     pub nofloor: bool,
     /// Photo scene: no lint, no floor, no chroma boost; the photo tone curve instead.
     pub photo: bool,
+    /// Rows the ambient strip is sampled from (inclusive); `None` for data-driven strips.
+    pub strip_rows: Option<(usize, usize)>,
 }
 
 impl Default for SceneFlags {
@@ -52,6 +54,7 @@ impl Default for SceneFlags {
             lint: 0x30,
             nofloor: false,
             photo: false,
+            strip_rows: None,
         }
     }
 }
@@ -139,6 +142,7 @@ impl Scene for NightScene {
             lint: night::LINT,
             nofloor: night::NOFLOOR,
             photo: false,
+            strip_rows: None,
         }
     }
     fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {

@@ -103,6 +103,9 @@ pub struct LwOut {
     pub strip: Option<[[u8; 3]; crate::render::STRIP_LEDS]>,
     /// Multiplies panel brightness before the power limiter.
     pub brightness_scale: f32,
+    /// Set when `strip` is a plain copy of the display: the scene's sampling rows (inclusive).
+    /// The engine then re-samples the frame per the strip settings and smooths it.
+    pub strip_rows: Option<(usize, usize)>,
 }
 
 /// Published at 1 Hz; shown in `/state`.
