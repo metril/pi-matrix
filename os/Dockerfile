@@ -1,5 +1,5 @@
 # Buildroot builder. Build with --build-arg UID/GID so output files belong to the caller.
-FROM public.ecr.aws/docker/library/debian:bookworm
+FROM public.ecr.aws/docker/library/debian:bookworm@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential bc bison flex libssl-dev libncurses-dev libelf-dev cpio rsync unzip \
