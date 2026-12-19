@@ -21,6 +21,8 @@ pub const MAX_UPLOAD: usize = 4 << 20;
 pub const MAX_SOURCE_DIM: u32 = 4096;
 pub const MAX_FRAMES: usize = 128;
 pub const MAX_ALLOC: u64 = 64 << 20;
+/// Most pixels (width x height x frames) a source may decode to.
+pub const MAX_PIXELS: u64 = 32_000_000;
 pub const PANEL_W: u32 = 128;
 pub const PANEL_H: u32 = 64;
 pub const MAX_TEMPORARY: usize = 8;
@@ -157,11 +159,91 @@ fn shrink(img: RgbaImage) -> RgbaImage {
     }
 }
 
+/// Walks a GIF's blocks without decoding: (screen width, screen height, frame count).
+/// Stops counting past `MAX_FRAMES`. None if the header is not a GIF.
+fn gif_shape(b: &[u8]) -> Option<(u32, u32, usize)> {
+    if b.len() < 13 || !(b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a")) {
+        return None;
+    }
+    let w = u32::from(u16::from_le_bytes([b[6], b[7]]));
+    let h = u32::from(u16::from_le_bytes([b[8], b[9]]));
+    let table = |flags: u8| {
+        if flags & 0x80 != 0 {
+            3usize << ((flags & 7) + 1)
+        } else {
+            0
+        }
+    };
+    let skip = |mut pos: usize| -> Option<usize> {
+        loop {
+            let len = usize::from(*b.get(pos)?);
+            pos += 1 + len;
+            if len == 0 {
+                return Some(pos);
+            }
+        }
+    };
+    let mut pos = 13 + table(b[10]);
+    let mut frames = 0;
+    while let Some(&tag) = b.get(pos) {
+        match tag {
+            0x21 => match skip(pos + 2) {
+                Some(p) => pos = p,
+                None => break,
+            },
+            0x2C => {
+                frames += 1;
+                if frames > MAX_FRAMES {
+                    break;
+                }
+                let Some(&fl) = b.get(pos + 9) else { break };
+                match skip(pos + 10 + table(fl) + 1) {
+                    Some(p) => pos = p,
+                    None => break,
+                }
+            }
+            _ => break,
+        }
+    }
+    Some((w, h, frames))
+}
+
+/// Rejects an oversized source from its headers, before any pixel buffer is allocated.
+fn check_pixels(bytes: &[u8], format: Option<ImageFormat>) -> Result<(), MediaError> {
+    let (w, h, frames) = match format {
+        Some(ImageFormat::Gif) => gif_shape(bytes).ok_or_else(|| bad("invalid GIF"))?,
+        _ => {
+            let (w, h) = image::ImageReader::new(Cursor::new(bytes))
+                .with_guessed_format()
+                .ok()
+                .and_then(|r| r.into_dimensions().ok())
+                .ok_or_else(|| bad("invalid, truncated or too large image"))?;
+            (w, h, 1)
+        }
+    };
+    if frames > MAX_FRAMES {
+        return Err(bad("at most 128 frames"));
+    }
+    if w > MAX_SOURCE_DIM || h > MAX_SOURCE_DIM {
+        return Err(bad("image too large"));
+    }
+    if u64::from(w) * u64::from(h) * frames.max(1) as u64 > MAX_PIXELS {
+        return Err(bad("image too large (over 32 megapixels in total)"));
+    }
+    Ok(())
+}
+
 /// Decode and downscale, enforcing every limit. Frames of an animation share one size.
 fn decode(bytes: &[u8]) -> Result<Vec<(RgbaImage, u32)>, MediaError> {
     let reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| bad("not a supported image"))?;
+    if matches!(
+        reader.format(),
+        Some(ImageFormat::Gif | ImageFormat::Png | ImageFormat::Jpeg)
+    ) {
+        check_pixels(bytes, reader.format())?;
+    }
     match reader.format() {
         Some(ImageFormat::Gif) => {
             let mut dec = GifDecoder::new(Cursor::new(bytes)).map_err(|_| bad("invalid GIF"))?;
@@ -807,6 +889,35 @@ mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
     use std::time::{Duration, Instant};
+
+    /// A GIF whose frames are 1x1 on a `w` x `h` screen; only the block structure is valid.
+    fn fake_gif(w: u16, h: u16, frames: usize) -> Vec<u8> {
+        let mut b = b"GIF89a".to_vec();
+        b.extend([w as u8, (w >> 8) as u8, h as u8, (h >> 8) as u8, 0, 0, 0]);
+        for _ in 0..frames {
+            b.extend([0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0]);
+        }
+        b.push(0x3B);
+        b
+    }
+
+    #[test]
+    fn gif_shape_counts_frames_without_decoding() {
+        assert_eq!(gif_shape(&fake_gif(4000, 3000, 7)), Some((4000, 3000, 7)));
+        assert_eq!(gif_shape(b"not a gif at all"), None);
+        assert!(gif_shape(&fake_gif(10, 10, 500)).unwrap().2 > MAX_FRAMES);
+    }
+
+    #[test]
+    fn oversized_total_pixels_rejected_before_decode() {
+        // 4000 x 4000 x 3 = 48 MP, though each limit alone passes.
+        let e = decode(&fake_gif(4000, 4000, 3)).unwrap_err();
+        assert!(matches!(e, MediaError::Invalid(ref f) if f.message.contains("megapixels")));
+        // 4000 x 2000 x 4 = 32 MP is allowed through the header check.
+        assert!(check_pixels(&fake_gif(4000, 2000, 4), Some(ImageFormat::Gif)).is_ok());
+        let e = decode(&fake_gif(10, 10, 200)).unwrap_err();
+        assert!(matches!(e, MediaError::Invalid(f) if f.message.contains("128")));
+    }
 
     fn png(w: u32, h: u32, seed: u8) -> Vec<u8> {
         let img = RgbaImage::from_fn(w, h, |x, y| Rgba([x as u8, y as u8, seed, 255]));
