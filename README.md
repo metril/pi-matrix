@@ -44,6 +44,7 @@ The `custom_components/pi_matrix` integration controls a unit from Home Assistan
 - Develop: `uv sync --frozen`, `uv run pytest`, `uv run ruff check .`, `uv run mypy`.
 - Units that report `settings_patch` in `/capabilities` take partial settings bodies (RFC 7396) and push `lw_settings`, `lw_ride` and `time` events; the integration then sends only the changed fields and does not poll. For older units it falls back to read-modify-write and a 45 s Living Window settings poll.
 - Models in `api_models.py` are generated from `app/openapi.json`; regenerate with `scripts/gen-py-models.sh` and commit the result.
+- Blueprint: turns the panel and/or strip off when every presence sensor has been off for a delay, and restores them when presence returns (lights that were off stay off). [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/create-link/?redirect=blueprint_import&blueprint_url=https%3A%2F%2Fgithub.com%2Fmetril%2Fpi-matrix%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fpi_matrix%2Fpresence.yaml)
 - Releases: the `manifest.json` and `app/Cargo.toml` versions must equal the app release tag without the leading `v`. The integration has two update entities, App and OS.
 
 ## Releases and updates
