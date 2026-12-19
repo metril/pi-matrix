@@ -13,6 +13,9 @@ import { client } from '../lib/api';
 import { errorText } from '../lib/copy';
 import { ContentSheet } from './ContentSheet';
 
+const REGIONS: [string, string][] = [['auto', 'Auto'], ['bottom', 'Bottom'], ['lower_third', 'Lower third'], ['full', 'Full']];
+const METHODS: [string, string][] = [['mean', 'Average'], ['vivid', 'Vivid'], ['dominant', 'Dominant']];
+
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 function useBusy(): [string | null, (k: string, f: () => Promise<unknown>) => void] {
@@ -89,6 +92,16 @@ export function Now() {
           <div class="pad">
             {strip.effect === 'rainbow' ? <p class="help">Rainbow sets its own colours.</p> : <ColourPicker value={strip.color} onChange={(color) => void putStrip(st, { color })} />}
           </div>
+          {strip.effect === 'scene' && (
+            <details class="disc pad">
+              <summary>Colour sampling</summary>
+              <p class="help">The strip follows the bottom of the display. Living Window alerts and data scenes keep their own patterns.</p>
+              <Segmented name="strip-region" label="Region" options={REGIONS} value={strip.sample_region} onChange={(v) => void putStrip(st, { sample_region: v as typeof strip.sample_region })} />
+              <Segmented name="strip-method" label="Colour pick" options={METHODS} value={strip.sample_method} onChange={(v) => void putStrip(st, { sample_method: v as typeof strip.sample_method })} />
+              <Slider label="Saturation" unit="%" min={0} max={200} step={5} value={Math.round(strip.saturation * 100)} onInput={() => {}} onCommit={(v) => putStrip(st, { saturation: v / 100 })} />
+              <Slider label="Smoothing" unit="ms" min={0} max={2000} step={50} value={strip.smoothing_ms} onInput={() => {}} onCommit={(smoothing_ms) => putStrip(st, { smoothing_ms })} />
+            </details>
+          )}
         </Group>
         <Group>
           <Row
