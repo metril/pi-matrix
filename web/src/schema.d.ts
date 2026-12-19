@@ -709,23 +709,6 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        Backup: {
-            app_version: string;
-            /**
-             * Format: int32
-             * @description Always 1.
-             */
-            format: number;
-            library: components["schemas"]["Library"];
-            /** @description Persistent media only. */
-            media: components["schemas"]["BackupMedia"][];
-            settings: components["schemas"]["Settings"];
-        };
-        BackupMedia: {
-            /** @description The stored file (PNG or GIF), base64. */
-            data_b64: string;
-            info: components["schemas"]["MediaInfo"];
-        };
         Capabilities: {
             /** Format: int32 */
             api_version: number;
@@ -974,12 +957,6 @@ export interface components {
         };
         InstallRequest: {
             target: components["schemas"]["UpdateTarget"];
-        };
-        Library: {
-            /** @default [] */
-            pages: components["schemas"]["Page"][];
-            /** @default [] */
-            playlists: components["schemas"]["Playlist"][];
         };
         Limits: {
             /** Format: int64 */
@@ -4911,13 +4888,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Settings, library and persistent media. Never tokens, Wi-Fi or SSH keys. */
+            /** @description Streamed tar: manifest.json (settings, library, media list), then media/<id>.<png|gif>. Never tokens, Wi-Fi or SSH keys. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Backup"];
+                    "application/x-tar": number[];
                 };
             };
             401: {
@@ -5027,9 +5004,10 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description A tar from GET /system/backup, or a legacy (format 1) JSON backup; at most 80 MiB */
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Backup"];
+                "application/x-tar": number[];
             };
         };
         responses: {
@@ -5048,7 +5026,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Over 96 MiB */
+            /** @description Over 80 MiB */
             413: {
                 headers: {
                     [name: string]: unknown;

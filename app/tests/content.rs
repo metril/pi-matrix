@@ -713,6 +713,50 @@ async fn backup_of(s: &Srv, t: &str) -> reqwest::Response {
         .unwrap()
 }
 
+/// The format 1 JSON of a unit's backup, rebuilt from the tar.
+async fn legacy_of(s: &Srv, t: &str) -> Value {
+    use base64::Engine;
+    use std::io::Read;
+    let bytes = backup_of(s, t).await.bytes().await.unwrap();
+    let mut ar = tar::Archive::new(&bytes[..]);
+    let mut manifest = Value::Null;
+    let mut files = std::collections::HashMap::new();
+    for e in ar.entries().unwrap() {
+        let mut e = e.unwrap();
+        let name = e.path().unwrap().to_string_lossy().into_owned();
+        let mut b = Vec::new();
+        e.read_to_end(&mut b).unwrap();
+        if name == "manifest.json" {
+            manifest = serde_json::from_slice(&b).unwrap();
+        } else {
+            files.insert(name, b);
+        }
+    }
+    let media: Vec<Value> = manifest["media"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            let ext = if i["animated"] == true { "gif" } else { "png" };
+            let b = &files[&format!("media/{}.{ext}", i["id"].as_str().unwrap())];
+            json!({"info": i, "data_b64": base64::engine::general_purpose::STANDARD.encode(b)})
+        })
+        .collect();
+    json!({"format": 1, "app_version": manifest["app_version"], "settings": manifest["settings"],
+        "library": manifest["library"], "media": media})
+}
+
+async fn post_raw(s: &Srv, t: &str, body: Vec<u8>) -> reqwest::Response {
+    s.http
+        .post(s.url("/system/restore"))
+        .bearer_auth(t)
+        .header("content-type", "application/x-tar")
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn backup_restore_roundtrip() {
     let a = start().await;
@@ -732,12 +776,12 @@ async fn backup_restore_roundtrip() {
     let r = backup_of(&a, &ta).await;
     assert_eq!(
         r.headers()["content-disposition"],
-        "attachment; filename=\"pi-matrix-backup.json\""
+        "attachment; filename=\"pi-matrix-backup.tar\""
     );
-    let text = r.text().await.unwrap();
+    let tar_bytes = r.bytes().await.unwrap().to_vec();
+    let text = String::from_utf8_lossy(&tar_bytes);
     assert!(!text.contains("token") && !text.contains("wifi") && !text.contains("ssh"));
-    let backup: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(backup["format"], 1);
+    assert_eq!(legacy_of(&a, &ta).await["format"], 1);
 
     let b = start().await;
     let tb = b.token().await;
@@ -747,8 +791,10 @@ async fn backup_restore_roundtrip() {
             .await
             .unwrap();
     ws.next().await.unwrap().unwrap();
-    let r = post_json(&b, &tb, "/system/restore", &backup).await;
+    let r = post_raw(&b, &tb, tar_bytes).await;
     assert_eq!(r.status(), 204);
+    // Nothing of the upload is left in the data dir.
+    assert!(!b._dir.path().join("data/restore-tmp/upload").exists());
     for path in ["/pages", "/playlists"] {
         assert_eq!(
             get_json(&a, &ta, path).await,
@@ -819,7 +865,7 @@ async fn check(b: &Srv, tb: &str, before: &Before, field: &str, bad: Value) {
 async fn restore_backup_without_telemetry_gives_defaults() {
     let a = start().await;
     let ta = a.token().await;
-    let mut backup: Value = backup_of(&a, &ta).await.json().await.unwrap();
+    let mut backup: Value = legacy_of(&a, &ta).await;
     assert!(backup["settings"]
         .as_object_mut()
         .unwrap()
@@ -842,7 +888,7 @@ async fn restore_backup_without_telemetry_gives_defaults() {
 async fn restore_pre_cap_backup_migrates() {
     let a = start().await;
     let ta = a.token().await;
-    let mut backup: Value = backup_of(&a, &ta).await.json().await.unwrap();
+    let mut backup: Value = legacy_of(&a, &ta).await;
     let p = backup["settings"]["panel"].as_object_mut().unwrap();
     p.remove("brightness_cap");
     p.insert("brightness".into(), json!(40));
@@ -859,7 +905,7 @@ async fn restore_invalid_changes_nothing() {
     let a = start().await;
     let ta = a.token().await;
     put(&a, &ta, "/pages/a", &page("a")).await;
-    let mut backup: Value = backup_of(&a, &ta).await.json().await.unwrap();
+    let mut backup: Value = legacy_of(&a, &ta).await;
 
     let b = start().await;
     let tb = b.token().await;
@@ -885,7 +931,7 @@ async fn restore_invalid_changes_nothing() {
     backup["settings"]["panel"]["content"] = json!({"type": "page", "id": "gone"});
     check(&b, &tb, &before, "settings.panel.content.id", backup).await;
     // Image page whose media is missing from the backup.
-    let mut v: Value = backup_of(&a, &ta).await.json().await.unwrap();
+    let mut v: Value = legacy_of(&a, &ta).await;
     v["library"]["pages"] = json!([{"id": "i", "name": "I", "duration_s": 5, "type": "image", "media": "0".repeat(32)}]);
     check(&b, &tb, &before, "library.media", v).await;
 }
@@ -939,4 +985,28 @@ async fn put_page_temporary_media_422() {
     let r = put(&s, &t, "/pages/i", &img).await;
     assert_eq!(r.status(), 422);
     assert_eq!(r.json::<Value>().await.unwrap()["field"], "media");
+}
+
+#[tokio::test]
+async fn restore_rejects_oversize_garbage_and_truncated_uploads() {
+    let a = start().await;
+    let ta = a.token().await;
+    let m = upload(&a, &ta, png()).await.json::<Value>().await.unwrap();
+    assert!(m["id"].is_string());
+    let tar = backup_of(&a, &ta).await.bytes().await.unwrap().to_vec();
+    let b = start().await;
+    let tb = b.token().await;
+    put(&b, &tb, "/pages/keep", &page("keep")).await;
+    let kept = get_json(&b, &tb, "/pages").await;
+    // Over the cap: refused from the declared length, before anything is stored.
+    let big = vec![0u8; (80 << 20) + 1];
+    assert_eq!(post_raw(&b, &tb, big).await.status(), 413);
+    // Not a backup at all, and a tar cut short.
+    assert_eq!(post_raw(&b, &tb, b"hello".to_vec()).await.status(), 422);
+    let cut = tar[..tar.len() - 700].to_vec();
+    assert_eq!(post_raw(&b, &tb, cut).await.status(), 422);
+    assert_eq!(get_json(&b, &tb, "/pages").await, kept);
+    assert!(!b._dir.path().join("data/restore-tmp/upload").exists());
+    // And the intact one still restores afterwards.
+    assert_eq!(post_raw(&b, &tb, tar).await.status(), 204);
 }

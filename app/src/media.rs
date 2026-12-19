@@ -41,7 +41,7 @@ pub struct MediaInfo {
 }
 
 impl MediaInfo {
-    fn ext(&self) -> &'static str {
+    pub(crate) fn ext(&self) -> &'static str {
         if self.animated {
             "gif"
         } else {
@@ -756,14 +756,18 @@ impl MediaStore {
     }
 
     /// Validated media for `replace`: decoded and re-encoded, ids kept.
-    pub fn prepare(&self, items: Vec<(MediaInfo, Vec<u8>)>) -> Result<Prepared, MediaError> {
-        if items.len() > self.quota.items {
-            return Err(MediaError::Full);
-        }
+    pub fn prepare(
+        &self,
+        items: impl IntoIterator<Item = Result<(MediaInfo, Vec<u8>), MediaError>>,
+    ) -> Result<Prepared, MediaError> {
         let mut seen = HashSet::new();
         let mut total = 0u64;
         let mut out = Vec::new();
-        for (n, (info, bytes)) in items.into_iter().enumerate() {
+        for (n, item) in items.into_iter().enumerate() {
+            if n >= self.quota.items {
+                return Err(MediaError::Full);
+            }
+            let (info, bytes) = item?;
             let at = |m: &str| MediaError::Invalid(FieldError::new(&format!("media.{n}"), m));
             let id_ok = info.id.len() == 32
                 && info
@@ -853,6 +857,20 @@ impl MediaStore {
             .filter_map(|i| {
                 let (b, _) = self.shared.read(&i.id)?;
                 Some((i, b))
+            })
+            .collect()
+    }
+
+    /// Persistent items with open file handles, taken under the write lock so no delete races:
+    /// an open file survives a later delete, so the lock is not held while it is read.
+    pub fn snapshot_files(&self) -> Vec<(MediaInfo, fs::File)> {
+        let _w = lock(&self.write);
+        let items = lock(&self.shared.inner).items.clone();
+        items
+            .into_iter()
+            .filter_map(|i| {
+                let f = fs::File::open(self.shared.dir.join(format!("{}.{}", i.id, i.ext()))).ok()?;
+                Some((i, f))
             })
             .collect()
     }
@@ -1241,7 +1259,7 @@ mod tests {
         let old = a.add(&png(10, 10, 1), "old", false).unwrap();
         let (_db, b) = store();
         let new = b.add(&png(12, 12, 2), "new", false).unwrap();
-        let prepared = a.prepare(b.snapshot()).unwrap();
+        let prepared = a.prepare(b.snapshot().into_iter().map(Ok)).unwrap();
         let staged = a.stage(prepared).unwrap();
         staged.publish().unwrap();
         // Power loss here: the library write has not happened or has completed, unknown.
