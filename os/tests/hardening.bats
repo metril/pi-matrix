@@ -1,0 +1,57 @@
+#!/usr/bin/env bats
+
+setup() {
+  T=$BATS_TEST_DIRNAME
+  L=$T/../board/rootfs-overlay/usr/libexec/pi-matrix
+  export PIM_ROOT=$BATS_TEST_TMPDIR/root
+  mkdir -p "$PIM_ROOT/etc"
+}
+
+pre() { RAUC_MF_VERSION=$1 run "$L/rauc-pre-install"; }
+
+@test "downgrade_refused" {
+  echo 'VERSION_ID=0.5.0' >"$PIM_ROOT/etc/os-release"
+  pre 0.4.9
+  [ "$status" -ne 0 ]
+}
+
+@test "same_and_newer_allowed" {
+  echo 'VERSION_ID=0.5.0' >"$PIM_ROOT/etc/os-release"
+  pre 0.5.0; [ "$status" -eq 0 ]
+  pre 0.10.0; [ "$status" -eq 0 ]
+}
+
+@test "prerelease_below_release_refused" {
+  echo 'VERSION_ID=0.5.0' >"$PIM_ROOT/etc/os-release"
+  pre 0.5.0-rc1
+  [ "$status" -ne 0 ]
+}
+
+@test "missing_bundle_version_refused" {
+  echo 'VERSION_ID=0.5.0' >"$PIM_ROOT/etc/os-release"
+  run "$L/rauc-pre-install"
+  [ "$status" -ne 0 ]
+}
+
+@test "rauc_config_wires_pre_install" {
+  grep -qx 'pre-install=/usr/libexec/pi-matrix/rauc-pre-install' "$T/../board/rauc/system.conf"
+}
+
+@test "nftables_ruleset_parses_and_covers_ports" {
+  F=$T/../board/rootfs-overlay/etc/pi-matrix/nftables.conf
+  for p in 8080 48448 5353 319 320; do grep -q "$p" "$F"; done
+  grep -q 'policy drop' "$F"
+  command -v nft >/dev/null && unshare -Urn true 2>/dev/null || skip "no nft/unshare"
+  unshare -Urn nft -c -f "$F"
+}
+
+@test "llmnr_off_and_firewall_enabled" {
+  grep -qx 'LLMNR=no' "$T/../board/rootfs-overlay/etc/systemd/resolved.conf.d/llmnr.conf"
+  grep -qx 'enable pi-matrix-firewall.service' "$T/../board/rootfs-overlay/usr/lib/systemd/system-preset/80-pi-matrix.preset"
+}
+
+@test "app_user_in_users_table_and_helper_package_mandatory" {
+  grep -q '^pi-matrix -1 pi-matrix' "$T/../board/users.table"
+  grep -q 'BR2_ROOTFS_USERS_TABLES=' "$T/../configs/pi_matrix_rpi4_defconfig"
+  grep -q 'pi-matrix-helper' "$T/../package/pi-matrix/pi-matrix.mk"
+}

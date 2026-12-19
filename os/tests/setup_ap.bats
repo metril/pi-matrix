@@ -46,7 +46,16 @@ uplink() { echo 'default via 192.0.2.1 dev eth0' >"$BATS_TEST_TMPDIR/ip4"; expor
 
 @test "ap_up_after_60s_and_json_written" {
   tick 1000; tick 1060
-  grep -q 'connection add save no type wifi.*con-name setup-ap.*ssid pi-matrix-ef12.*ipv4.method shared ipv4.addresses 10.42.0.1/24' "$STUB_LOG"
+  K=$PIM_ROOT/run/NetworkManager/system-connections/setup-ap.nmconnection
+  grep -q "connection load $K" "$STUB_LOG"
+  grep -qx 'ssid=pi-matrix-ef12' "$K"
+  grep -qx 'method=shared' "$K"
+  grep -qx 'address1=10.42.0.1/24' "$K"
+  [ "$(stat -c %a "$K")" = 600 ]
+  # the PSK is only in the keyfile and the json, never on a command line
+  psk=$(jq -r .psk "$J")
+  grep -qx "psk=$psk" "$K"
+  ! grep -q "$psk" "$STUB_LOG"
   grep -q 'connection up setup-ap' "$STUB_LOG"
   [ "$(jq -r .ssid "$J")" = pi-matrix-ef12 ]
   jq -re .psk "$J" | grep -Eqx '[a-hjkmnp-z2-9]{10}'
@@ -125,9 +134,9 @@ uplink() { echo 'default via 192.0.2.1 dev eth0' >"$BATS_TEST_TMPDIR/ip4"; expor
   # shellcheck disable=SC2016
   sed -i 's|\*"connection up setup-ap"\*) : >"\$S/ap" ;;|*"connection up setup-ap"*) exit 1 ;;|' "$B/nmcli"
   tick 1000; tick 1060
-  [ "$(grep -c 'connection add' "$STUB_LOG")" = 1 ]
+  [ "$(grep -c 'connection load' "$STUB_LOG")" = 1 ]
   tick 1065; tick 1119
-  [ "$(grep -c 'connection add' "$STUB_LOG")" = 1 ]
+  [ "$(grep -c 'connection load' "$STUB_LOG")" = 1 ]
   tick 1120
-  [ "$(grep -c 'connection add' "$STUB_LOG")" = 2 ]
+  [ "$(grep -c 'connection load' "$STUB_LOG")" = 2 ]
 }
