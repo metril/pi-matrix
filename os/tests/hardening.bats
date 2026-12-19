@@ -93,3 +93,8 @@ pre() { RAUC_MF_VERSION=$1 run "$L/rauc-pre-install"; }
 @test "os_init_does_not_touch_var_lib_pi_matrix" {
   ! grep -n 'chown.*var/lib/pi-matrix[^-]' "$L/os-init"
 }
+
+@test "rt_sysctl_shipped_and_tmpfiles_installed_by_package" {
+  grep -qx 'kernel.sched_rt_runtime_us = 990000' "$T/../board/rootfs-overlay/usr/lib/sysctl.d/60-pi-matrix.conf"
+  grep -q 'usr/lib/tmpfiles.d' "$T/../package/pi-matrix/pi-matrix.mk"
+}
