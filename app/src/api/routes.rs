@@ -255,9 +255,14 @@ pub async fn licenses() -> ([(header::HeaderName, &'static str); 1], &'static st
     responses((status = 202, description = "Rebooting in about 1 s"), (status = 401, body = ErrorBody)))]
 pub async fn reboot(State(c): State<Shared>) -> StatusCode {
     let f = c.cfg.reboot.clone();
+    let st = c.state.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let _ = tokio::task::spawn_blocking(move || f()).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            st.flush();
+            f()
+        })
+        .await;
     });
     StatusCode::ACCEPTED
 }
@@ -266,9 +271,14 @@ pub async fn reboot(State(c): State<Shared>) -> StatusCode {
     responses((status = 202, description = "Powering off in about 1 s"), (status = 401, body = ErrorBody)))]
 pub async fn shutdown(State(c): State<Shared>) -> StatusCode {
     let f = c.cfg.shutdown.clone();
+    let st = c.state.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let _ = tokio::task::spawn_blocking(move || f()).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            st.flush();
+            f()
+        })
+        .await;
     });
     StatusCode::ACCEPTED
 }

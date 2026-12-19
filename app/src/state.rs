@@ -179,6 +179,8 @@ struct LwRt {
     /// Panel content to restore when Living Window is disabled.
     saved: Option<Content>,
     cached: Option<Arc<LwInputs>>,
+    /// Settings revision `cached` was built from.
+    cached_srev: u64,
     /// Image decode worker; present only while Living Window is enabled and used.
     pipe: Option<Pipeline>,
     /// Mosaic display client; present only while enabled and fully configured.
@@ -560,7 +562,7 @@ impl AppState {
     /// Merge-patch (RFC 7396) of the stored update settings, under the setter lock.
     pub fn patch_update_settings(&self, patch: Value) -> Result<UpdateStatus, SettingsError> {
         let _o = lock(&self.order);
-        let u = apply_patch(&self.settings.get().update, patch)?;
+        let u = apply_patch(&self.settings.get_arc().update, patch)?;
         self.set_update_settings_locked(u)
     }
 
@@ -600,14 +602,14 @@ impl AppState {
     /// `PUT /panel`: absent `brightness_cap`, `output_curve` and `gamma` keep the stored ones.
     pub fn update_panel(&self, u: PanelUpdate) -> Result<PanelSettings, SettingsError> {
         let _o = lock(&self.order);
-        let cur = self.settings.get().panel;
+        let cur = self.settings.get_arc().panel.clone();
         self.set_panel_locked(u.into_settings(&cur))
     }
 
     /// Merge-patch (RFC 7396) of the stored panel settings, under the setter lock.
     pub fn patch_panel(&self, patch: Value) -> Result<PanelSettings, SettingsError> {
         let _o = lock(&self.order);
-        let cur = self.settings.get().panel;
+        let cur = self.settings.get_arc().panel.clone();
         // A null removes the key, so serde's defaults reset it (cap, curve and gamma included).
         let p: PanelSettings = apply_patch(&cur, patch)?;
         self.set_panel_locked(p)
@@ -669,7 +671,7 @@ impl AppState {
     pub fn delete_page(&self, id: &str) -> Result<(), LibError> {
         let _o = lock(&self.order);
         let on_panel =
-            matches!(self.settings.get().panel.content, Content::Page { id: ref x } if x == id);
+            matches!(self.settings.get_arc().panel.content, Content::Page { id: ref x } if x == id);
         let r = if on_panel && self.library.get().pages.iter().any(|p| p.id == id) {
             let mut users = self.library.get().referrers(Ref::Page(id));
             users.push("panel".into());
@@ -694,7 +696,7 @@ impl AppState {
     pub fn delete_playlist(&self, id: &str) -> Result<(), LibError> {
         let _o = lock(&self.order);
         let on_panel =
-            matches!(self.settings.get().panel.content, Content::Playlist { id: ref x } if x == id);
+            matches!(self.settings.get_arc().panel.content, Content::Playlist { id: ref x } if x == id);
         let r = if on_panel && self.library.get().playlists.iter().any(|p| p.id == id) {
             Err(LibError::InUse(vec!["panel".into()]))
         } else {
@@ -741,12 +743,12 @@ impl AppState {
     /// Merge-patch (RFC 7396) of the stored strip settings, under the setter lock.
     pub fn patch_strip(&self, patch: Value) -> Result<StripSettings, SettingsError> {
         let _o = lock(&self.order);
-        let p = apply_patch(&self.settings.get().strip, patch)?;
+        let p = apply_patch(&self.settings.get_arc().strip, patch)?;
         self.set_strip_locked(p)
     }
 
     fn set_strip_locked(&self, p: StripSettings) -> Result<StripSettings, SettingsError> {
-        if p.effect == StripEffect::Scene && !self.settings.get().living_window.enabled {
+        if p.effect == StripEffect::Scene && !self.settings.get_arc().living_window.enabled {
             return Err(SettingsError::Invalid(FieldError::new(
                 "effect",
                 "scene needs Living Window enabled",
@@ -760,7 +762,7 @@ impl AppState {
     /// Merge-patch (RFC 7396) of the stored power settings, under the setter lock.
     pub fn patch_power(&self, patch: Value) -> Result<PowerSettings, SettingsError> {
         let _o = lock(&self.order);
-        let p = apply_patch(&self.settings.get().power, patch)?;
+        let p = apply_patch(&self.settings.get_arc().power, patch)?;
         self.set_power_locked(p)
     }
 
@@ -778,7 +780,7 @@ impl AppState {
     /// Merge-patch (RFC 7396) of the stored telemetry settings, under the setter lock.
     pub fn patch_telemetry(&self, patch: Value) -> Result<TelemetrySettings, SettingsError> {
         let _o = lock(&self.order);
-        let t = apply_patch(&self.settings.get().telemetry, patch)?;
+        let t = apply_patch(&self.settings.get_arc().telemetry, patch)?;
         self.set_telemetry_locked(t)
     }
 
@@ -810,7 +812,7 @@ impl AppState {
     pub fn patch_fan(&self, index: usize, patch: Value) -> Result<FanSettings, SettingsError> {
         Self::check_fan(index)?;
         let _o = lock(&self.order);
-        let f = apply_patch(&self.settings.get().fans[index], patch)?;
+        let f = apply_patch(&self.settings.get_arc().fans[index], patch)?;
         self.set_fan_locked(index, f)
     }
 
@@ -965,7 +967,7 @@ impl AppState {
         let mut l = lock(&self.live);
         let now = self.fans.status();
         l.fans = now.clone();
-        let every = Duration::from_secs(u64::from(self.settings.get().telemetry.fans.rpm_window_s));
+        let every = Duration::from_secs(u64::from(self.settings.get_arc().telemetry.fans.rpm_window_s));
         if fans_publish(&l.fans_pub.0, &now, l.fans_pub.1.elapsed(), every) {
             l.fans_pub = (now.clone(), Instant::now());
             self.publish(Event::Fans(now));
@@ -989,12 +991,12 @@ impl AppState {
 
     /// Queue an image for `slot` (RAM only); returns the revision it will have.
     pub fn lw_put_image(&self, slot: Slot, bytes: Vec<u8>) -> Result<u64, LwCtlError> {
-        if !self.settings.get().living_window.enabled {
+        if !self.settings.get_arc().living_window.enabled {
             return Err(LwCtlError::Disabled);
         }
         let mut rt = lock(&self.lw);
         // Disabling clears the worker under this lock; look again so it is not restarted.
-        if !self.settings.get().living_window.enabled {
+        if !self.settings.get_arc().living_window.enabled {
             return Err(LwCtlError::Disabled);
         }
         let store = rt.data.images.0.clone();
@@ -1022,7 +1024,7 @@ impl AppState {
     /// sets `api_key` or `clear_api_key`.
     pub fn patch_lw_settings(&self, patch: Value) -> Result<LwSettings, SettingsError> {
         let _o = lock(&self.order);
-        let mut cur = self.settings.get().living_window;
+        let mut cur = self.settings.get_arc().living_window.clone();
         cur.mosaic = cur.mosaic.redacted();
         let new = apply_patch(&cur, patch)?;
         self.set_lw_settings_locked(new)
@@ -1084,7 +1086,7 @@ impl AppState {
     /// Starts, restarts or stops the Mosaic client and applies the gallery treatment to match the
     /// settings. Nothing runs while Living Window is disabled or Mosaic is not fully configured.
     pub fn lw_sync(&self) {
-        let lw = self.settings.get().living_window;
+        let lw = self.settings.get_arc().living_window.clone();
         let want = lw
             .enabled
             .then(|| MosaicCfg::from_settings(&lw.mosaic, &lw.images.allowed_hosts))
@@ -1120,7 +1122,7 @@ impl AppState {
 
     /// `POST /lw/control`.
     pub fn lw_control(&self, req: LwControlReq) -> Result<LwControlAck, LwCtlError> {
-        let enabled = self.settings.get().living_window.enabled;
+        let enabled = self.settings.get_arc().living_window.enabled;
         let hold = |h: Option<u32>, d: u32| -> Result<u32, LwCtlError> {
             let h = h.unwrap_or(d);
             if (1..=3600).contains(&h) {
@@ -1214,12 +1216,13 @@ impl AppState {
     }
 
     /// The Director inputs for this frame; cached until something changes.
-    fn lw_inputs(&self, rt: &mut LwRt, settings: &LwSettings) -> Arc<LwInputs> {
-        let time = lock(&self.live).time.clone();
+    fn lw_inputs(&self, rt: &mut LwRt, srev: u64, settings: &LwSettings) -> Arc<LwInputs> {
+        let live = lock(&self.live);
         if let Some(c) = &rt.cached {
+            // Revisions stand in for a deep compare of the settings.
             if c.rev == rt.rev
-                && c.settings == *settings
-                && c.time == time
+                && rt.cached_srev == srev
+                && c.time == live.time
                 && c.control == rt.control
             {
                 return c.clone();
@@ -1229,10 +1232,11 @@ impl AppState {
             settings: settings.clone(),
             data: rt.data.clone(),
             rev: rt.rev,
-            time,
+            time: live.time.clone(),
             control: rt.control.clone(),
         });
         rt.cached = Some(i.clone());
+        rt.cached_srev = srev;
         i
     }
 
@@ -1241,14 +1245,14 @@ impl AppState {
         if epoch != *last_epoch {
             *last_epoch = epoch;
             let _o = lock(&self.order);
-            let s = self.settings.get();
-            let _ = self.fans.set(s.fans);
+            let s = self.settings.get_arc();
+            let _ = self.fans.set(s.fans.clone());
             let _ = self.fans.set_window(s.telemetry.fans.rpm_window_s);
         }
         self.refresh_fans();
         let now = self.stats.read();
-        let cfg = self.settings.get();
-        let tcfg = cfg.living_window.time;
+        let cfg = self.settings.get_arc();
+        let tcfg = cfg.living_window.time.clone();
         let ptp = lock(&self.ptp).clone();
         let time = lock(&self.time).poll(Instant::now(), &tcfg, &ptp).clone();
         let mut l = lock(&self.live);
@@ -1288,7 +1292,7 @@ impl AppState {
     pub fn start_pollers(self: &Arc<Self>, period: Duration) {
         let weak: Weak<AppState> = Arc::downgrade(self);
         crate::pages::refresh_timezone();
-        crate::lw::chrony::apply(&self.settings.get().living_window.time);
+        crate::lw::chrony::apply(&self.settings.get_arc().living_window.time);
         self.lw_sync();
         spawn(move || {
             let mut epoch = 0;
@@ -1319,13 +1323,21 @@ impl AppState {
 
     pub fn shutdown(&self) {
         self.stop.store(true, Relaxed);
+        self.flush();
+    }
+
+    /// Write pending settings to disk now. Call before reboot, shutdown and update restarts.
+    pub fn flush(&self) {
+        if let Err(e) = self.settings.flush() {
+            eprintln!("settings: flush failed: {e}");
+        }
     }
 }
 
 impl EngineInputs for AppState {
     fn frame_inputs(&self) -> FrameInputs {
-        let s = self.settings.get();
-        let mut panel = s.panel;
+        let (s, srev) = self.settings.snapshot();
+        let mut panel = s.panel.clone();
         let over = {
             let mut o = lock(&self.over);
             match o.as_ref() {
@@ -1384,7 +1396,7 @@ impl EngineInputs for AppState {
         };
         self.set_display_status(status);
         let lw = (s.living_window.enabled || card)
-            .then(|| self.lw_inputs(&mut lock(&self.lw), &s.living_window));
+            .then(|| self.lw_inputs(&mut lock(&self.lw), srev, &s.living_window));
         if lw.is_none() {
             let mut l = lock(&self.live);
             if l.lw.is_some() {
@@ -1395,8 +1407,8 @@ impl EngineInputs for AppState {
             panel,
             shown,
             t0,
-            strip: s.strip,
-            power: s.power,
+            strip: s.strip.clone(),
+            power: s.power.clone(),
             lw,
         }
     }
