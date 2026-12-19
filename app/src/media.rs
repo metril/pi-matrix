@@ -869,7 +869,8 @@ impl MediaStore {
         items
             .into_iter()
             .filter_map(|i| {
-                let f = fs::File::open(self.shared.dir.join(format!("{}.{}", i.id, i.ext()))).ok()?;
+                let f =
+                    fs::File::open(self.shared.dir.join(format!("{}.{}", i.id, i.ext()))).ok()?;
                 Some((i, f))
             })
             .collect()

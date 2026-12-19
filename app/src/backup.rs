@@ -7,11 +7,11 @@ use crate::settings::SettingsError;
 use crate::state::AppState;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use utoipa::ToSchema;
 
@@ -138,7 +138,12 @@ impl Snapshot {
         append(&mut t, MANIFEST, json.len() as u64, &mut json.as_slice())?;
         for (info, mut f) in self.files {
             let len = f.metadata()?.len();
-            append(&mut t, &format!("media/{}.{}", info.id, info.ext()), len, &mut f)?;
+            append(
+                &mut t,
+                &format!("media/{}.{}", info.id, info.ext()),
+                len,
+                &mut f,
+            )?;
         }
         t.into_inner()?.flush()
     }
@@ -177,7 +182,9 @@ pub fn import_file(s: &AppState, path: &Path) -> Result<(), BackupError> {
 /// media (bounded by the media quota) until the swap.
 pub fn import_tar<R: Read>(s: &AppState, r: R) -> Result<(), BackupError> {
     let mut ar = tar::Archive::new(r);
-    let mut entries = ar.entries().map_err(|_| bad("body", "not a backup archive"))?;
+    let mut entries = ar
+        .entries()
+        .map_err(|_| bad("body", "not a backup archive"))?;
     let first = entries
         .next()
         .ok_or_else(|| bad("body", "empty backup"))?
@@ -228,7 +235,10 @@ pub fn import_tar<R: Read>(s: &AppState, r: R) -> Result<(), BackupError> {
     });
     let prepared = s.media.prepare(files)?;
     if !want.is_empty() {
-        return Err(bad("media", "a listed media file is missing from the archive"));
+        return Err(bad(
+            "media",
+            "a listed media file is missing from the archive",
+        ));
     }
     apply(s, m.settings, m.library, prepared)
 }

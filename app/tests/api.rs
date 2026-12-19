@@ -983,25 +983,24 @@ async fn browser_sockets_leave_a_slot_for_api_clients() {
     let mut held = Vec::new();
     for _ in 0..7 {
         held.push(
-            tokio_tungstenite::connect_async(format!(
-                "ws://{}/api/v1/events?token={t}",
-                s.addr
-            ))
-            .await
-            .unwrap(),
+            tokio_tungstenite::connect_async(format!("ws://{}/api/v1/events?token={t}", s.addr))
+                .await
+                .unwrap(),
         );
     }
-    assert!(tokio_tungstenite::connect_async(format!(
-        "ws://{}/api/v1/events?token={t}",
-        s.addr
-    ))
-    .await
-    .is_err());
+    assert!(
+        tokio_tungstenite::connect_async(format!("ws://{}/api/v1/events?token={t}", s.addr))
+            .await
+            .is_err()
+    );
     let mut req = format!("ws://{}/api/v1/events", s.addr)
         .into_client_request()
         .unwrap();
     req.headers_mut()
         .insert("authorization", format!("Bearer {t}").parse().unwrap());
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
-    assert!(matches!(ws.next().await.unwrap().unwrap(), Message::Text(_)));
+    assert!(matches!(
+        ws.next().await.unwrap().unwrap(),
+        Message::Text(_)
+    ));
 }

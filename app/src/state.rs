@@ -23,15 +23,15 @@ use crate::render::Frame;
 use crate::settings::{SettingsError, SettingsStore};
 use crate::stats::{Stats, StatsReader};
 use crate::update::UpdateStatus;
+use axum::extract::ws::Utf8Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use axum::extract::ws::Utf8Bytes;
 use std::sync::OnceLock;
-use tokio::sync::broadcast;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
+use tokio::sync::broadcast;
 use utoipa::ToSchema;
 
 /// Events a subscriber may fall behind by before it must resync.
@@ -734,6 +734,7 @@ impl AppState {
             .library
             .put_page(page, &|m| self.media.exists_persistent(m));
         drop(_o);
+        self.flush();
         self.sync_library_event();
         r
     }
@@ -751,6 +752,7 @@ impl AppState {
             self.library.delete_page(id)
         };
         drop(_o);
+        self.flush();
         self.sync_library_event();
         r
     }
@@ -759,6 +761,7 @@ impl AppState {
         let _o = lock(&self.order);
         let r = self.library.put_playlist(pl);
         drop(_o);
+        self.flush();
         self.sync_library_event();
         r
     }
@@ -766,14 +769,14 @@ impl AppState {
     /// Fails with `InUse(["panel"])` while the panel shows the playlist.
     pub fn delete_playlist(&self, id: &str) -> Result<(), LibError> {
         let _o = lock(&self.order);
-        let on_panel =
-            matches!(self.settings.get_arc().panel.content, Content::Playlist { id: ref x } if x == id);
+        let on_panel = matches!(self.settings.get_arc().panel.content, Content::Playlist { id: ref x } if x == id);
         let r = if on_panel && self.library.get().playlists.iter().any(|p| p.id == id) {
             Err(LibError::InUse(vec!["panel".into()]))
         } else {
             self.library.delete_playlist(id)
         };
         drop(_o);
+        self.flush();
         self.sync_library_event();
         r
     }
@@ -801,6 +804,7 @@ impl AppState {
         }
         self.media.delete(id).map_err(MediaDelete::Media)?;
         drop(_o);
+        self.flush();
         self.library.bump();
         self.sync_library_event();
         Ok(())
@@ -953,13 +957,15 @@ impl AppState {
                 return Err(e.into());
             }
         };
-        if let Err(e) = staged.finish() {
+        // Settings must be on disk before the old media files are deleted.
+        let flushed = self.settings.flush().map_err(BackupError::from);
+        if let Err(e) = flushed.and_then(|()| staged.finish().map_err(Into::into)) {
             self.rollback_lib(prev_lib);
             if let Err(e) = self.settings.update(|s| *s = prev_set) {
                 eprintln!("restore: cannot roll back settings: {e}");
             }
             staged.rollback();
-            return Err(e.into());
+            return Err(e);
         }
         if !s.living_window.enabled {
             self.lw_images_off();
@@ -984,7 +990,11 @@ impl AppState {
     /// Settings, library and persistent media as of one moment.
     pub(crate) fn backup_snapshot(
         &self,
-    ) -> (crate::models::Settings, Library, Vec<(MediaInfo, std::fs::File)>) {
+    ) -> (
+        crate::models::Settings,
+        Library,
+        Vec<(MediaInfo, std::fs::File)>,
+    ) {
         let _o = lock(&self.order);
         let mut settings = self.settings.get();
         // The Mosaic key is a secret: it never leaves the unit.
@@ -1038,7 +1048,9 @@ impl AppState {
         let mut l = lock(&self.live);
         let now = self.fans.status();
         l.fans = now.clone();
-        let every = Duration::from_secs(u64::from(self.settings.get_arc().telemetry.fans.rpm_window_s));
+        let every = Duration::from_secs(u64::from(
+            self.settings.get_arc().telemetry.fans.rpm_window_s,
+        ));
         if fans_publish(&l.fans_pub.0, &now, l.fans_pub.1.elapsed(), every) {
             l.fans_pub = (now.clone(), Instant::now());
             self.publish(Event::Fans(now));
@@ -1364,6 +1376,7 @@ impl AppState {
         let weak: Weak<AppState> = Arc::downgrade(self);
         crate::pages::refresh_timezone();
         crate::lw::chrony::apply(&self.settings.get_arc().living_window.time);
+        self.settings.install_panic_flush();
         self.lw_sync();
         spawn(move || {
             let mut epoch = 0;
