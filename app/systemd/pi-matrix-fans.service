@@ -12,14 +12,13 @@ ExecStart=/usr/libexec/pi-matrix/app-exec pi-matrix-fans
 RuntimeDirectory=pi-matrix
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
-# Same owner, group and mode as pi-matrix.service, so neither restart changes the other's access.
-StateDirectory=pi-matrix
-StateDirectoryMode=0770
 Restart=always
 RestartSec=1
 
 NoNewPrivileges=yes
 ProtectSystem=strict
+# The dir is created by pi-matrix.tmpfiles.conf (owner pi-matrix); fans only writes inside it.
+ReadWritePaths=/var/lib/pi-matrix
 ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelModules=yes

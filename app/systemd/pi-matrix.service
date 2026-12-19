@@ -17,12 +17,12 @@ Group=pi-matrix
 Environment=PI_MATRIX_DATA=/var/lib/pi-matrix
 Environment=PI_MATRIX_RUN=/run/pi-matrix
 Environment=PI_MATRIX_HELPER=/run/pi-matrix/helper.sock
-ExecStartPre=-/bin/chown -R pi-matrix:pi-matrix /var/lib/pi-matrix
+# `+`: runs with full privileges despite the capability bounding set. The dir itself comes from
+# pi-matrix.tmpfiles.conf (not StateDirectory, which would re-own it to root on every start).
+ExecStartPre=+/bin/chown -R pi-matrix:pi-matrix /var/lib/pi-matrix
 ExecStart=/usr/libexec/pi-matrix/app-exec pi-matrix
 ExecStopPost=/usr/libexec/pi-matrix/app-exec pi-matrix --panels-off
 CPUAffinity=0-2
-StateDirectory=pi-matrix
-StateDirectoryMode=0770
 RuntimeDirectory=pi-matrix
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes

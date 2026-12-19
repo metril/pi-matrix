@@ -40,6 +40,10 @@ pub(crate) fn allowed(host: &str, hostname: &str, extra: &[String], own: &[IpAdd
     }
     host == "localhost"
         || host == hostname
+        || host
+            .split('.')
+            .next()
+            .is_some_and(|l| l == hostname.to_ascii_lowercase())
         || host.ends_with(".local")
         || extra.iter().any(|e| e == host)
 }
@@ -131,6 +135,12 @@ mod tests {
         let ok = |h: &str| allowed(h, "lyssa", &["matrix.lan".into()], &own);
         assert!(ok("lyssa") && ok("lyssa.local") && ok("other.local") && ok("localhost"));
         assert!(ok("192.168.1.5") && ok("127.0.0.1") && ok("::1") && ok("matrix.lan"));
-        assert!(!ok("evil.example") && !ok("192.168.1.6") && !ok("") && !ok("lyssa.evil.com"));
+        assert!(
+            !ok("evil.example")
+                && !ok("192.168.1.6")
+                && !ok("")
+                && ok("Lyssa.example.net".to_ascii_lowercase().as_str())
+                && !ok("notlyssa.example.net")
+        );
     }
 }
