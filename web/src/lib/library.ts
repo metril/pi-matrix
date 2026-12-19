@@ -27,6 +27,15 @@ const fetchers: { [K in LibKey]: () => Promise<Data[K] | undefined> } = {
   media: async () => (await client.GET('/media')).data,
 };
 
+/** One page with its current live data; the cached list can hold older values. */
+export async function fetchPage(id: string): Promise<Page | undefined> {
+  try {
+    return (await client.GET('/pages/{id}', { params: { path: { id } } })).data;
+  } catch {
+    return undefined;
+  }
+}
+
 /** One request per list at a time; if the wanted revision moves while it runs, load again. */
 export async function load(k: LibKey, rev: number): Promise<void> {
   const s = cache[k] as Slot<LibKey>;

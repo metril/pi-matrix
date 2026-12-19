@@ -106,6 +106,48 @@ async fn path_body_id_mismatch_422() {
 }
 
 #[tokio::test]
+async fn get_page_and_put_keeps_live_data_when_only_other_fields_change() {
+    let s = start().await;
+    let t = s.token().await;
+    let v = json!({"id": "v", "name": "V", "duration_s": 5, "type": "value", "label": "T",
+        "value": "1", "unit": "C", "color": {"r": 1, "g": 2, "b": 3}, "icon": null});
+    assert_eq!(put(&s, &t, "/pages/v", &v).await.status(), 201);
+    assert_eq!(get_json(&s, &t, "/pages/v").await["value"], "1");
+    let r = s
+        .http
+        .patch(s.url("/pages/v/data"))
+        .bearer_auth(&t)
+        .json(&json!({"value": "42"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(get_json(&s, &t, "/pages/v").await["value"], "42");
+    // A stale copy (the saved value) with a new name keeps the live value.
+    let stale = json!({"id": "v", "name": "Renamed", "duration_s": 5, "type": "value",
+        "label": "T", "value": "1", "unit": "C", "color": {"r": 1, "g": 2, "b": 3}, "icon": null});
+    assert_eq!(put(&s, &t, "/pages/v", &stale).await.status(), 200);
+    let now = get_json(&s, &t, "/pages/v").await;
+    assert_eq!(
+        (now["name"].as_str(), now["value"].as_str()),
+        (Some("Renamed"), Some("42"))
+    );
+    // A changed value is an edit and wins.
+    let edit = json!({"id": "v", "name": "Renamed", "duration_s": 5, "type": "value",
+        "label": "T", "value": "7", "unit": "C", "color": {"r": 1, "g": 2, "b": 3}, "icon": null});
+    assert_eq!(put(&s, &t, "/pages/v", &edit).await.status(), 200);
+    assert_eq!(get_json(&s, &t, "/pages/v").await["value"], "7");
+    let r = s
+        .http
+        .get(s.url("/pages/zz"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+}
+
+#[tokio::test]
 async fn patch_value_shows_in_get() {
     let s = start().await;
     let t = s.token().await;
