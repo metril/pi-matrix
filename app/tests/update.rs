@@ -133,6 +133,7 @@ async fn put_auto_persists_and_publishes() {
             break;
         }
     }
+    s.state.flush();
     assert!(seen);
     let reopened = pi_matrix::settings::SettingsStore::open(&s._dir.path().join("data"));
     assert!(!reopened.get().update.auto);

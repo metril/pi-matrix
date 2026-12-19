@@ -136,7 +136,7 @@ impl Pairing {
     }
 }
 
-fn bearer_in(h: &HeaderMap) -> Option<String> {
+pub(super) fn bearer_in(h: &HeaderMap) -> Option<String> {
     h.get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split_once(' '))

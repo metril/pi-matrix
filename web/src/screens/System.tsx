@@ -17,7 +17,6 @@ import type { components } from '../schema.d.ts';
 
 type Net = components['schemas']['NetworkStatus'];
 type Ssh = components['schemas']['SshStatus'];
-type Backup = components['schemas']['Backup'];
 type Ptp = components['schemas']['PtpStatus'];
 type PtpTransport = components['schemas']['LwPtpTransport'];
 
@@ -249,17 +248,17 @@ function TimeServers({ unit }: { unit: string }) {
 
 function BackupGroup({ unit, name }: { unit: string; name: string }) {
   const st = useContext(AppCtx);
-  const [pending, setPending] = useState<Backup | null>(null);
+  const [pending, setPending] = useState<File | null>(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const download = async () => {
     setErr('');
     try {
-      const r = await client.GET('/system/backup', { parseAs: 'text' });
-      if (r.response.ok && typeof r.data === 'string') {
+      const r = await client.GET('/system/backup', { parseAs: 'blob' });
+      if (r.response.ok && r.data) {
         const a = document.createElement('a');
-        const url = URL.createObjectURL(new Blob([r.data], { type: 'application/json' }));
+        const url = URL.createObjectURL(r.data as unknown as Blob);
         a.href = url;
         a.download = backupName(name);
         a.click();
@@ -271,19 +270,19 @@ function BackupGroup({ unit, name }: { unit: string; name: string }) {
   const pick = async (f: File | undefined) => {
     if (!f) return;
     setErr('');
-    if (f.size > 96 * 1024 * 1024) { setErr(errorText('restore', 413, unit)); if (file.current) file.current.value = ''; return; }
-    try {
-      const j = JSON.parse(await f.text()) as Backup;
-      if (j?.format !== 1 || typeof j.app_version !== 'string') throw new Error('bad');
-      setPending(j);
-    } catch { setErr(errorText('restore', 422, unit)); }
+    if (f.size > 80 * 1024 * 1024) setErr(errorText('restore', 413, unit));
+    else setPending(f);
     if (file.current) file.current.value = '';
   };
   const restore = async () => {
     if (!pending) return;
     setBusy(true);
     try {
-      const r = await client.POST('/system/restore', { body: pending });
+      const r = await client.POST('/system/restore', {
+        body: pending as never,
+        bodySerializer: (b: unknown) => b as BodyInit,
+        headers: { 'Content-Type': 'application/x-tar' },
+      });
       if (r.response.status === 204) st.set({ toast: 'Backup restored' });
       else setErr(errorText('restore', r.response.status, unit));
     } catch { setErr(errorText('generic', 'network', unit)); }
@@ -296,13 +295,13 @@ function BackupGroup({ unit, name }: { unit: string; name: string }) {
         <div class="acts">
           <Button icon={<IconDownload />} onClick={() => void download()}>Download backup</Button>
           <Button icon={<IconUpload />} onClick={() => file.current?.click()}>Restore...</Button>
-          <input ref={file} type="file" accept="application/json,.json" hidden onChange={(e) => void pick(e.currentTarget.files?.[0])} />
+          <input ref={file} type="file" accept=".tar,application/x-tar,application/json,.json" hidden onChange={(e) => void pick(e.currentTarget.files?.[0])} />
         </div>
         <p class="help">Settings, pages, playlists and media. Not Wi-Fi, SSH keys or paired browsers.</p>
         {err && <p class="errmsg" role="alert">{err}</p>}
       </div>
       <Sheet open={!!pending} onClose={() => setPending(null)} title="Restore backup?">
-        <p>Replace {unit}'s settings, pages, playlists and media with this backup from {pending?.app_version}?</p>
+        <p>Replace {unit}'s settings, pages, playlists and media with the backup file {pending?.name}?</p>
         <div class="acts"><Button kind="danger" busy={busy} onClick={() => void restore()}>Restore backup</Button><Button onClick={() => setPending(null)}>Cancel</Button></div>
       </Sheet>
     </Group>
