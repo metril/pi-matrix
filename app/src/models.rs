@@ -485,6 +485,91 @@ impl Default for UpdateSettings {
     }
 }
 
+/// When a changed `stats` value is worth an event. A value publishes once it differs by at
+/// least its delta from the last published one (hysteresis); every field also republishes
+/// after `heartbeat_s`. Uptime alone never publishes.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct StatsReporting {
+    /// SoC temperature step in deg C, 0.1 to 10.
+    pub temp_c_delta: f32,
+    /// 1-minute load average step, 0.01 to 5.
+    pub load_delta: f32,
+    /// Memory used step in percentage points, 0.1 to 20.
+    pub mem_pct_delta: f32,
+    /// Disk used step in percentage points, 0.001 to 5.
+    pub disk_pct_delta: f32,
+    /// Seconds after which stats publish even if nothing moved, 30 to 3600.
+    pub heartbeat_s: u32,
+}
+
+impl Default for StatsReporting {
+    fn default() -> Self {
+        Self {
+            temp_c_delta: 1.0,
+            load_delta: 0.25,
+            mem_pct_delta: 0.5,
+            disk_pct_delta: 0.01,
+            heartbeat_s: 300,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct FanReporting {
+    /// Seconds of tach pulses averaged for the reported RPM, and the minimum gap between
+    /// events that differ only in RPM. Fault detection does not depend on it. 2 to 60.
+    pub rpm_window_s: u32,
+}
+
+impl Default for FanReporting {
+    fn default() -> Self {
+        Self { rpm_window_s: 10 }
+    }
+}
+
+/// How often live readings are reported (events, Home Assistant).
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct TelemetrySettings {
+    pub stats: StatsReporting,
+    pub fans: FanReporting,
+}
+
+impl Validate for TelemetrySettings {
+    fn validate(&self) -> Result<(), FieldError> {
+        let st = &self.stats;
+        let ranges = [
+            ("stats.temp_c_delta", st.temp_c_delta, 0.1, 10.0),
+            ("stats.load_delta", st.load_delta, 0.01, 5.0),
+            ("stats.mem_pct_delta", st.mem_pct_delta, 0.1, 20.0),
+            ("stats.disk_pct_delta", st.disk_pct_delta, 0.001, 5.0),
+        ];
+        for (name, v, lo, hi) in ranges {
+            if !v.is_finite() || !(lo..=hi).contains(&v) {
+                return Err(FieldError::new(
+                    name,
+                    &format!("must be between {lo} and {hi}"),
+                ));
+            }
+        }
+        if !(30..=3600).contains(&st.heartbeat_s) {
+            return Err(FieldError::new(
+                "stats.heartbeat_s",
+                "must be between 30 and 3600",
+            ));
+        }
+        if !(2..=60).contains(&self.fans.rpm_window_s) {
+            return Err(FieldError::new(
+                "fans.rpm_window_s",
+                "must be between 2 and 60",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
 #[serde(rename_all = "snake_case", default)]
 pub struct Settings {
@@ -493,6 +578,7 @@ pub struct Settings {
     pub fans: [FanSettings; 2],
     pub power: PowerSettings,
     pub update: UpdateSettings,
+    pub telemetry: TelemetrySettings,
     #[serde(skip_serializing_if = "LwSettings::is_default")]
     pub living_window: LwSettings,
 }
@@ -1673,6 +1759,9 @@ impl Validate for Settings {
             f.validate().map_err(|e| e.under(&format!("fans[{i}]")))?;
         }
         self.power.validate().map_err(|e| e.under("power"))?;
+        self.telemetry
+            .validate()
+            .map_err(|e| e.under("telemetry"))?;
         self.living_window
             .validate()
             .map_err(|e| e.under("living_window"))

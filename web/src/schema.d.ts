@@ -680,6 +680,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/telemetry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the reporting thresholds. */
+        get: operations["get_telemetry"];
+        /**
+         * Update the reporting thresholds.
+         * @description How much a Pi reading must move before a `stats` event is sent, the heartbeat, and the fan
+         *     RPM averaging window (also the minimum gap between RPM-only `fans` events). Partial update
+         *     (JSON merge-patch, RFC 7396): only the fields sent change; objects merge recursively; `null`
+         *     resets a field to its default. The merged result is validated as a whole (422 on failure,
+         *     nothing changes). The fan window applies live. `PATCH` is an alias.
+         */
+        put: operations["put_telemetry"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -867,6 +892,15 @@ export interface components {
             percent: number;
             /** Format: int32 */
             rpm: number;
+        };
+        FanReporting: {
+            /**
+             * Format: int32
+             * @description Seconds of tach pulses averaged for the reported RPM, and the minimum gap between
+             *     events that differ only in RPM. Fault detection does not depend on it. 2 to 60.
+             * @default 10
+             */
+            rpm_window_s: number;
         };
         FanSettings: {
             /**
@@ -2872,6 +2906,21 @@ export interface components {
             strip: components["schemas"]["StripSettings"];
             /**
              * @default {
+             *       "fans": {
+             *         "rpm_window_s": 10
+             *       },
+             *       "stats": {
+             *         "disk_pct_delta": 0.009999999776482582,
+             *         "heartbeat_s": 300,
+             *         "load_delta": 0.25,
+             *         "mem_pct_delta": 0.5,
+             *         "temp_c_delta": 1
+             *       }
+             *     }
+             */
+            telemetry: components["schemas"]["TelemetrySettings"];
+            /**
+             * @default {
              *       "auto": true
              *     }
              */
@@ -2931,6 +2980,43 @@ export interface components {
             /** Format: int64 */
             uptime_s: number;
         };
+        /**
+         * @description When a changed `stats` value is worth an event. A value publishes once it differs by at
+         *     least its delta from the last published one (hysteresis); every field also republishes
+         *     after `heartbeat_s`. Uptime alone never publishes.
+         */
+        StatsReporting: {
+            /**
+             * Format: float
+             * @description Disk used step in percentage points, 0.001 to 5.
+             * @default 0.009999999776482582
+             */
+            disk_pct_delta: number;
+            /**
+             * Format: int32
+             * @description Seconds after which stats publish even if nothing moved, 30 to 3600.
+             * @default 300
+             */
+            heartbeat_s: number;
+            /**
+             * Format: float
+             * @description 1-minute load average step, 0.01 to 5.
+             * @default 0.25
+             */
+            load_delta: number;
+            /**
+             * Format: float
+             * @description Memory used step in percentage points, 0.1 to 20.
+             * @default 0.5
+             */
+            mem_pct_delta: number;
+            /**
+             * Format: float
+             * @description SoC temperature step in deg C, 0.1 to 10.
+             * @default 1
+             */
+            temp_c_delta: number;
+        };
         /** @enum {string} */
         StripEffect: "solid" | "rainbow" | "breathe" | "scene";
         StripSettings: {
@@ -2952,6 +3038,25 @@ export interface components {
             effect: components["schemas"]["StripEffect"];
             /** @default false */
             on: boolean;
+        };
+        /** @description How often live readings are reported (events, Home Assistant). */
+        TelemetrySettings: {
+            /**
+             * @default {
+             *       "rpm_window_s": 10
+             *     }
+             */
+            fans: components["schemas"]["FanReporting"];
+            /**
+             * @default {
+             *       "disk_pct_delta": 0.009999999776482582,
+             *       "heartbeat_s": 300,
+             *       "load_delta": 0.25,
+             *       "mem_pct_delta": 0.5,
+             *       "temp_c_delta": 1
+             *     }
+             */
+            stats: components["schemas"]["StatsReporting"];
         };
         /** @enum {string} */
         TimeSource: "ntp" | "ptp" | "none";
@@ -5173,6 +5278,80 @@ export interface operations {
             };
             /** @description Not a real OS image */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_telemetry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TelemetrySettings"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_telemetry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TelemetrySettings"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TelemetrySettings"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldError"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

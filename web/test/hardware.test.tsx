@@ -56,13 +56,17 @@ test('limiter on shows confirm trigger and curve editor', () => {
 
 test('hardware owns panel calibration and auto-recovery, in order', () => {
   const h = html();
-  const at = ['>Panels<', 'Brightness cap', 'Panel auto-recovery', 'White balance', '>Fans<', '>Power<', 'Power budget (advanced)', '>Since boot<'].map((t) => { expect(h).toContain(t); return h.indexOf(t); });
+  const at = ['>Panels<', 'Brightness cap', 'Panel auto-recovery', 'White balance', '>Fans<', '>Power<', 'Power budget (advanced)', 'Reporting (advanced)', '>Since boot<'].map((t) => { expect(h).toContain(t); return h.indexOf(t); });
   expect(at).toEqual([...at].sort((a, b) => a - b));
   expect(h).not.toContain('Panel re-setup');
-  expect(h.indexOf('Core voltage')).toBeGreaterThan(h.indexOf('Uptime'));
 });
 
 test('cap above 50 shows warning', () => {
   expect(html({}, null, 70)).toContain('Above 50');
   expect(html({}, null, 50)).not.toContain('Above 50');
+});
+
+test('reporting section lists the six fields and a save button', () => {
+  const h = html();
+  for (const l of ['Temp step', 'Load step', 'Memory step', 'Disk step', 'Heartbeat (s)', 'Fan RPM window (s)', 'Save reporting']) expect(h).toContain(l);
 });

@@ -67,6 +67,8 @@ async fn routes_need_token() {
         ("PUT", "/fans/1"),
         ("GET", "/fans/1"),
         ("PUT", "/power"),
+        ("GET", "/telemetry"),
+        ("PUT", "/telemetry"),
         ("POST", "/system/reboot"),
         ("GET", "/system/licenses"),
         ("POST", "/system/shutdown"),
@@ -771,6 +773,27 @@ async fn settings_puts_are_merge_patches() {
         (w2["j1_budget_a"].clone(), w2["limiter_enabled"].clone()),
         (w["j1_budget_a"].clone(), json!(false))
     );
+    // Telemetry: defaults, merge-patch, 422 leaves it unchanged.
+    let (c, t) = put(
+        reqwest::Method::PATCH,
+        "/telemetry",
+        json!({"stats": {"temp_c_delta": 2.0}}),
+    )
+    .await;
+    assert_eq!(c, 200);
+    assert_eq!(
+        t,
+        json!({"stats": {"temp_c_delta": 2.0, "load_delta": 0.25, "mem_pct_delta": 0.5,
+            "disk_pct_delta": 0.01, "heartbeat_s": 300}, "fans": {"rpm_window_s": 10}})
+    );
+    let (c, e) = put(
+        reqwest::Method::PUT,
+        "/telemetry",
+        json!({"fans": {"rpm_window_s": 99}}),
+    )
+    .await;
+    assert_eq!((c, e["field"].clone()), (422, json!("fans.rpm_window_s")));
+    assert_eq!(s.state.settings.get().telemetry.fans.rpm_window_s, 10);
     let (c, _) = put(
         reqwest::Method::PUT,
         "/system/update",

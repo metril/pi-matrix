@@ -1,9 +1,10 @@
 //! Fans daemon and its client, linked by a Unix socket with newline-delimited JSON.
 //!
-//! Requests: `{"get":true}`, `{"set":[FanSettings, FanSettings]}`.
+//! Requests: `{"get":true}`, `{"set":[FanSettings, FanSettings]}`, `{"window_s":10}`
+//! (RPM averaging window in seconds; live, not persisted: the app sends it on every connect).
 //! Replies: a `FanStatus`, or `{"error":"..."}` for a rejected request.
 
-use crate::fanlogic::{curve_percent, tenths, RpmWindow};
+use crate::fanlogic::{curve_percent, tenths, RpmWindow, RPM_WINDOW};
 use crate::hw::FanIo;
 use crate::models::{FanMode, FanSettings, Validate};
 use crate::settings::write_json_atomic;
@@ -42,6 +43,7 @@ pub struct FanStatus {
 enum Request {
     Get(bool),
     Set([FanSettings; 2]),
+    WindowS(u32),
 }
 
 #[derive(Debug, Clone, PartialEq, Error)]
@@ -79,6 +81,8 @@ struct Hub {
 struct Shared {
     settings: [FanSettings; 2],
     status: FanStatus,
+    /// RPM averaging window in seconds (app-pushed; 10 until then).
+    window_s: u32,
 }
 
 fn load_settings(dir: &Path) -> [FanSettings; 2] {
@@ -107,6 +111,12 @@ fn reply(shared: &Hub, dir: &Path, line: &str) -> String {
     let err = |m: String| serde_json::json!({ "error": m }).to_string();
     match serde_json::from_str::<Request>(line) {
         Ok(Request::Get(_)) => {}
+        Ok(Request::WindowS(w)) => {
+            if !(2..=60).contains(&w) {
+                return err("window_s must be 2 to 60".into());
+            }
+            lock(&shared.state).window_s = w;
+        }
         Ok(Request::Set(mut s)) => {
             if let Some(e) = s.iter().find_map(|f| f.validate().err()) {
                 return err(e.to_string());
@@ -204,6 +214,7 @@ pub fn run_daemon(
                 fans: [reading(&settings[0]), reading(&settings[1])],
             },
             settings,
+            window_s: RPM_WINDOW.as_secs() as u32,
         }),
         write: Mutex::new(()),
     });
@@ -225,6 +236,7 @@ pub fn run_daemon(
         let temp = cfg.stats.temp_c();
         let now = Instant::now();
         let mut g = lock(&shared.state);
+        let window = Duration::from_secs(u64::from(g.window_s));
         for i in 0..2 {
             let s = &g.settings[i];
             let percent = match s.mode {
@@ -234,7 +246,8 @@ pub fn run_daemon(
             let mode = s.mode;
             io.set_tenths(i, tenths(u32::from(percent)));
             let p = io.pulses(i);
-            // Reported rpm is a rolling 10 s count; stall detection uses this tick alone.
+            // Reported rpm is a rolling count over `window_s`; stall detection uses this tick alone.
+            windows[i].set_window(window);
             let rpm = windows[i].push(now, p);
             let stalled = p == last_pulses[i];
             last_pulses[i] = p;
@@ -363,6 +376,24 @@ impl FanClient {
     /// Increments on every successful (re)connect.
     pub fn connected_epoch(&self) -> u64 {
         self.shared.epoch.load(Relaxed)
+    }
+
+    /// Set the daemon's RPM averaging window (seconds); applies on its next tick.
+    pub fn set_window(&self, secs: u32) -> Result<(), FanLinkError> {
+        let mut conn = lock(&self.shared.conn);
+        let c = conn.as_mut().ok_or(FanLinkError::Disconnected)?;
+        match c.request(&Request::WindowS(secs)) {
+            Ok(s) => {
+                *lock(&self.shared.status) = Some(s);
+                Ok(())
+            }
+            Err(e @ FanLinkError::Rejected(_)) => Err(e),
+            Err(e) => {
+                *conn = None;
+                *lock(&self.shared.status) = None;
+                Err(e)
+            }
+        }
     }
 
     /// Push fan settings to the daemon.
