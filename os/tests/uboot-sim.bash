@@ -6,6 +6,7 @@
 # shellcheck disable=SC2034
 
 SIM_BS_START=2000 # what "part start" reports (hex, no 0x, like U-Boot)
+SIM_BS_COPY2=2020 # second env copy, 0x20 sectors later
 
 sim_init() {
   : "${SIM_DIR:?}"
@@ -20,8 +21,11 @@ sim_init() {
 }
 
 # sim_blob KEY=VAL...: write a valid env blob to the fake bootstate partition.
-sim_blob() { { echo CRCOK; printf '%s\n' "$@"; } >"$SIM_DIR/bootstate"; }
-sim_bad_blob() { echo garbage >"$SIM_DIR/bootstate"; }
+# Copy 1 is bootstate, copy 2 (0x20 sectors further) is bootstate2; both start identical.
+sim_blob() { { echo CRCOK; printf '%s\n' "$@"; } >"$SIM_DIR/bootstate"; cp "$SIM_DIR/bootstate" "$SIM_DIR/bootstate2"; }
+sim_bad_blob() { echo garbage >"$SIM_DIR/bootstate"; echo garbage >"$SIM_DIR/bootstate2"; }
+# sim_tear 1|2: corrupt one copy only.
+sim_tear() { if [ "$1" = 1 ]; then echo garbage >"$SIM_DIR/bootstate"; else echo garbage >"$SIM_DIR/bootstate2"; fi; }
 # sim_saved KEY: value stored in the fake bootstate partition.
 sim_saved() { sed -n "s/^$1=//p" "$SIM_DIR/bootstate"; }
 
@@ -50,11 +54,11 @@ setexpr() { # setexpr name a op b  (hex in, hex out)
 part() {
   case $1 in
     start) # part start mmc 0 bootstate var
-      [ "$4" = bootstate ] || return 1
+      [ "$3" = "${devnum:-0}" ] && [ "$4" = bootstate ] || return 1
       [ -z "${SIM_NO_BOOTSTATE:-}" ] || return 1
       printf -v "$5" '%s' "$SIM_BS_START" ;;
     uuid) # part uuid mmc 0:N var
-      printf -v "$4" '11111111-2222-3333-4444-55555555550%s' "${3#0:}" ;;
+      printf -v "$4" '11111111-2222-3333-4444-55555555550%s' "${3#"${devnum:-0}":}" ;;
     *) return 1 ;;
   esac
 }
@@ -63,11 +67,19 @@ mmc() {
   case $1 in
     dev) return 0 ;;
     read) # mmc read addr blk cnt
-      [ "$3" = "$SIM_BS_START" ] && [ "$(_hex "$4")" = 20 ] || { echo "bad mmc read: $*" >>"$SIM_DIR/error.log"; return 1; }
-      cp "$SIM_DIR/bootstate" "$SIM_DIR/mem" ;;
+      [ "$(_hex "$4")" = 20 ] || { echo "bad mmc read: $*" >>"$SIM_DIR/error.log"; return 1; }
+      case $3 in
+        "$SIM_BS_START") cp "$SIM_DIR/bootstate" "$SIM_DIR/mem" ;;
+        "$SIM_BS_COPY2") cp "$SIM_DIR/bootstate2" "$SIM_DIR/mem" ;;
+        *) echo "bad mmc read: $*" >>"$SIM_DIR/error.log"; return 1 ;;
+      esac ;;
     write)
-      [ "$3" = "$SIM_BS_START" ] && [ "$(_hex "$4")" = 20 ] || { echo "bad mmc write: $*" >>"$SIM_DIR/error.log"; return 1; }
-      cp "$SIM_DIR/mem" "$SIM_DIR/bootstate" ;;
+      [ "$(_hex "$4")" = 20 ] || { echo "bad mmc write: $*" >>"$SIM_DIR/error.log"; return 1; }
+      case $3 in
+        "$SIM_BS_START") cp "$SIM_DIR/mem" "$SIM_DIR/bootstate" ;;
+        "$SIM_BS_COPY2") cp "$SIM_DIR/mem" "$SIM_DIR/bootstate2" ;;
+        *) echo "bad mmc write: $*" >>"$SIM_DIR/error.log"; return 1 ;;
+      esac ;;
     *) return 1 ;;
   esac
 }
@@ -91,7 +103,7 @@ env() {
 }
 
 load() { # load mmc 0:N addr path
-  local n=${2#0:}
+  local n=${2#"${devnum:-0}":}
   echo "$n $4" >>"$SIM_DIR/load.log"
   [[ " $SIM_LOADABLE " == *" $n "* ]]
 }
