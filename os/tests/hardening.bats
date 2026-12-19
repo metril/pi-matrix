@@ -78,3 +78,9 @@ pre() { RAUC_MF_VERSION=$1 run "$L/rauc-pre-install"; }
   mkdir -p "$PIM_ROOT/data/app" "$BATS_TEST_TMPDIR/bin"
   grep -q 'chown -R root:root' "$L/os-init"
 }
+
+@test "busybox_timeout_enabled_and_checked" {
+  grep -qx 'CONFIG_TIMEOUT=y' "$T/../board/busybox.fragment"
+  grep -q 'BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES=.*busybox.fragment' "$T/../configs/pi_matrix_rpi4_defconfig"
+  grep -q 'check-target-cmds.sh' "$T/../board/post-build.sh"
+}
