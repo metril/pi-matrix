@@ -39,6 +39,8 @@ async fn assets_have_csp_and_types() {
         assert!(h["content-type"].to_str().unwrap().starts_with(ct), "{p}");
         let csp = h["content-security-policy"].to_str().unwrap();
         assert!(csp.contains("default-src 'self'") && csp.contains("connect-src 'self'"));
+        assert!(csp.contains("frame-ancestors 'none'"));
+        assert_eq!(h["x-content-type-options"], "nosniff");
         assert_eq!(h["cache-control"], "no-cache");
         assert_eq!(h["etag"], concat!("\"", env!("CARGO_PKG_VERSION"), "\""));
     }

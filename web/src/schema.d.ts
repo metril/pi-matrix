@@ -41,6 +41,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the paired clients (never the tokens themselves). */
+        get: operations["list_tokens"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke one paired client by id (any token may revoke any other; its event sockets close). */
+        delete: operations["delete_token"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/capabilities": {
         parameters: {
             query?: never;
@@ -2942,6 +2976,11 @@ export interface components {
             type: string;
         };
         SshKeys: {
+            /**
+             * @description The pairing code currently shown on the panels (`POST /pair/start`); proves physical
+             *     presence. Single use.
+             */
+            code: string;
             /** @description authorized_keys text, one key per line (at most 10) */
             keys: string;
         };
@@ -3097,6 +3136,19 @@ export interface components {
             state: components["schemas"]["TimeState"];
             synced: boolean;
         };
+        /** @description A paired client as listed by `GET /auth/tokens`. Never carries the token or its hash. */
+        TokenInfo: {
+            /** Format: int64 */
+            created_unix: number;
+            /** @description Stable handle for `DELETE /auth/tokens/{id}`. */
+            id: string;
+            /**
+             * Format: int64
+             * @description Last request with this token since the app started, if any.
+             */
+            last_used_unix?: number | null;
+            name: string;
+        };
         /** @description Firmware under-voltage alarm from the `rpi_volt` hwmon. */
         UnderVoltage: {
             active: boolean;
@@ -3115,7 +3167,7 @@ export interface components {
         UpdateState: "idle" | "installing" | "unsupported";
         UpdateStatus: {
             app: components["schemas"]["ChannelStatus"];
-            /** @description Install updates nightly (app first, then OS). */
+            /** @description Install updates nightly (OS first, then app). */
             auto: boolean;
             os: components["schemas"]["ChannelStatus"];
         };
@@ -3215,6 +3267,78 @@ export interface operations {
                 content?: never;
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_tokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenInfo"][];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id from `GET /auth/tokens` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Token revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4376,7 +4500,7 @@ export interface operations {
                     "application/json": components["schemas"]["FieldError"];
                 };
             };
-            /** @description 20 wrong codes in the last hour; the current code is cancelled */
+            /** @description 20 wrong codes from this address in the last hour; the current code is cancelled */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4803,6 +4927,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description helper unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     state: {
@@ -4995,6 +5128,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description helper unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     restore: {
@@ -5096,6 +5238,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description helper unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     get_ssh_key: {
@@ -5144,6 +5295,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Wrong or expired code */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -5152,7 +5312,24 @@ export interface operations {
                     "application/json": components["schemas"]["FieldError"];
                 };
             };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description helper unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5178,6 +5355,15 @@ export interface operations {
                 content?: never;
             };
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description helper unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

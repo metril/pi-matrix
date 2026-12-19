@@ -24,6 +24,10 @@ name = "pi-matrix-fans"
 path = "src/bin/pi-matrix-fans.rs"
 
 [[bin]]
+name = "pi-matrix-helper"
+path = "src/bin/pi-matrix-helper.rs"
+
+[[bin]]
 name = "pi-matrix-panel-test"
 path = "src/bin/pi-matrix-panel-test.rs"
 required-features = ["hw"]

@@ -570,9 +570,7 @@ impl Driver {
     }
 
     fn write(&self, name: &str, content: &str) -> Result<(), String> {
-        let f = |e: std::io::Error| format!("{name}: {e}");
-        std::fs::create_dir_all(&self.paths.run_dir).map_err(f)?;
-        std::fs::write(self.paths.run_dir.join(name), content).map_err(f)
+        self.ops.run_file(&self.paths.run_dir, name, content)
     }
 
     fn run_action(&self, a: Action, cfg: &LwPtp) -> Result<(), String> {

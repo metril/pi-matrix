@@ -1,21 +1,55 @@
 [Unit]
 StartLimitIntervalSec=0
 Description=pi-matrix controller
-Wants=pi-matrix-fans.service
-After=pi-matrix-fans.service network.target
+Wants=pi-matrix-fans.service pi-matrix-helper.service
+After=pi-matrix-fans.service pi-matrix-helper.service network.target
 
 [Service]
-Type=simple
+# Starts as root only to open the panel and strip hardware and bind port 80; the app then
+# becomes user pi-matrix for good (src/privs.rs). Root operations go to pi-matrix-helper.
+Type=notify
+# app-exec must `exec` the binary so the main PID sends READY and the watchdog pings.
+NotifyAccess=all
+WatchdogSec=10s
+TimeoutStartSec=90s
 User=root
+Group=pi-matrix
 Environment=PI_MATRIX_DATA=/var/lib/pi-matrix
 Environment=PI_MATRIX_RUN=/run/pi-matrix
+Environment=PI_MATRIX_HELPER=/run/pi-matrix/helper.sock
+ExecStartPre=-/bin/chown -R pi-matrix:pi-matrix /var/lib/pi-matrix
 ExecStart=/usr/libexec/pi-matrix/app-exec pi-matrix
 ExecStopPost=/usr/libexec/pi-matrix/app-exec pi-matrix --panels-off
 CPUAffinity=0-2
 StateDirectory=pi-matrix
-StateDirectoryMode=0700
+StateDirectoryMode=0770
+RuntimeDirectory=pi-matrix
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 Restart=always
 RestartSec=1
+
+# Hardening. /data/app and /run stay read-only: installs go through the helper.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pi-matrix
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+# AF_NETLINK for interface listing; no AF_PACKET. hzeller needs realtime scheduling.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+SystemCallFilter=@system-service
+# Root only until the drop: /dev/mem (RAWIO), realtime refresh thread (NICE), the drop itself
+# (SETUID/SETGID), reading files owned by pi-matrix (DAC_OVERRIDE), port 80.
+CapabilityBoundingSet=CAP_SYS_RAWIO CAP_SYS_NICE CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target

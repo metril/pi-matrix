@@ -7,10 +7,12 @@ fn paths() -> (tempfile::TempDir, OsPaths) {
     let p = OsPaths {
         state: d.path().join("state"),
         run: d.path().join("run"),
+        run_pim: d.path().join("run-pim"),
         zoneinfo: d.path().join("zoneinfo"),
         os_release: d.path().join("os-release"),
         app: d.path().join("app"),
         app_pub: d.path().join("app.pub"),
+        staging: d.path().join("staging"),
     };
     fs::create_dir_all(p.zoneinfo.join("Europe")).unwrap();
     fs::write(p.zoneinfo.join("Europe/Berlin"), "x").unwrap();
@@ -615,7 +617,7 @@ async fn ssh_key_put_and_delete() {
         .http
         .put(&url)
         .bearer_auth(&t)
-        .json(&json!({"keys": KEY}))
+        .json(&json!({"keys": KEY, "code": s.code().await}))
         .send()
         .await
         .unwrap();

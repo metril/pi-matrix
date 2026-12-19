@@ -363,7 +363,8 @@ async fn os_install_passes_versioned_bundle_url() {
 
 #[tokio::test]
 async fn app_install_failure_is_reported_on_the_app_channel() {
-    let s = srv(true, HDR, false, 12).await;
+    // The OS release is rolled back (bad), so only the app is wanted.
+    let s = srv(true, HDR, true, 12).await;
     let t = s.token().await;
     until_latest(&s, &t).await;
     assert_eq!(
@@ -373,11 +374,8 @@ async fn app_install_failure_is_reported_on_the_app_channel() {
     for _ in 0..100 {
         let v = get(&s, &t).await;
         if v["app"]["error"].is_string() {
-            // FakeOps downloads nothing, so reading the bundle fails.
-            assert!(v["app"]["error"]
-                .as_str()
-                .unwrap()
-                .starts_with("download failed"));
+            // FakeOps downloads nothing, so the helper side finds no staged bundle.
+            assert!(v["app"]["error"].as_str().unwrap().contains("bundle"));
             assert_eq!(v["app"]["state"], "idle");
             assert_eq!(v["os"]["state"], "idle");
             assert_eq!(installs(&s), 0);
@@ -483,4 +481,15 @@ async fn failed_check_retries_then_waits() {
     let n = curl_calls(&s);
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(curl_calls(&s), n);
+}
+
+#[tokio::test]
+async fn app_install_waits_for_a_pending_os_update() {
+    let s = srv(true, HDR, false, 12).await;
+    let t = s.token().await;
+    until_latest(&s, &t).await;
+    let r = post(&s, &t, Some(json!({"target": "app"}))).await;
+    assert_eq!(r.status(), 409);
+    assert!(r.text().await.unwrap().contains("OS update"));
+    assert_eq!(installs(&s), 0);
 }

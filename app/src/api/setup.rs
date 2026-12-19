@@ -1,6 +1,7 @@
 //! First-run setup: the open setup endpoint and page, the setup screen watcher, captive
 //! redirect and the SSH key routes. Secrets (code, psk, request body) are never logged.
 
+use super::auth::LocalAddr;
 use super::auth::{lock, random_bytes};
 use super::{ApiError, Body, ErrorBody, Shared};
 use crate::models::{Content, FieldError, Rgb};
@@ -9,7 +10,7 @@ use crate::system::{
     NetworkStatus, SetupAp, SetupRequest, SshStatus,
 };
 use axum::body::Bytes;
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -165,7 +166,8 @@ fn authorize(c: &Shared, h: &HeaderMap, code: Option<&str>) -> Result<(), ApiErr
         (status = 401, body = ErrorBody, description = "Not in setup mode and no valid token"),
         (status = 403, body = ErrorBody, description = "Wrong code; 5 wrong codes make a new one"),
         (status = 429, body = ErrorBody, description = "20 wrong codes in the last hour"),
-        (status = 422, body = FieldError)))]
+        (status = 422, body = FieldError),
+        (status = 503, body = ErrorBody, description = "helper unavailable")))]
 pub async fn post_setup(
     State(c): State<Shared>,
     h: HeaderMap,
@@ -195,6 +197,7 @@ pub async fn post_setup(
         .and_then(serde_json::from_value)
         .map_err(|_| ApiError::Field(FieldError::new("body", "invalid JSON body")))?;
     r.validate(&c.cfg.os).map_err(ApiError::Field)?;
+    need_helper(&c)?;
     {
         // The code is single use in effect: a fresh one follows every accepted request.
         let mut st = lock(&c.setup.0);
@@ -225,22 +228,44 @@ pub async fn post_setup(
 pub struct SshKeys {
     /// authorized_keys text, one key per line (at most 10)
     pub keys: String,
+    /// The pairing code currently shown on the panels (`POST /pair/start`); proves physical
+    /// presence. Single use.
+    pub code: String,
+}
+
+/// 503 while the root helper cannot be reached; privileged operations never run any other way.
+pub(super) fn need_helper(c: &Shared) -> Result<(), ApiError> {
+    if c.cfg.ops.available() {
+        Ok(())
+    } else {
+        Err(helper_down())
+    }
+}
+
+fn helper_down() -> ApiError {
+    ApiError::StatusMsg(StatusCode::SERVICE_UNAVAILABLE, "helper unavailable".into())
 }
 
 #[utoipa::path(put, path = "/system/ssh-key", tag = "system", security(("bearer" = [])),
     request_body = SshKeys,
-    responses((status = 204), (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
+    responses((status = 204), (status = 403, body = ErrorBody, description = "Wrong or expired code"),
+        (status = 422, body = FieldError), (status = 429, body = ErrorBody),
+        (status = 500, body = ErrorBody), (status = 503, body = ErrorBody, description = "helper unavailable")))]
 pub async fn put_ssh_key(
     State(c): State<Shared>,
+    ConnectInfo(addr): ConnectInfo<LocalAddr>,
     Body(k): Body<SshKeys>,
 ) -> Result<StatusCode, ApiError> {
     validate_ssh_keys(&k.keys).map_err(ApiError::Field)?;
+    need_helper(&c)?;
+    c.pairing.consume(&c.state, &k.code, addr.1.ip())?;
     ssh(c, Some(k.keys)).await
 }
 
 #[utoipa::path(delete, path = "/system/ssh-key", tag = "system", security(("bearer" = [])),
-    responses((status = 204), (status = 500, body = ErrorBody)))]
+    responses((status = 204), (status = 500, body = ErrorBody), (status = 503, body = ErrorBody, description = "helper unavailable")))]
 pub async fn delete_ssh_key(State(c): State<Shared>) -> Result<StatusCode, ApiError> {
+    need_helper(&c)?;
     ssh(c, None).await
 }
 
@@ -249,6 +274,7 @@ async fn ssh(c: Shared, keys: Option<String>) -> Result<StatusCode, ApiError> {
         .await
     {
         Ok(Ok(())) => Ok(StatusCode::NO_CONTENT),
+        Ok(Err(e)) if e.starts_with(crate::helper::UNAVAILABLE) => Err(helper_down()),
         Ok(Err(e)) => Err(ApiError::Server(e)),
         Err(e) => Err(ApiError::Server(e.to_string())),
     }

@@ -220,6 +220,13 @@ pub fn run_daemon(
     });
     let _ = std::fs::remove_file(&cfg.socket);
     let listener = UnixListener::bind(&cfg.socket)?;
+    // The app runs as `pi-matrix` and connects here. Without that group (tests, dev) the
+    // socket keeps the creating user's access only.
+    if crate::privs::group_gid("pi-matrix").is_some() {
+        if let Err(e) = crate::privs::share_socket(&cfg.socket, "pi-matrix") {
+            eprintln!("fans: socket: {e}");
+        }
+    }
     listener.set_nonblocking(true)?;
     let acceptor = {
         let (sh, d, st) = (shared.clone(), cfg.data_dir.clone(), stop.clone());
