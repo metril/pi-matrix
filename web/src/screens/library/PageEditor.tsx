@@ -1,4 +1,4 @@
-import { useContext, useState } from 'preact/hooks';
+import { useContext, useEffect, useState } from 'preact/hooks';
 import { client } from '../../lib/api';
 import { Button, Group, Row, Select, Slider, TextField, Textarea, Toggle } from '../../components/controls';
 import { ColourPicker } from '../../components/ColourPicker';
@@ -8,7 +8,7 @@ import { MediaPicker } from '../../components/MediaPicker';
 import { Skeleton } from '../../components/misc';
 import { errorText, referrerText } from '../../lib/copy';
 import { DURATION, emptyPage, isFieldError, NAME_MAX, PAGE_TYPES, samePage, uniqueId, validatePage, withPoints, type FieldError, type Page, type PageType } from '../../lib/forms';
-import { nameMaps, patchPages, useLibrary } from '../../lib/library';
+import { fetchPage, nameMaps, patchPages, useLibrary } from '../../lib/library';
 import { putPanel } from '../../lib/panel';
 import { href } from '../../lib/router';
 import { AppCtx, fieldMsg, unmatchedMsg, useUnitName } from '../../lib/store';
@@ -146,9 +146,20 @@ export function PageForm({ saved: saved0, existing, onSaved, onClose }: FP) {
 
 export function PageEditor({ id }: { id: string }) {
   const lib = useLibrary(['pages', 'playlists']);
+  // The list is cached per library revision and live data patches do not bump it, so the
+  // page itself is read fresh when the editor opens (falling back to the list's copy).
+  const [fresh, setFresh] = useState<{ id: string; page: Page | undefined } | null>(null);
+  useEffect(() => {
+    if (id === 'new') return;
+    let live = true;
+    void fetchPage(id).then((page) => { if (live) setFresh({ id, page }); });
+    return () => { live = false; };
+  }, [id]);
   if (!lib.pages) return lib.error ? <p class="help">Couldn't load pages. <button type="button" class="btn ghost" onClick={lib.reload}>Retry</button></p> : <Skeleton rows={4} />;
   const existing = lib.pages.map((p) => p.id);
-  const cur = id === 'new' ? null : lib.pages.find((p) => p.id === id);
+  const listed = id === 'new' ? null : lib.pages.find((p) => p.id === id);
+  if (listed && fresh?.id !== id) return <Skeleton rows={4} />;
+  const cur = listed && fresh?.page ? fresh.page : listed;
   if (cur === undefined) return <p class="help">Page not found. <a href={list}>Back to pages</a></p>;
   return <PageForm key={id} saved={cur} existing={existing} onSaved={lib.reload} onClose={() => { location.hash = list; }} />;
 }

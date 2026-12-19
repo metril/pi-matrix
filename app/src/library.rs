@@ -333,8 +333,35 @@ pub fn validate_library(l: &Library, media_exists: &dyn Fn(&str) -> bool) -> Res
 
 struct Inner {
     lib: Arc<Library>,
+    /// The library as last loaded or committed (live data patches do not touch it).
+    saved: Arc<Library>,
     revision: u64,
-    dirty: bool,
+}
+
+/// The live-patchable data of a page: `(text, value, percent, points)` as one comparable value.
+fn data_of(k: &PageKind) -> Option<PageData> {
+    let mut d = PageData::default();
+    match k {
+        PageKind::Text { text, .. } => d.text = Some(text.clone()),
+        PageKind::Icon { text, .. } => d.text = text.clone(),
+        PageKind::Value { value, .. } => d.value = Some(value.clone()),
+        PageKind::Progress { percent, .. } => d.percent = Some(*percent),
+        PageKind::Graph { points, .. } => d.points = Some(points.clone()),
+        PageKind::Image { .. } | PageKind::Clock { .. } => return None,
+    }
+    Some(d)
+}
+
+/// Copies `from`'s live data into `to` (same page type only).
+fn copy_data(to: &mut PageKind, from: &PageKind) {
+    match (to, from) {
+        (PageKind::Text { text: a, .. }, PageKind::Text { text: b, .. }) => a.clone_from(b),
+        (PageKind::Icon { text: a, .. }, PageKind::Icon { text: b, .. }) => a.clone_from(b),
+        (PageKind::Value { value: a, .. }, PageKind::Value { value: b, .. }) => a.clone_from(b),
+        (PageKind::Progress { percent: a, .. }, PageKind::Progress { percent: b, .. }) => *a = *b,
+        (PageKind::Graph { points: a, .. }, PageKind::Graph { points: b, .. }) => a.clone_from(b),
+        _ => {}
+    }
 }
 
 pub struct LibraryStore {
@@ -373,9 +400,9 @@ impl LibraryStore {
             dir: dir.to_path_buf(),
             write: Mutex::new(()),
             inner: Mutex::new(Inner {
+                saved: Arc::new(lib.clone()),
                 lib: Arc::new(lib),
                 revision: 0,
-                dirty: false,
             }),
         }
     }
@@ -394,13 +421,10 @@ impl LibraryStore {
     }
 
     /// Apply `f` to a copy, persist atomically, then publish. `inner` is not held
-    /// across the write; a `patch_data` landing meanwhile is carried over and stays dirty.
+    /// across the write; a `patch_data` landing meanwhile is carried over.
     fn commit(&self, f: impl FnOnce(&mut Library) -> Result<(), LibError>) -> Result<(), LibError> {
         let _w = lock(&self.write);
-        let (base, rev) = {
-            let g = lock(&self.inner);
-            (g.lib.clone(), g.revision)
-        };
+        let base = lock(&self.inner).lib.clone();
         let mut next = (*base).clone();
         f(&mut next)?;
         write_json_atomic(&self.dir, FILE, &next).map_err(|e| {
@@ -408,8 +432,8 @@ impl LibraryStore {
             LibError::Io(e.to_string())
         })?;
         let mut g = lock(&self.inner);
-        let mut dirty = false;
-        if g.revision != rev {
+        g.saved = Arc::new(next.clone());
+        if !Arc::ptr_eq(&g.lib, &base) {
             // Keep pages patched during the write, unless this commit changed them too.
             for cur in &g.lib.pages {
                 let old = base.pages.iter().find(|p| p.id == cur.id);
@@ -417,7 +441,6 @@ impl LibraryStore {
                     if let Some(slot) = next.pages.iter_mut().find(|p| p.id == cur.id) {
                         if Some(&*slot) == old {
                             *slot = cur.clone();
-                            dirty = true;
                         }
                     }
                 }
@@ -425,15 +448,26 @@ impl LibraryStore {
         }
         g.lib = Arc::new(next);
         g.revision += 1;
-        g.dirty = dirty;
         Ok(())
     }
 
+    /// A PUT whose data fields equal the last saved ones (an editor echoing what it loaded)
+    /// keeps the page's current live data; data that differs from the saved data is taken.
     pub fn put_page(
         &self,
-        page: Page,
+        mut page: Page,
         media_exists: &dyn Fn(&str) -> bool,
     ) -> Result<(), LibError> {
+        {
+            let g = lock(&self.inner);
+            let find = |l: &Library| l.pages.iter().find(|p| p.id == page.id).cloned();
+            if let (Some(live), Some(saved)) = (find(&g.lib), find(&g.saved)) {
+                let sent = data_of(&page.kind);
+                if sent.is_some() && sent == data_of(&saved.kind) {
+                    copy_data(&mut page.kind, &live.kind);
+                }
+            }
+        }
         validate_page(&page, media_exists)?;
         self.commit(|lib| {
             match lib.pages.iter().position(|p| p.id == page.id) {
@@ -489,7 +523,7 @@ impl LibraryStore {
         })
     }
 
-    /// Update live data in memory only; call `flush` to persist.
+    /// Update live data in memory only (no revision bump, event or write).
     pub fn patch_data(&self, id: &str, data: PageData) -> Result<Page, LibError> {
         let mut g = lock(&self.inner);
         let mut page = g
@@ -533,28 +567,10 @@ impl LibraryStore {
         if let Some(slot) = next.pages.iter_mut().find(|p| p.id == id) {
             *slot = page.clone();
         }
+        // RAM only: no revision bump, no library event, no SD write. The next structural
+        // commit saves the then-current values; a restart before that restores the last saved ones.
         g.lib = Arc::new(next);
-        g.revision += 1;
-        g.dirty = true;
         Ok(page)
-    }
-
-    /// Persist pending `patch_data` changes.
-    pub fn flush(&self) -> Result<(), LibError> {
-        let _w = lock(&self.write);
-        let (lib, rev) = {
-            let g = lock(&self.inner);
-            if !g.dirty {
-                return Ok(());
-            }
-            (g.lib.clone(), g.revision)
-        };
-        write_json_atomic(&self.dir, FILE, &*lib).map_err(|e| LibError::Io(e.to_string()))?;
-        let mut g = lock(&self.inner);
-        if g.revision == rev {
-            g.dirty = false;
-        }
-        Ok(())
     }
 }
 
@@ -780,20 +796,50 @@ mod tests {
     }
 
     #[test]
-    fn patch_not_written_until_flush() {
+    fn patch_is_ram_only() {
         let (d, s) = store();
         s.put_page(progress(1.0), &any).unwrap();
         let f = d.path().join(FILE);
         let before = fs::read(&f).unwrap();
+        let rev = s.revision();
         let data = PageData {
             percent: Some(50.0),
             ..Default::default()
         };
         s.patch_data("p", data).unwrap();
+        assert_eq!(s.revision(), rev);
         assert_eq!(fs::read(&f).unwrap(), before);
-        s.flush().unwrap();
+        assert!(
+            matches!(s.get().pages[0].kind, PageKind::Progress { percent, .. } if percent == 50.0)
+        );
+        // A structural change bumps the revision and saves the current values.
+        s.put_page(text("a"), &any).unwrap();
+        assert_eq!(s.revision(), rev + 1);
         assert_ne!(fs::read(&f).unwrap(), before);
-        assert!(!d.path().join("library.json.tmp").exists());
+    }
+
+    #[test]
+    fn put_keeps_live_data_unless_data_was_edited() {
+        let (_d, s) = store();
+        s.put_page(progress(1.0), &any).unwrap();
+        let live = PageData {
+            percent: Some(50.0),
+            ..Default::default()
+        };
+        s.patch_data("p", live).unwrap();
+        let pct = |s: &LibraryStore| match s.get().pages[0].kind {
+            PageKind::Progress { percent, .. } => percent,
+            _ => unreachable!(),
+        };
+        // A stale copy (saved data) with a new name: the name changes, live data stays.
+        let mut renamed = progress(1.0);
+        renamed.name = "renamed".into();
+        s.put_page(renamed, &any).unwrap();
+        assert_eq!(s.get().pages[0].name, "renamed");
+        assert_eq!(pct(&s), 50.0);
+        // The commit saved 50, so now 50 is the baseline; an edited value is taken.
+        s.put_page(progress(70.0), &any).unwrap();
+        assert_eq!(pct(&s), 70.0);
     }
 
     #[test]
@@ -845,36 +891,6 @@ mod tests {
             s.put_playlist(pl(&format!("l{i}"), &["a"])).unwrap();
         }
         assert_eq!(s.put_playlist(pl("x", &["a"])).unwrap_err(), LibError::Full);
-    }
-
-    #[test]
-    fn patch_during_flush_stays_dirty_and_commit_keeps_patch() {
-        let (d, s) = store();
-        s.put_page(progress(1.0), &any).unwrap();
-        let pr = |v| PageData {
-            percent: Some(v),
-            ..Default::default()
-        };
-        s.patch_data("p", pr(2.0)).unwrap();
-        // Emulate a patch landing after flush took its snapshot.
-        let (lib, rev) = {
-            let g = lock(&s.inner);
-            (g.lib.clone(), g.revision)
-        };
-        s.patch_data("p", pr(3.0)).unwrap();
-        write_json_atomic(&s.dir, FILE, &*lib).unwrap();
-        let mut g = lock(&s.inner);
-        if g.revision == rev {
-            g.dirty = false;
-        }
-        assert!(g.dirty);
-        drop(g);
-        s.flush().unwrap();
-        assert!(!lock(&s.inner).dirty);
-        let again = LibraryStore::open(d.path());
-        assert!(
-            matches!(again.get().pages[0].kind, PageKind::Progress { percent, .. } if percent == 3.0)
-        );
     }
 
     #[test]

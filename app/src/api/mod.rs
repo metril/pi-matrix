@@ -196,7 +196,7 @@ impl Modify for Security {
         events::events, routes::licenses, routes::reboot, routes::shutdown, update::get_update, update::post_update, update::put_update,
         setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key,
         setup::get_ssh_key, setup::get_network,
-        library::list_pages, library::put_page, library::patch_page_data, library::delete_page,
+        library::list_pages, library::get_page, library::put_page, library::patch_page_data, library::delete_page,
         library::list_playlists, library::put_playlist, library::delete_playlist,
         media::list_media, media::upload_media, media::get_media, media::delete_media,
         notify::list, notify::post, notify::dismiss, notify::clear,
@@ -282,7 +282,9 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         .route("/pages", get(library::list_pages))
         .route(
             "/pages/{id}",
-            put(library::put_page).delete(library::delete_page),
+            get(library::get_page)
+                .put(library::put_page)
+                .delete(library::delete_page),
         )
         .route("/pages/{id}/data", patch(library::patch_page_data))
         .route("/playlists", get(library::list_playlists))
