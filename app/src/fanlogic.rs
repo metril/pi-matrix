@@ -24,25 +24,32 @@ pub fn rpm_from(pulses: u64, secs: f64) -> u32 {
     (pulses as f64 / secs * 30.0).round() as u32
 }
 
-/// RPM is averaged over this many seconds of pulses (like ESPHome `pulse_counter` at 10 s).
+/// Default RPM averaging window (like ESPHome `pulse_counter` at 10 s); `telemetry.fans.rpm_window_s`.
 pub const RPM_WINDOW: Duration = Duration::from_secs(10);
 
-/// Rolling pulse count: rpm over the last `RPM_WINDOW` (shorter right after start).
+/// Rolling pulse count: rpm over the last `window` (shorter right after start).
 pub struct RpmWindow {
     samples: std::collections::VecDeque<(Instant, u64)>,
+    window: Duration,
 }
 
 impl RpmWindow {
     pub fn new(now: Instant, pulses: u64) -> Self {
         Self {
             samples: [(now, pulses)].into(),
+            window: RPM_WINDOW,
         }
+    }
+
+    /// Change the window; takes effect on the next push.
+    pub fn set_window(&mut self, window: Duration) {
+        self.window = window;
     }
 
     pub fn push(&mut self, now: Instant, pulses: u64) -> u32 {
         self.samples.push_back((now, pulses));
         // Keep the newest sample at or before the window start as the baseline.
-        while self.samples.len() > 2 && now.duration_since(self.samples[1].0) >= RPM_WINDOW {
+        while self.samples.len() > 2 && now.duration_since(self.samples[1].0) >= self.window {
             self.samples.pop_front();
         }
         let (t0, p0) = self.samples[0];
@@ -200,6 +207,21 @@ mod tests {
         assert_eq!(last, 1515); // 505 pulses in 10 s
                                 // Speed doubles: the oldest second drops out, the new one counts.
         assert_eq!(w.push(t0 + s(11), p + 100), 1665); // 555 pulses in 10 s
+    }
+
+    #[test]
+    fn rpm_window_can_change_live() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut w = RpmWindow::new(t0, 0);
+        w.set_window(s(4));
+        // 50 pulses/s for 8 s, then a fast second: a 4 s window sees it much more.
+        for k in 1..=8u64 {
+            w.push(t0 + s(k), k * 50);
+        }
+        assert_eq!(w.push(t0 + s(9), 450 + 100), 2250); // 300 pulses in 4 s
+        w.set_window(s(60));
+        assert_eq!(w.push(t0 + s(10), 600), rpm_from(350, 5.0)); // history kept so far
     }
 
     #[test]

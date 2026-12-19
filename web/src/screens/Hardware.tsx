@@ -12,6 +12,7 @@ import { fmtAmps, fmtLoad, fmtPct, fmtUptime, TS } from '../lib/format';
 import { putPanel } from '../lib/panel';
 import { capWarning, withGain } from '../lib/system';
 import { AppCtx, createStore, fieldMsg, tempHistory, throttledHistory, useApp, useUnitName, type FieldError } from '../lib/store';
+import { TFIELDS, telemetryBody, telemetryForm, type Telemetry } from '../lib/telemetry';
 import type { components } from '../schema.d.ts';
 
 type FanSettings = components['schemas']['FanSettings'];
@@ -30,19 +31,20 @@ const PFIELDS: [keyof PowerSettings, string][] = [
   ['pi_reserve_a', 'Pi reserve (A)'],
   ['strip_ma_per_led', 'Strip current per LED (mA)'],
 ];
-const DEFAULT_CURVE: [number, number][] = [[0, 0.1], [25, 0.5], [50, 0.85], [68, 1.15], [85, 1.4], [100, 1.7]];
 const toRows = (c: PowerSettings['panel_curve']): string[][] => (c ?? []).map((p) => [String(p.brightness_pct), String(p.amps)]);
 
 type St = ReturnType<typeof createStore>;
-async function sendPower(st: St, name: string, body: PowerSettings, done: string): Promise<{ ok?: true; err?: unknown }> {
+type Res<T> = Promise<{ data?: T; error?: unknown; response: Response }>;
+async function sendPut<T>(st: St, name: string, call: Res<T>, ok: (d: T) => void, done: string): Promise<{ ok?: true; err?: unknown }> {
   try {
-    const r = await client.PUT('/power', { body });
-    if (r.data) { st.apply({ type: 'power_settings', data: r.data }); st.set({ toast: done }); return { ok: true }; }
+    const r = await call;
+    if (r.data) { ok(r.data); if (done) st.set({ toast: done }); return { ok: true }; }
     if (r.response.status === 422) return { err: r.error };
     st.set({ toast: errorText('generic', r.response.status, name) });
   } catch { st.set({ toast: errorText('generic', 'network', name) }); }
   return {};
 }
+const sendPower = (st: St, name: string, body: PowerSettings, done: string) => sendPut(st, name, client.PUT('/power', { body }), (data) => st.apply({ type: 'power_settings', data }), done);
 
 function Panels({ ps }: { ps: PowerSettings }) {
   const st = useContext(AppCtx);
@@ -70,13 +72,12 @@ function Panels({ ps }: { ps: PowerSettings }) {
           {warn && <div class="alert warn mt12"><IconWarning /><p>{warn}</p></div>}
         </div>
         <Row label="Panel auto-recovery"><Toggle label="Panel auto-recovery" checked={ps.panel_reinit} pending={busy} onChange={(on) => { setBusy(true); void sendPower(st, name, { ...ps, panel_reinit: on }, on ? 'Auto-recovery on' : 'Auto-recovery off').then(() => setBusy(false)); }} /></Row>
-        <div class="pad"><p class="help">Re-sends panel settings every 60 s so a panel that drops out comes back by itself.</p></div>
+        <div class="pad"><p class="help">Re-sends panel settings every 60 s to revive a dropped panel.</p></div>
       </Group>
       <Fold title="White balance" onReset={() => void putPanel(st, { white_balance: [1, 1, 1] })}>
         {['Red', 'Green', 'Blue'].map((c, i) => (
           <Slider key={c} label={c} unit="%" min={50} max={100} value={Math.round(gains[i] * 100)} onInput={() => {}} onCommit={(v) => void commitWb(i, v)} />
         ))}
-        <p class="help">Evens out colour differences between panel batches.</p>
       </Fold>
     </>
   );
@@ -104,13 +105,11 @@ function PowerBudget({ ps, top }: { ps: PowerSettings; top: ComponentChildren })
     const body = { ...ps } as PowerSettings;
     for (const [k] of PFIELDS) {
       const n = Number(cur(k));
-      const min = k === 'lead_budget_a';
-      if (!Number.isFinite(n) || (min ? n <= 0 : n < 0)) { setErr({ field: k, message: min ? 'Enter a number above 0.' : 'Enter 0 or more.' }); return; }
+      if (cur(k).trim() === '' || !Number.isFinite(n)) { setErr({ field: k, message: 'Enter a number.' }); return; }
       (body[k] as number) = n;
     }
-    if (body.j1_budget_a <= body.pi_reserve_a) { setErr({ field: 'j1_budget_a', message: 'Must be more than the Pi reserve.' }); return; }
     const pts = curve.map(([b, a]) => ({ brightness_pct: Number(b), amps: Number(a) }));
-    if (curve.some(([b, a]) => b.trim() === '' || a.trim() === '' || !Number.isFinite(Number(b)) || !Number.isFinite(Number(a)))) { setErr({ field: 'panel_curve', message: 'Enter a number in every cell.' }); return; }
+    if (curve.flat().some((c) => c.trim() === '' || isNaN(+c))) { setErr({ field: 'panel_curve', message: 'Enter a number in every cell.' }); return; }
     body.panel_curve = pts;
     await send(body, 'Power budget saved');
   };
@@ -130,7 +129,7 @@ function PowerBudget({ ps, top }: { ps: PowerSettings; top: ComponentChildren })
         </div>
       </Group>
       <Fold title="Power budget (advanced)">
-        <p class="help">Change only if the wiring differs from the case build. The curve is the panel current at full white, measured per brightness; points must rise in brightness and not fall in amps.</p>
+        <p class="help">Change only if the wiring differs from the case build. Curve: panel current at full white per brightness; both columns must rise.</p>
         {curve.map(([b, a], i) => (
           <div key={i} class="row">
             <TextField label="Brightness (%)" type="number" inputMode="decimal" step="any" value={b} onInput={(e) => setCell(i, 0, (e.currentTarget as HTMLInputElement).value)} />
@@ -141,7 +140,7 @@ function PowerBudget({ ps, top }: { ps: PowerSettings; top: ComponentChildren })
         {fieldMsg(err, 'panel_curve') && <p class="errmsg" role="alert">{fieldMsg(err, 'panel_curve')}</p>}
         <div class="acts">
           <Button kind="secondary" onClick={() => setRows([...curve, ['', '']])}>Add point</Button>
-          <Button kind="secondary" onClick={() => setRows(toRows(DEFAULT_CURVE.map(([b, a]) => ({ brightness_pct: b, amps: a }))))}>Reset to measured defaults</Button>
+          <Button kind="secondary" onClick={() => void send({ ...ps, panel_curve: null as never }, 'Curve reset')}>Reset to measured defaults</Button>
         </div>
         {PFIELDS.map(([k, label]) => (
           <TextField key={k} label={label} type="number" inputMode="decimal" step="any" value={cur(k)} error={fieldMsg(err, k)} onInput={(e) => setVals({ ...vals, [k]: (e.currentTarget as HTMLInputElement).value })} />
@@ -150,6 +149,34 @@ function PowerBudget({ ps, top }: { ps: PowerSettings; top: ComponentChildren })
         <Button kind="primary" class="mt12" busy={busy} onClick={() => void save()}>Save power budget</Button>
       </Fold>
     </>
+  );
+}
+
+function Reporting() {
+  const st = useContext(AppCtx);
+  const name = useUnitName();
+  const [vals, setVals] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+  const fill = (d: Telemetry) => setVals(telemetryForm(d));
+  useEffect(() => { void client.GET('/telemetry').then((r) => r.data && fill(r.data)).catch(() => {}); }, []);
+  const save = async () => {
+    const r = telemetryBody(vals);
+    if (!('body' in r)) { setErr(r); return; }
+    setBusy(true);
+    setErr(null);
+    const p = await sendPut(st, name, client.PUT('/telemetry', { body: r.body }), fill, 'Saved');
+    if (p.err) setErr(p.err);
+    setBusy(false);
+  };
+  return (
+    <Fold title="Reporting (advanced)">
+      <p class="help">Sent when a reading moves this far, or at the heartbeat.</p>
+      {TFIELDS.map(([path, label]) => (
+        <TextField key={path} label={label} type="number" inputMode="decimal" step="any" value={vals[path] ?? ''} error={fieldMsg(err, path)} onInput={(e) => setVals({ ...vals, [path]: (e.currentTarget as HTMLInputElement).value })} />
+      ))}
+      <Button kind="primary" class="mt12" busy={busy} onClick={() => void save()}>Save reporting</Button>
+    </Fold>
   );
 }
 
@@ -182,12 +209,9 @@ export function Hardware() {
   const { power, power_settings: ps } = full;
 
   const put = async (i: number, body: FanSettings): Promise<boolean> => {
-    try {
-      const r = await client.PUT('/fans/{n}', { params: { path: { n: i + 1 } }, body });
-      if (r.data) { setFanSet((s) => { const c = s.slice(); c[i] = r.data!; return c; }); return true; }
-      st.set({ toast: r.response.status === 422 ? errorText('generic', 422, name) : errorText('generic', r.response.status, name) });
-    } catch { st.set({ toast: errorText('generic', 'network', name) }); }
-    return false;
+    const r = await sendPut(st, name, client.PUT('/fans/{n}', { params: { path: { n: i + 1 } }, body }), (d) => setFanSet((s) => { const c = s.slice(); c[i] = d; return c; }), '');
+    if (r.err) st.set({ toast: errorText('generic', 422, name) });
+    return !!r.ok;
   };
   const save = (i: number) => async (s: FanSettings, what: 'curve' | 'mode') => {
     const ok = await put(i, s);
@@ -210,7 +234,7 @@ export function Hardware() {
   return (
     <div class="health">
       <h1 class="title">Hardware</h1>
-      {stats.under_voltage_now && <div class="alert" role="alert"><IconBolt /><p>Under-voltage now. The supply is too weak; panels may flicker and the Pi slows down. Use a 5{TS}V supply rated for the case.</p></div>}
+      {stats.under_voltage_now && <div class="alert" role="alert"><IconBolt /><p>Under-voltage now. The supply is too weak; panels may flicker and the Pi slows down.</p></div>}
       {stats.throttled_now && <div class="alert warn" role="alert"><IconWarning /><p>Throttling now. {name} is slowing its CPU to stay cool or safe.</p></div>}
       {faulty.map((n) => <div key={n} class="alert" role="alert"><IconFan /><p>Fan {n} isn't spinning. Check its cable.</p></div>)}
 
@@ -222,7 +246,6 @@ export function Hardware() {
         <StatTile icon={<IconMemory size={14} />} label="Memory" value={Math.round(stats.mem_used_pct)} unit="%" />
         <StatTile icon={<IconDisk size={14} />} label="Disk" value={Math.round(stats.disk_used_pct)} unit="%" level={stats.disk_used_pct >= 85 ? 'warn' : undefined} reason="Almost full" />
         <StatTile icon={<IconClock size={14} />} label="Uptime" value={fmtUptime(stats.uptime_s)} />
-        <StatTile icon={<IconBolt size={14} />} label="Core voltage" value={stats.core_volts == null ? null : stats.core_volts.toFixed(2)} unit="V" note="Set by firmware, not measured" />
       </div>
 
       <Panels ps={ps} />
@@ -244,6 +267,8 @@ export function Hardware() {
         {stats.undervoltage && <p class="help">{stats.undervoltage.active ? 'Supply dip in progress.' : `Supply dips since start: ${stats.undervoltage.count}.`}</p>}
         <p class="help">{!ps.limiter_enabled ? 'Limiter off: brightness is not reduced' : power.scale < 1 ? `Dimmed to ${fmtPct(power.scale * 100)} to stay within the power budget` : 'Full brightness'}</p>
       </>} />
+
+      <Reporting />
 
       <Group title="Since boot">
         <div class="pad">
