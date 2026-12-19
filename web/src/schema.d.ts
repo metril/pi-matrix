@@ -3239,7 +3239,7 @@ export interface operations {
                     "application/json": components["schemas"]["FieldError"];
                 };
             };
-            /** @description More than 30 challenges in a minute */
+            /** @description More than 30 challenges in a minute from this address */
             429: {
                 headers: {
                     [name: string]: unknown;
