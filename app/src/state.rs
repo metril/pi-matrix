@@ -1577,6 +1577,64 @@ mod tests {
     }
 
     #[test]
+    fn fan_hysteresis_defaults_validates_patches_and_reaches_daemon() {
+        let d = tempfile::tempdir().unwrap();
+        let sock = d.path().join("f.sock");
+        let seen = fake_daemon(&sock);
+        let data = d.path().join("data");
+        fs::create_dir_all(&data).unwrap();
+        let s = AppState::new(
+            SettingsStore::open(&data),
+            FanClient::connect(&sock, Duration::from_millis(20)),
+            StatsReader::new(d.path().join("root"), data.clone()),
+            LibraryStore::open(&data),
+            MediaStore::open(&data),
+        );
+        let end = Instant::now() + Duration::from_secs(5);
+        while s.fans.connected_epoch() == 0 {
+            assert!(Instant::now() < end, "no connect");
+            sleep(Duration::from_millis(5));
+        }
+        assert_eq!(FanSettings::default().hysteresis_c, 2.0);
+        let f = s
+            .patch_fan(0, serde_json::json!({"hysteresis_c": 5.5}))
+            .unwrap();
+        assert_eq!(f.hysteresis_c, 5.5);
+        // Other fields are untouched by a merge patch, and the other fan keeps its value.
+        assert_eq!(f.curve, FanSettings::default().curve);
+        assert_eq!(s.settings.get().fans[1].hysteresis_c, 2.0);
+        let end = Instant::now() + Duration::from_secs(5);
+        while !lock(&seen)
+            .iter()
+            .any(|l| l.contains(r#""hysteresis_c":5.5"#))
+        {
+            assert!(Instant::now() < end, "never sent: {:?}", lock(&seen));
+            sleep(Duration::from_millis(5));
+        }
+        // A curve-only patch keeps it; 0 and 10 are valid; out of range changes nothing.
+        let f = s
+            .patch_fan(0, serde_json::json!({"mode": {"mode": "auto"}}))
+            .unwrap();
+        assert_eq!(f.hysteresis_c, 5.5);
+        for ok in [0.0, 10.0] {
+            let f = s
+                .patch_fan(0, serde_json::json!({"hysteresis_c": ok}))
+                .unwrap();
+            assert_eq!(f.hysteresis_c, ok as f32);
+        }
+        for bad in [-0.1, 10.1] {
+            assert!(s
+                .patch_fan(0, serde_json::json!({"hysteresis_c": bad}))
+                .is_err());
+        }
+        assert_eq!(s.settings.get().fans[0].hysteresis_c, 10.0);
+        let f = s
+            .patch_fan(0, serde_json::json!({"hysteresis_c": null}))
+            .unwrap();
+        assert_eq!(f.hysteresis_c, 2.0);
+    }
+
+    #[test]
     fn telemetry_defaults_validation_and_patch() {
         let d = TelemetrySettings::default();
         assert_eq!(

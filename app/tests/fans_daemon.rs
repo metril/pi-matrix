@@ -261,3 +261,106 @@ fn oversized_line_drops_connection_only() {
     let c2 = client(d.path());
     wait_for("second client", || status(&c2).is_some());
 }
+
+fn set_temp(dir: &Path, mc: u32) {
+    let f = dir.join("root/sys/class/thermal/thermal_zone0/temp");
+    let tmp = f.with_extension("tmp");
+    std::fs::write(&tmp, format!("{mc}\n")).unwrap();
+    std::fs::rename(tmp, f).unwrap();
+}
+
+fn auto(h: f32) -> FanSettings {
+    FanSettings {
+        hysteresis_c: h,
+        ..Default::default()
+    }
+}
+
+/// Wait for two further ticks of the control loop and return the fan 1 tenths.
+fn settled(dm: &Daemon) -> u8 {
+    let n = dm.io.ticks(0);
+    wait_for("ticks", || dm.io.ticks(0) >= n + 3);
+    dm.io.last_tenths(0)
+}
+
+#[test]
+fn hysteresis_holds_jitter_rises_at_once_and_falls_past_margin() {
+    let d = tempfile::tempdir().unwrap();
+    // Default curve 40 C 30 %, 55 C 50 %, 70 C 100 %; hysteresis 2 C.
+    let dm = Daemon::start(d.path(), 41_000, Duration::from_secs(10));
+    wait_for("40%", || dm.io.last_tenths(0) == 4);
+    // Jitter across the 30/40 boundary never flips.
+    for mc in [40_000, 39_500, 41_500, 40_000, 39_000] {
+        set_temp(d.path(), mc);
+        assert_eq!(settled(&dm), 4, "{mc}");
+    }
+    // A rise is immediate.
+    set_temp(d.path(), 48_000);
+    wait_for("50%", || dm.io.last_tenths(0) == 5);
+    // A fall waits for the margin: at 46 C the raw curve is 40 %, the held value 50 %.
+    set_temp(d.path(), 46_000);
+    assert_eq!(settled(&dm), 5);
+    // Well below, it steps down to the curve at temp + hysteresis, not below.
+    set_temp(d.path(), 38_000);
+    wait_for("30%", || dm.io.last_tenths(0) == 3);
+}
+
+#[test]
+fn zero_hysteresis_is_the_plain_curve_and_applies_live() {
+    let d = tempfile::tempdir().unwrap();
+    let dm = Daemon::start(d.path(), 41_000, Duration::from_secs(10));
+    let c = client(d.path());
+    wait_for("connect", || status(&c).is_some());
+    wait_for("40%", || dm.io.last_tenths(0) == 4);
+    set_temp(d.path(), 40_000);
+    assert_eq!(settled(&dm), 4, "held by the default 2 C");
+    // Pushing 0 takes effect on the running daemon: the held value is released at once.
+    c.set([auto(0.0), auto(0.0)]).unwrap();
+    wait_for("30%", || dm.io.last_tenths(0) == 3);
+    set_temp(d.path(), 41_000);
+    wait_for("40% again", || dm.io.last_tenths(0) == 4);
+    set_temp(d.path(), 40_000);
+    wait_for("30% at once", || dm.io.last_tenths(0) == 3);
+}
+
+#[test]
+fn manual_and_mode_switch_bypass_hysteresis() {
+    let d = tempfile::tempdir().unwrap();
+    let dm = Daemon::start(d.path(), 60_000, Duration::from_secs(10));
+    let c = client(d.path());
+    wait_for("connect", || status(&c).is_some());
+    wait_for("70%", || dm.io.last_tenths(0) == 7);
+    // Manual follows the setting exactly, however far down.
+    c.set([manual(20), auto(10.0)]).unwrap();
+    wait_for("manual 20%", || dm.io.last_tenths(0) == 2);
+    // Back to auto: the first evaluation is the raw curve, not held at the old level.
+    c.set([auto(10.0), auto(10.0)]).unwrap();
+    wait_for("raw 70%", || dm.io.last_tenths(0) == 7);
+    set_temp(d.path(), 30_000);
+    // Fall is limited only by the curve at temp + 10 C (40 C): 30 %.
+    wait_for("30%", || dm.io.last_tenths(0) == 3);
+}
+
+#[test]
+fn hysteresis_does_not_change_fault_detection() {
+    let d = tempfile::tempdir().unwrap();
+    let dm = Daemon::start(d.path(), 60_000, Duration::from_millis(200));
+    let c = client(d.path());
+    wait_for("connect", || status(&c).is_some());
+    c.set([auto(10.0), auto(0.0)]).unwrap();
+    wait_for("fault on both", || {
+        status(&c).is_some_and(|s| s.fans[0].fault && s.fans[1].fault)
+    });
+    drop(dm);
+}
+
+#[test]
+fn out_of_range_hysteresis_rejected() {
+    let d = tempfile::tempdir().unwrap();
+    let _dm = Daemon::start(d.path(), 30_000, Duration::from_secs(10));
+    let c = client(d.path());
+    wait_for("connect", || status(&c).is_some());
+    assert!(c.set([auto(10.5), auto(2.0)]).is_err());
+    assert!(c.set([auto(-1.0), auto(2.0)]).is_err());
+    assert!(c.set([auto(10.0), auto(0.0)]).is_ok());
+}

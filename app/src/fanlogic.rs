@@ -126,6 +126,23 @@ pub fn curve_percent(curve: &[CurvePoint], temp_c: f32) -> u8 {
     ((raw / 10.0 - 1e-3).ceil() * 10.0).clamp(0.0, 100.0) as u8
 }
 
+/// Auto percent with hysteresis. `prev` is the last auto percent (`None` on the first
+/// evaluation after start or a mode switch, which uses the raw curve). Rises are immediate;
+/// a fall happens only when the curve at `temp_c + hysteresis_c` is below `prev`, and then
+/// takes that value. A hysteresis of 0 is `curve_percent`.
+pub fn curve_percent_hyst(
+    curve: &[CurvePoint],
+    temp_c: f32,
+    hysteresis_c: f32,
+    prev: Option<u8>,
+) -> u8 {
+    let raw = curve_percent(curve, temp_c);
+    match prev {
+        Some(p) if raw < p => curve_percent(curve, temp_c + hysteresis_c).min(p),
+        _ => raw,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,5 +290,33 @@ mod tests {
         assert_eq!(find_tty(&tty, "fe201a00").as_deref(), Some("/dev/ttyAMA5"));
         assert_eq!(find_tty(&tty, "fe201400").as_deref(), Some("/dev/ttyAMA2"));
         assert_eq!(find_tty(&tty, "fe201e00"), None);
+    }
+
+    #[test]
+    fn hysteresis_holds_jitter_rises_at_once_and_falls_past_margin() {
+        let c = [pt(40.0, 30), pt(55.0, 50), pt(70.0, 100)];
+        let h = |t, prev| curve_percent_hyst(&c, t, 2.0, prev);
+        // first evaluation: raw curve
+        assert_eq!(h(41.0, None), 40);
+        // raw would drop to 30 at 40.0, but 42.0 still maps to 40: hold
+        assert_eq!(h(40.0, Some(40)), 40);
+        // jitter across the 40/30 boundary never flips
+        let mut p = 40;
+        for t in [40.5, 39.9, 41.2, 40.0, 39.6, 40.7] {
+            p = h(t, Some(p));
+            assert_eq!(p, 40);
+        }
+        // rise is immediate
+        assert_eq!(h(48.0, Some(40)), 50);
+        // fall steps down only to the curve at temp + hysteresis, not the raw value
+        assert_eq!(h(46.0, Some(60)), 50);
+        assert_eq!(h(54.0, Some(60)), 60);
+        assert_eq!(h(30.0, Some(60)), 30);
+        // 0 means the old behavior
+        for t in [39.0, 40.0, 41.0, 47.5, 60.0] {
+            for prev in [None, Some(30), Some(70)] {
+                assert_eq!(curve_percent_hyst(&c, t, 0.0, prev), curve_percent(&c, t));
+            }
+        }
     }
 }

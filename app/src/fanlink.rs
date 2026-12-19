@@ -4,7 +4,7 @@
 //! (RPM averaging window in seconds; live, not persisted: the app sends it on every connect).
 //! Replies: a `FanStatus`, or `{"error":"..."}` for a rejected request.
 
-use crate::fanlogic::{curve_percent, tenths, RpmWindow, RPM_WINDOW};
+use crate::fanlogic::{curve_percent_hyst, tenths, RpmWindow, RPM_WINDOW};
 use crate::hw::FanIo;
 use crate::models::{FanMode, FanSettings, Validate};
 use crate::settings::write_json_atomic;
@@ -229,6 +229,8 @@ pub fn run_daemon(
     let mut last_pulses = [0, 1].map(|i| io.pulses(i));
     let mut windows = [0, 1].map(|i| RpmWindow::new(Instant::now(), last_pulses[i]));
     let mut zero_since: [Option<Instant>; 2] = [None, None];
+    // Last auto percent per fan; `None` in manual mode, on an unreadable sensor, and at start.
+    let mut auto_prev: [Option<u8>; 2] = [None, None];
     let slice = cfg.tick.min(Duration::from_millis(10));
     while !stop.load(Relaxed) {
         io.beat();
@@ -239,10 +241,14 @@ pub fn run_daemon(
         let window = Duration::from_secs(u64::from(g.window_s));
         for i in 0..2 {
             let s = &g.settings[i];
-            let percent = match s.mode {
-                FanMode::Auto => temp.map_or(100, |t| curve_percent(&s.curve, t)),
-                FanMode::Manual { percent } => percent,
+            let percent = match (s.mode, temp) {
+                (FanMode::Auto, Some(t)) => {
+                    curve_percent_hyst(&s.curve, t, s.hysteresis_c, auto_prev[i])
+                }
+                (FanMode::Auto, None) => 100,
+                (FanMode::Manual { percent }, _) => percent,
             };
+            auto_prev[i] = (matches!(s.mode, FanMode::Auto) && temp.is_some()).then_some(percent);
             let mode = s.mode;
             io.set_tenths(i, tenths(u32::from(percent)));
             let p = io.pulses(i);
