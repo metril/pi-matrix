@@ -1,6 +1,6 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { render } from 'preact-render-to-string';
-import { Hardware } from '../src/screens/Hardware';
+import { Hardware, resetCurve } from '../src/screens/Hardware';
 import { AppCtx, createStore } from '../src/lib/store';
 
 const health = { hostname: 'unit', ok: true, setup_mode: false, unit_id: 'u1', version: '1.4.0' } as never;
@@ -69,4 +69,17 @@ test('cap above 50 shows warning', () => {
 test('reporting section lists the six fields and a save button', () => {
   const h = html();
   for (const l of ['Temp step', 'Load step', 'Memory step', 'Disk step', 'Heartbeat (s)', 'Fan RPM window (s)', 'Save reporting']) expect(h).toContain(l);
+});
+
+test('curve reset needs confirmation and clears rows only after the unit saved it', async () => {
+  const go = async (ask: boolean, saved: boolean) => {
+    vi.stubGlobal('confirm', () => ask);
+    const c = { sent: 0, cleared: 0 };
+    await resetCurve(async () => { c.sent++; return saved; }, () => c.cleared++);
+    return c;
+  };
+  expect(await go(false, true)).toEqual({ sent: 0, cleared: 0 });
+  expect(await go(true, true)).toEqual({ sent: 1, cleared: 1 });
+  expect(await go(true, false)).toEqual({ sent: 1, cleared: 0 });
+  vi.unstubAllGlobals();
 });

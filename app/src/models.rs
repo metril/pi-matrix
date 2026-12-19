@@ -408,14 +408,21 @@ impl Default for PowerSettings {
 impl Validate for PowerSettings {
     fn validate(&self) -> Result<(), FieldError> {
         let fields = [
-            ("strip_ma_per_led", self.strip_ma_per_led),
-            ("j1_budget_a", self.j1_budget_a),
-            ("pi_reserve_a", self.pi_reserve_a),
-            ("lead_budget_a", self.lead_budget_a),
+            (
+                "strip_ma_per_led",
+                "Strip current per LED",
+                self.strip_ma_per_led,
+            ),
+            ("j1_budget_a", "J1 budget", self.j1_budget_a),
+            ("pi_reserve_a", "Pi reserve", self.pi_reserve_a),
+            ("lead_budget_a", "Lead budget", self.lead_budget_a),
         ];
-        for (name, v) in fields {
+        for (name, label, v) in fields {
             if !v.is_finite() || v < 0.0 {
-                return Err(FieldError::new(name, "must be a non-negative number"));
+                return Err(FieldError::new(
+                    name,
+                    &format!("{label} must be a number, 0 or more"),
+                ));
             }
         }
         let c = &self.panel_curve;
@@ -460,12 +467,15 @@ impl Validate for PowerSettings {
             }
         }
         if self.lead_budget_a <= 0.0 {
-            return Err(FieldError::new("lead_budget_a", "must be positive"));
+            return Err(FieldError::new(
+                "lead_budget_a",
+                "Lead budget must be above 0",
+            ));
         }
         if self.j1_budget_a - self.pi_reserve_a <= 0.0 {
             return Err(FieldError::new(
                 "pi_reserve_a",
-                "must be less than j1_budget_a",
+                "Pi reserve must be less than the J1 budget",
             ));
         }
         Ok(())

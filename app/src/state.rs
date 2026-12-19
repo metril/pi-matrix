@@ -261,8 +261,9 @@ struct Override {
 }
 
 struct Live {
+    /// Latest sample (served by `/state`); `stats_pub` is what the last `stats` event carried.
     stats: Stats,
-    stats_at: Instant,
+    stats_pub: (Stats, Instant),
     fans: Option<FanStatus>,
     /// What the last `fans` event carried, and when.
     fans_pub: (Option<FanStatus>, Instant),
@@ -335,7 +336,8 @@ fn stats_changed(old: &Stats, new: &Stats, cfg: &StatsReporting, since: Duration
     if since >= Duration::from_secs(u64::from(cfg.heartbeat_s)) {
         return true;
     }
-    let far = |a: f32, b: f32, tol: f32| (a - b).abs() >= tol;
+    // Slightly under `tol` so f32 rounding (50.00 to 50.01) still counts as a full step.
+    let far = |a: f32, b: f32, tol: f32| (a - b).abs() >= tol * 0.999;
     let temp = match (old.temp_c, new.temp_c) {
         (Some(a), Some(b)) => far(a, b, cfg.temp_c_delta),
         (a, b) => a.is_some() != b.is_some(),
@@ -395,7 +397,7 @@ impl AppState {
     ) -> Arc<AppState> {
         let live = Live {
             stats: stats.read(),
-            stats_at: Instant::now(),
+            stats_pub: (stats.read(), Instant::now()),
             fans: fans.status(),
             fans_pub: (fans.status(), Instant::now()),
             power: zero_power(),
@@ -1178,9 +1180,14 @@ impl AppState {
             l.lib_rev = rev;
             self.publish(Event::Library { revision: rev });
         }
-        if stats_changed(&l.stats, &now, &cfg.telemetry.stats, l.stats_at.elapsed()) {
-            l.stats = now.clone();
-            l.stats_at = Instant::now();
+        l.stats = now.clone();
+        if stats_changed(
+            &l.stats_pub.0,
+            &now,
+            &cfg.telemetry.stats,
+            l.stats_pub.1.elapsed(),
+        ) {
+            l.stats_pub = (now.clone(), Instant::now());
             self.publish(Event::Stats(now));
         }
     }
@@ -1492,6 +1499,84 @@ mod tests {
     }
 
     #[test]
+    fn disk_step_counts_at_nonzero_base() {
+        let cfg = StatsReporting::default();
+        let mut a = base_stats();
+        a.disk_used_pct = 50.0;
+        let mut b = a.clone();
+        b.disk_used_pct = 50.01;
+        assert!(stats_changed(&a, &b, &cfg, Duration::ZERO));
+        b.disk_used_pct = 50.005;
+        assert!(!stats_changed(&a, &b, &cfg, Duration::ZERO));
+    }
+
+    /// Fake fans daemon that records every request line and answers with a valid status.
+    fn fake_daemon(sock: &Path) -> Arc<Mutex<Vec<String>>> {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::os::unix::net::UnixListener::bind(sock).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let reply = serde_json::to_string(&fan_status(0, 100, false).unwrap()).unwrap();
+        spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let mut w = conn.try_clone().unwrap();
+                for line in BufReader::new(conn).lines().map_while(Result::ok) {
+                    lock(&log).push(line);
+                    if writeln!(w, "{reply}").is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        seen
+    }
+
+    fn wait_line(seen: &Mutex<Vec<String>>, want: &str) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !lock(seen).iter().any(|l| l == want) {
+            assert!(Instant::now() < end, "never sent {want}: {:?}", lock(seen));
+            sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn fan_window_is_pushed_on_connect_change_and_restore() {
+        let d = tempfile::tempdir().unwrap();
+        let sock = d.path().join("f.sock");
+        let seen = fake_daemon(&sock);
+        let data = d.path().join("data");
+        fs::create_dir_all(&data).unwrap();
+        let s = AppState::new(
+            SettingsStore::open(&data),
+            FanClient::connect(&sock, Duration::from_millis(20)),
+            StatsReader::new(d.path().join("root"), data.clone()),
+            LibraryStore::open(&data),
+            MediaStore::open(&data),
+        );
+        let end = Instant::now() + Duration::from_secs(5);
+        while s.fans.connected_epoch() == 0 {
+            assert!(Instant::now() < end, "no connect");
+            sleep(Duration::from_millis(5));
+        }
+        s.poll(&mut 0);
+        wait_line(&seen, r#"{"window_s":10}"#);
+        s.patch_telemetry(serde_json::json!({"fans": {"rpm_window_s": 25}}))
+            .unwrap();
+        wait_line(&seen, r#"{"window_s":25}"#);
+        let mut st = s.settings.get();
+        st.telemetry.fans.rpm_window_s = 7;
+        let b = crate::backup::Backup {
+            format: crate::backup::FORMAT,
+            app_version: String::new(),
+            settings: st,
+            library: Default::default(),
+            media: vec![],
+        };
+        crate::backup::import(&s, b).unwrap();
+        wait_line(&seen, r#"{"window_s":7}"#);
+    }
+
+    #[test]
     fn telemetry_defaults_validation_and_patch() {
         let d = TelemetrySettings::default();
         assert_eq!(
@@ -1614,6 +1699,9 @@ mod tests {
         );
         sleep(Duration::from_millis(200));
         assert!(sub.try_iter().next().is_none());
+        // `/state` still serves the fresh sample while no event fires.
+        let fresh = s.snapshot().stats;
+        assert_eq!((fresh.temp_c, fresh.uptime_s), (Some(50.1), 99));
         put(
             &d.path().join("root"),
             "sys/class/thermal/thermal_zone0/temp",

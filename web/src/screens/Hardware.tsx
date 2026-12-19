@@ -33,6 +33,9 @@ const PFIELDS: [keyof PowerSettings, string][] = [
 ];
 const toRows = (c: PowerSettings['panel_curve']): string[][] => (c ?? []).map((p) => [String(p.brightness_pct), String(p.amps)]);
 
+/** Only after the user confirmed, and only if the unit saved it, drop the edited rows (other edits stay). */
+export async function resetCurve(run: () => Promise<boolean>, clear: () => void) { if (confirm('Reset the curve?') && (await run())) clear(); }
+
 type St = ReturnType<typeof createStore>;
 type Res<T> = Promise<{ data?: T; error?: unknown; response: Response }>;
 async function sendPut<T>(st: St, name: string, call: Res<T>, ok: (d: T) => void, done: string): Promise<{ ok?: true; err?: unknown }> {
@@ -96,7 +99,6 @@ function PowerBudget({ ps, top }: { ps: PowerSettings; top: ComponentChildren })
     setBusy(true);
     setErr(null);
     const r = await sendPower(st, name, body, done);
-    if (r.ok) { setVals({}); setRows(null); }
     if (r.err) setErr(r.err);
     setBusy(false);
     return !!r.ok;
@@ -111,7 +113,7 @@ function PowerBudget({ ps, top }: { ps: PowerSettings; top: ComponentChildren })
     const pts = curve.map(([b, a]) => ({ brightness_pct: Number(b), amps: Number(a) }));
     if (curve.flat().some((c) => c.trim() === '' || isNaN(+c))) { setErr({ field: 'panel_curve', message: 'Enter a number in every cell.' }); return; }
     body.panel_curve = pts;
-    await send(body, 'Power budget saved');
+    if (await send(body, 'Power budget saved')) { setVals({}); setRows(null); }
   };
   const setLimiter = (on: boolean) => void send({ ...ps, limiter_enabled: on }, on ? 'Power limiter on' : 'Power limiter off');
   const setCell = (i: number, j: number, v: string) => setRows(curve.map((r, n) => (n === i ? r.map((c, m) => (m === j ? v : c)) : r)));
@@ -140,7 +142,7 @@ function PowerBudget({ ps, top }: { ps: PowerSettings; top: ComponentChildren })
         {fieldMsg(err, 'panel_curve') && <p class="errmsg" role="alert">{fieldMsg(err, 'panel_curve')}</p>}
         <div class="acts">
           <Button kind="secondary" onClick={() => setRows([...curve, ['', '']])}>Add point</Button>
-          <Button kind="secondary" onClick={() => void send({ ...ps, panel_curve: null as never }, 'Curve reset')}>Reset to measured defaults</Button>
+          <Button kind="secondary" onClick={() => void resetCurve(() => send({ ...ps, panel_curve: null as never }, 'Curve reset'), () => setRows(null))}>Reset to measured defaults</Button>
         </div>
         {PFIELDS.map(([k, label]) => (
           <TextField key={k} label={label} type="number" inputMode="decimal" step="any" value={cur(k)} error={fieldMsg(err, k)} onInput={(e) => setVals({ ...vals, [k]: (e.currentTarget as HTMLInputElement).value })} />
@@ -159,7 +161,7 @@ function Reporting() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   const fill = (d: Telemetry) => setVals(telemetryForm(d));
-  useEffect(() => { void client.GET('/telemetry').then((r) => r.data && fill(r.data)).catch(() => {}); }, []);
+  useEffect(() => { void sendPut(st, name, client.GET('/telemetry'), fill, ''); }, []);
   const save = async () => {
     const r = telemetryBody(vals);
     if (!('body' in r)) { setErr(r); return; }
