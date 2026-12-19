@@ -33,6 +33,12 @@ define PI_MATRIX_INSTALL_TARGET_CMDS
 		$(INSTALL) -D -m 0644 $$u $(TARGET_DIR)/usr/lib/systemd/system/$$(basename $$u); \
 		echo "enable $$(basename $$u)" >> $(PI_MATRIX_PRESET); \
 	done
+	# tmpfiles.d snippets shipped by the app (*.tmpfiles or *.conf in app/systemd); none is fine.
+	for t in $(@D)/systemd/*.tmpfiles $(@D)/systemd/*.conf; do \
+		[ -f $$t ] || continue; \
+		n=$$(basename $$t); n=$${n%.tmpfiles}; n=$${n%.conf}; \
+		$(INSTALL) -D -m 0644 $$t $(TARGET_DIR)/usr/lib/tmpfiles.d/$$n.conf; \
+	done
 	grep -qx 'enable pi-matrix-helper.service' $(PI_MATRIX_PRESET)
 	$(RM) -f $(PI_MATRIX_DROPIN)
 	$(if $(BR2_PACKAGE_PI_MATRIX_BROKEN_TEST),\
