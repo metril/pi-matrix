@@ -922,6 +922,13 @@ export interface components {
              */
             curve: components["schemas"]["CurvePoint"][];
             /**
+             * Format: float
+             * @description Auto mode only: the speed falls only once the curve at this many degrees above the
+             *     current temperature is lower; rises are immediate. 0 to 10 degC, 0 turns it off.
+             * @default 2
+             */
+            hysteresis_c: number;
+            /**
              * @default {
              *       "mode": "auto"
              *     }
@@ -2774,6 +2781,7 @@ export interface components {
              *             "temp_c": 70
              *           }
              *         ],
+             *         "hysteresis_c": 2,
              *         "mode": {
              *           "mode": "auto"
              *         }
@@ -2793,6 +2801,7 @@ export interface components {
              *             "temp_c": 70
              *           }
              *         ],
+             *         "hysteresis_c": 2,
              *         "mode": {
              *           "mode": "auto"
              *         }

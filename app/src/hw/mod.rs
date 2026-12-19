@@ -161,6 +161,7 @@ pub trait FanIo: Send {
 struct FakeState {
     tenths: [u8; 2],
     pulses: [u64; 2],
+    sets: [u64; 2],
 }
 
 /// Test double: records the last tenths, returns scripted pulse counts.
@@ -182,6 +183,11 @@ impl FakeFanIo {
         self.state().tenths[fan]
     }
 
+    /// How many times the control loop has set `fan`'s duty (one per tick).
+    pub fn ticks(&self, fan: usize) -> u64 {
+        self.state().sets[fan]
+    }
+
     /// Script the total pulse count returned for `fan`.
     pub fn set_pulses(&self, fan: usize, total: u64) {
         self.state().pulses[fan] = total;
@@ -194,7 +200,9 @@ impl FakeFanIo {
 
 impl FanIo for FakeFanIo {
     fn set_tenths(&mut self, fan: usize, tenths: u8) {
-        self.state().tenths[fan] = tenths;
+        let mut st = self.state();
+        st.tenths[fan] = tenths;
+        st.sets[fan] += 1;
     }
 
     fn pulses(&self, fan: usize) -> u64 {

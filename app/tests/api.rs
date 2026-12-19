@@ -510,6 +510,8 @@ async fn invalid_bodies_422_state_unchanged() {
             fan(&|v| v["curve"] = json!([pt(50.0, 30), pt(40.0, 50)])),
         ),
         ("curve", fan(&|v| v["curve"] = json!([]))),
+        ("hysteresis_c", fan(&|v| v["hysteresis_c"] = json!(-1))),
+        ("hysteresis_c", fan(&|v| v["hysteresis_c"] = json!(10.5))),
     ];
     for (field, (path, body)) in cases {
         let r = s
