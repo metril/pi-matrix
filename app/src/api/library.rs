@@ -1,5 +1,5 @@
 use super::{ApiError, Body, ErrorBody, InUse, Shared};
-use crate::library::{Page, PageData, Playlist};
+use crate::library::{LibError, Page, PageData, Playlist};
 use crate::models::FieldError;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -28,6 +28,31 @@ pub async fn list_pages(State(c): State<Shared>) -> Json<Vec<Page>> {
     Json(c.state.library.get().pages.clone())
 }
 
+/// One page with its current live data (a page list can be a revision behind live values).
+#[utoipa::path(get, path = "/pages/{id}", tag = "library", security(("bearer" = [])),
+    params(("id" = String, Path)),
+    responses((status = 200, body = Page), (status = 401, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub async fn get_page(
+    State(c): State<Shared>,
+    Path(id): Path<String>,
+) -> Result<Json<Page>, ApiError> {
+    c.state
+        .library
+        .get()
+        .pages
+        .iter()
+        .find(|p| p.id == id)
+        .cloned()
+        .map(Json)
+        .ok_or_else(|| ApiError::from(LibError::NotFound))
+}
+
+/// Creates or replaces a page. Live data (text, value, percent, points) pushed by
+/// `PATCH /pages/{id}/data` is kept in memory only. If the body's data fields equal the last
+/// saved ones (a client echoing what it loaded), the page keeps its current live data, so a
+/// stale copy cannot overwrite a newer value. A body whose data differs from the saved data
+/// is taken as an edit and replaces the live data.
 #[utoipa::path(put, path = "/pages/{id}", tag = "library", security(("bearer" = [])),
     params(("id" = String, Path, description = "Page id, must equal the body id")),
     request_body = Page,
@@ -65,7 +90,6 @@ pub async fn patch_page_data(
     Body(data): Body<PageData>,
 ) -> Result<Json<Page>, ApiError> {
     let page = c.state.library.patch_data(&id, data)?;
-    c.state.sync_library_event();
     Ok(Json(page))
 }
 

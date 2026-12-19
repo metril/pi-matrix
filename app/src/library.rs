@@ -333,7 +333,35 @@ pub fn validate_library(l: &Library, media_exists: &dyn Fn(&str) -> bool) -> Res
 
 struct Inner {
     lib: Arc<Library>,
+    /// The library as last loaded or committed (live data patches do not touch it).
+    saved: Arc<Library>,
     revision: u64,
+}
+
+/// The live-patchable data of a page: `(text, value, percent, points)` as one comparable value.
+fn data_of(k: &PageKind) -> Option<PageData> {
+    let mut d = PageData::default();
+    match k {
+        PageKind::Text { text, .. } => d.text = Some(text.clone()),
+        PageKind::Icon { text, .. } => d.text = text.clone(),
+        PageKind::Value { value, .. } => d.value = Some(value.clone()),
+        PageKind::Progress { percent, .. } => d.percent = Some(*percent),
+        PageKind::Graph { points, .. } => d.points = Some(points.clone()),
+        PageKind::Image { .. } | PageKind::Clock { .. } => return None,
+    }
+    Some(d)
+}
+
+/// Copies `from`'s live data into `to` (same page type only).
+fn copy_data(to: &mut PageKind, from: &PageKind) {
+    match (to, from) {
+        (PageKind::Text { text: a, .. }, PageKind::Text { text: b, .. }) => a.clone_from(b),
+        (PageKind::Icon { text: a, .. }, PageKind::Icon { text: b, .. }) => a.clone_from(b),
+        (PageKind::Value { value: a, .. }, PageKind::Value { value: b, .. }) => a.clone_from(b),
+        (PageKind::Progress { percent: a, .. }, PageKind::Progress { percent: b, .. }) => *a = *b,
+        (PageKind::Graph { points: a, .. }, PageKind::Graph { points: b, .. }) => a.clone_from(b),
+        _ => {}
+    }
 }
 
 pub struct LibraryStore {
@@ -372,6 +400,7 @@ impl LibraryStore {
             dir: dir.to_path_buf(),
             write: Mutex::new(()),
             inner: Mutex::new(Inner {
+                saved: Arc::new(lib.clone()),
                 lib: Arc::new(lib),
                 revision: 0,
             }),
@@ -403,6 +432,7 @@ impl LibraryStore {
             LibError::Io(e.to_string())
         })?;
         let mut g = lock(&self.inner);
+        g.saved = Arc::new(next.clone());
         if !Arc::ptr_eq(&g.lib, &base) {
             // Keep pages patched during the write, unless this commit changed them too.
             for cur in &g.lib.pages {
@@ -421,11 +451,23 @@ impl LibraryStore {
         Ok(())
     }
 
+    /// A PUT whose data fields equal the last saved ones (an editor echoing what it loaded)
+    /// keeps the page's current live data; data that differs from the saved data is taken.
     pub fn put_page(
         &self,
-        page: Page,
+        mut page: Page,
         media_exists: &dyn Fn(&str) -> bool,
     ) -> Result<(), LibError> {
+        {
+            let g = lock(&self.inner);
+            let find = |l: &Library| l.pages.iter().find(|p| p.id == page.id).cloned();
+            if let (Some(live), Some(saved)) = (find(&g.lib), find(&g.saved)) {
+                let sent = data_of(&page.kind);
+                if sent.is_some() && sent == data_of(&saved.kind) {
+                    copy_data(&mut page.kind, &live.kind);
+                }
+            }
+        }
         validate_page(&page, media_exists)?;
         self.commit(|lib| {
             match lib.pages.iter().position(|p| p.id == page.id) {
@@ -774,6 +816,30 @@ mod tests {
         s.put_page(text("a"), &any).unwrap();
         assert_eq!(s.revision(), rev + 1);
         assert_ne!(fs::read(&f).unwrap(), before);
+    }
+
+    #[test]
+    fn put_keeps_live_data_unless_data_was_edited() {
+        let (_d, s) = store();
+        s.put_page(progress(1.0), &any).unwrap();
+        let live = PageData {
+            percent: Some(50.0),
+            ..Default::default()
+        };
+        s.patch_data("p", live).unwrap();
+        let pct = |s: &LibraryStore| match s.get().pages[0].kind {
+            PageKind::Progress { percent, .. } => percent,
+            _ => unreachable!(),
+        };
+        // A stale copy (saved data) with a new name: the name changes, live data stays.
+        let mut renamed = progress(1.0);
+        renamed.name = "renamed".into();
+        s.put_page(renamed, &any).unwrap();
+        assert_eq!(s.get().pages[0].name, "renamed");
+        assert_eq!(pct(&s), 50.0);
+        // The commit saved 50, so now 50 is the baseline; an edited value is taken.
+        s.put_page(progress(70.0), &any).unwrap();
+        assert_eq!(pct(&s), 70.0);
     }
 
     #[test]
