@@ -2009,10 +2009,19 @@ mod tests {
             "sys/class/thermal/thermal_zone0/temp",
             "50100\n",
         );
-        sleep(Duration::from_millis(200));
+        // The poll stores the sample and decides on an event under one `live` hold, so once
+        // `/state` shows it, the decision is made.
+        let end = Instant::now() + Duration::from_secs(5);
+        let fresh = loop {
+            let f = s.snapshot().stats;
+            if (f.temp_c, f.uptime_s) == (Some(50.1), 99) {
+                break f;
+            }
+            assert!(Instant::now() < end, "poller never picked up the sample");
+            sleep(Duration::from_millis(5));
+        };
         assert!(sub.try_iter().next().is_none());
         // `/state` still serves the fresh sample while no event fires.
-        let fresh = s.snapshot().stats;
         assert_eq!((fresh.temp_c, fresh.uptime_s), (Some(50.1), 99));
         put(
             &d.path().join("root"),
