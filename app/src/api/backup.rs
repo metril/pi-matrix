@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 /// before they fill the disk.
 pub const MAX_RESTORE: u64 = 80 << 20;
 const CHUNK: usize = 64 << 10;
+const SEND_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 /// Upload staging lives inside the data dir, the only place the app may write.
 pub const TMP_DIR: &str = "restore-tmp";
 
@@ -84,9 +85,13 @@ impl Write for ChanWriter {
             return Ok(());
         }
         let chunk = Bytes::from(std::mem::replace(&mut self.buf, Vec::with_capacity(CHUNK)));
-        self.tx
-            .blocking_send(Ok(chunk))
-            .map_err(|_| io::ErrorKind::BrokenPipe.into())
+        // A client that stopped reading must not hold the backup lock forever.
+        let send = self.tx.send(Ok(chunk));
+        match tokio::runtime::Handle::current().block_on(tokio::time::timeout(SEND_WITHIN, send)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err(io::ErrorKind::BrokenPipe.into()),
+            Err(_) => Err(io::ErrorKind::TimedOut.into()),
+        }
     }
 }
 

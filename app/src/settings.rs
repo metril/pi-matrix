@@ -66,6 +66,22 @@ impl Inner {
         Ok(())
     }
 
+    /// `flush` that gives up instead of waiting for a lock.
+    fn try_flush(&self) {
+        let (Ok(mut written), Ok(cur)) = (self.written.try_lock(), self.current.try_lock()) else {
+            return;
+        };
+        let (s, rev) = cur.clone();
+        drop(cur);
+        if rev != *written
+            && to_disk_value(&s)
+                .and_then(|v| write_json_atomic(&self.dir, FILE, &v))
+                .is_ok()
+        {
+            *written = rev;
+        }
+    }
+
     fn mark_dirty(&self) {
         let now = Instant::now();
         let mut d = lock(&self.dirty);
@@ -278,6 +294,25 @@ impl SettingsStore {
 
     pub fn get(&self) -> Settings {
         (*self.get_arc()).clone()
+    }
+
+    /// On panic (the release profile aborts) write pending changes first, best effort: never
+    /// blocks, then chains to the previous hook. Replaces the store a former call registered.
+    pub fn install_panic_flush(&self) {
+        static CUR: Mutex<Option<std::sync::Weak<Inner>>> = Mutex::new(None);
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        *lock(&CUR) = Some(Arc::downgrade(&self.inner));
+        ONCE.call_once(|| {
+            let prev = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                if let Ok(g) = CUR.try_lock() {
+                    if let Some(i) = g.as_ref().and_then(std::sync::Weak::upgrade) {
+                        i.try_flush();
+                    }
+                }
+                prev(info);
+            }));
+        });
     }
 
     /// Write pending changes to disk now (shutdown, reboot, update).
@@ -637,5 +672,17 @@ mod tests {
         store.update(|s| s.panel.brightness = 33).unwrap();
         drop(store);
         assert_eq!(SettingsStore::open(dir.path()).get().panel.brightness, 33);
+    }
+
+    #[test]
+    fn try_flush_writes_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::open(dir.path());
+        store.update(|s| s.panel.brightness = 44).unwrap();
+        store.inner.try_flush();
+        assert_eq!(SettingsStore::open(dir.path()).get().panel.brightness, 44);
+        // A held lock means give up, not wait.
+        let _g = lock(&store.inner.written);
+        store.inner.try_flush();
     }
 }

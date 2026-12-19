@@ -28,8 +28,12 @@ pub async fn events(
     uri: Uri,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let api_client = headers.contains_key(axum::http::header::AUTHORIZATION);
-    let cap = if api_client { MAX_SOCKETS } else { MAX_SOCKETS - RESERVED };
+    let api_client = super::auth::bearer_in(&headers).is_some();
+    let cap = if api_client {
+        MAX_SOCKETS
+    } else {
+        MAX_SOCKETS - RESERVED
+    };
     if c.ws_open.fetch_add(1, SeqCst) >= cap {
         c.ws_open.fetch_sub(1, SeqCst);
         return Err(ApiError::Status(StatusCode::SERVICE_UNAVAILABLE));
