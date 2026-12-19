@@ -18,7 +18,7 @@ type P = {
   settings: FanSettings | null;
   tempC?: number | null;
   /** Resolves true when the unit accepted the settings. */
-  onSave: (s: FanSettings, what: 'curve' | 'mode') => Promise<boolean>;
+  onSave: (s: Partial<FanSettings>, what: 'curve' | 'mode') => Promise<boolean>;
   onCopy?: (curve: CurvePoint[]) => void;
   canCopy?: boolean;
 };
@@ -28,12 +28,15 @@ const snap = (n: number) => Math.min(100, Math.max(0, Math.round(n / 10) * 10));
 export function FanControl({ n, reading, settings, tempC, onSave, onCopy, canCopy = true }: P) {
   const [draft, setDraft] = useState<CurvePoint[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [hv, setHv] = useState<string | null>(null);
+  const foc = useRef(false);
   const prev = useRef(settings?.curve);
   // a saved curve from elsewhere replaces the draft only when nothing is being edited
   useEffect(() => {
     if (draft && prev.current && !sameJson(draft, prev.current)) { prev.current = settings?.curve; return; }
     prev.current = settings?.curve;
     setDraft(null);
+    if (!foc.current) setHv(null);
   }, [settings]);
 
   const [pend, setPend] = useState<FanMode | null>(null);
@@ -45,11 +48,10 @@ export function FanControl({ n, reading, settings, tempC, onSave, onCopy, canCop
   const mode: FanMode = pend ?? reading?.mode ?? settings?.mode ?? { mode: 'auto' };
   const curve = draft ?? settings?.curve ?? [];
   const dirty = !!draft && !!settings && !sameJson(draft, settings.curve);
-  const [hv, setHv] = useState<string | null>(null);
   const hys = settings?.hysteresis_c ?? 2;
   const hn = Number(hv);
   const herr = hv != null && (hv.trim() === '' || !(hn >= 0 && hn <= 10)) ? 'Enter 0 to 10.' : undefined;
-  const send = async (s: FanSettings, what: 'curve' | 'mode') => { setBusy(true); const ok = await onSave(s, what); setBusy(false); return ok; };
+  const send = async (s: Partial<FanSettings>, what: 'curve' | 'mode') => { setBusy(true); const ok = await onSave(s, what); setBusy(false); return ok; };
   const setMode = (nm: FanMode) => { hold(nm); return send({ curve: settings!.curve, mode: nm }, 'mode').then((ok) => { if (!ok) { clearTimeout(pt.current); setPend(null); } return ok; }); };
 
   return (
@@ -83,8 +85,10 @@ export function FanControl({ n, reading, settings, tempC, onSave, onCopy, canCop
                 type="number" inputMode="decimal" step="0.5" min={0} max={10}
                 value={hv ?? String(hys)}
                 error={herr}
+                onFocus={() => { foc.current = true; }}
+                onBlur={() => { foc.current = false; }}
                 onInput={(e) => setHv((e.currentTarget as HTMLInputElement).value)}
-                onChange={() => { if (hv != null && !herr && hn !== hys) void send({ hysteresis_c: hn }, 'mode').then((ok) => ok && setHv(null)); else if (!herr) setHv(null); }}
+                onChange={() => { if (hv != null && !herr && hn !== hys) void send({ hysteresis_c: hn }, 'mode').then(() => setHv(null)); else if (!herr) setHv(null); }}
               />
               {dirty && (
                 <div class="unsaved">

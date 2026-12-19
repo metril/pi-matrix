@@ -138,7 +138,7 @@ pub fn curve_percent_hyst(
 ) -> u8 {
     let raw = curve_percent(curve, temp_c);
     match prev {
-        Some(p) if raw < p => curve_percent(curve, temp_c + hysteresis_c).min(p),
+        Some(p) if raw < p => curve_percent(curve, temp_c + hysteresis_c).clamp(raw, p),
         _ => raw,
     }
 }
@@ -290,6 +290,15 @@ mod tests {
         assert_eq!(find_tty(&tty, "fe201a00").as_deref(), Some("/dev/ttyAMA5"));
         assert_eq!(find_tty(&tty, "fe201400").as_deref(), Some("/dev/ttyAMA2"));
         assert_eq!(find_tty(&tty, "fe201e00"), None);
+    }
+
+    #[test]
+    fn hysteresis_never_falls_below_raw_on_a_falling_curve() {
+        // Non-monotonic: the curve at temp + hysteresis is lower than the raw value.
+        let c = [pt(40.0, 80), pt(50.0, 20), pt(60.0, 100)];
+        assert_eq!(curve_percent(&c, 42.0), 70);
+        assert_eq!(curve_percent(&c, 46.0), 50);
+        assert_eq!(curve_percent_hyst(&c, 42.0, 4.0, Some(100)), 70);
     }
 
     #[test]
