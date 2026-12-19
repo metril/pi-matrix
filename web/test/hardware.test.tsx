@@ -59,6 +59,7 @@ test('hardware owns panel calibration and auto-recovery, in order', () => {
   const at = ['>Panels<', 'Brightness cap', 'Panel auto-recovery', 'White balance', '>Fans<', '>Power<', 'Power budget (advanced)', 'Reporting (advanced)', '>Since boot<'].map((t) => { expect(h).toContain(t); return h.indexOf(t); });
   expect(at).toEqual([...at].sort((a, b) => a - b));
   expect(h).not.toContain('Panel re-setup');
+  expect(h.indexOf('Core voltage')).toBeGreaterThan(h.indexOf('Uptime'));
 });
 
 test('cap above 50 shows warning', () => {

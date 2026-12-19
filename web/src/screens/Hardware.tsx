@@ -248,6 +248,7 @@ export function Hardware() {
         <StatTile icon={<IconMemory size={14} />} label="Memory" value={Math.round(stats.mem_used_pct)} unit="%" />
         <StatTile icon={<IconDisk size={14} />} label="Disk" value={Math.round(stats.disk_used_pct)} unit="%" level={stats.disk_used_pct >= 85 ? 'warn' : undefined} reason="Almost full" />
         <StatTile icon={<IconClock size={14} />} label="Uptime" value={fmtUptime(stats.uptime_s)} />
+        <StatTile icon={<IconBolt size={14} />} label="Core voltage" value={stats.core_volts == null ? null : stats.core_volts.toFixed(2)} unit="V" note="Set by firmware, not measured" />
       </div>
 
       <Panels ps={ps} />
