@@ -84,3 +84,12 @@ pre() { RAUC_MF_VERSION=$1 run "$L/rauc-pre-install"; }
   grep -q 'BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES=.*busybox.fragment' "$T/../configs/pi_matrix_rpi4_defconfig"
   grep -q 'check-target-cmds.sh' "$T/../board/post-build.sh"
 }
+
+@test "app_user_in_video_group_and_vcio_rule" {
+  grep -q '^pi-matrix -1 pi-matrix -1 \* - /bin/false video ' "$T/../board/users.table"
+  grep -q 'KERNEL=="vcio", GROUP="video"' "$T/../board/rootfs-overlay/usr/lib/udev/rules.d/60-pi-matrix-vcio.rules"
+}
+
+@test "os_init_does_not_touch_var_lib_pi_matrix" {
+  ! grep -n 'chown.*var/lib/pi-matrix[^-]' "$L/os-init"
+}
