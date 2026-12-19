@@ -159,6 +159,11 @@ impl Scene for GalleryScene {
         }
         cv.block_resolve(ph / 0.9);
     }
+    // The live strip is sampled by the engine (rows 61-63 by default) and snapped to
+    // `strip_palette`; this plain version is the parity reference.
+    fn strip_palette(&self) -> Option<&[Rgb]> {
+        Some(&self.view.img.pal)
+    }
     fn strip(&self, cv: &Canvas) -> Vec<Rgb> {
         cv.sample_rows(61, 63)
             .into_iter()

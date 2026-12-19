@@ -65,6 +65,10 @@ pub trait Scene {
     fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx);
     /// Ambient strip (46 cells), sampled after lint and floor.
     fn strip(&self, cv: &Canvas) -> Vec<Rgb>;
+    /// Palette the sampled ambient strip snaps to (see `SceneFlags::strip_rows`).
+    fn strip_palette(&self) -> Option<&[Rgb]> {
+        None
+    }
 }
 
 /// Scene constructor input.

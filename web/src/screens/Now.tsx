@@ -95,7 +95,7 @@ export function Now() {
           {strip.effect === 'scene' && (
             <details class="disc pad">
               <summary>Colour sampling</summary>
-              <p class="help">The strip follows the bottom of the display. Living Window alerts and data scenes keep their own patterns.</p>
+              <p class="help">The strip follows the display (see Region). Living Window alerts and data scenes keep their own patterns.</p>
               <Segmented name="strip-region" label="Region" options={REGIONS} value={strip.sample_region} onChange={(v) => void putStrip(st, { sample_region: v as typeof strip.sample_region })} />
               <Segmented name="strip-method" label="Colour pick" options={METHODS} value={strip.sample_method} onChange={(v) => void putStrip(st, { sample_method: v as typeof strip.sample_method })} />
               <Slider label="Saturation" unit="%" min={0} max={200} step={5} value={Math.round(strip.saturation * 100)} onInput={() => {}} onCommit={(v) => putStrip(st, { saturation: v / 100 })} />

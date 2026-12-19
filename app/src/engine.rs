@@ -111,8 +111,9 @@ fn region_rows(r: SampleRegion, scene: Option<(usize, usize)>) -> (usize, usize)
     }
 }
 
-/// Strip brightness for the Living Window strip, relative to the panel (before the limiter).
-const LW_STRIP_K: f32 = 0.6;
+/// Strip brightness factor for the `scene` effect (Living Window and sampled content alike),
+/// relative to the strip's brightness setting and before the limiter.
+const SCENE_STRIP_K: f32 = 0.6;
 
 fn utc_now_s() -> f64 {
     std::time::SystemTime::now()
@@ -176,7 +177,8 @@ fn tick(
     let scene = ss.on && ss.effect == StripEffect::Scene;
     let mut strip_b = ss.brightness;
     let lw_k = |o: &LwOut| {
-        (f32::from(ss.brightness) * LW_STRIP_K * o.brightness_scale.clamp(0.0, 1.0)).floor() as u8
+        (f32::from(ss.brightness) * SCENE_STRIP_K * o.brightness_scale.clamp(0.0, 1.0)).floor()
+            as u8
     };
     let sample = |rows: (usize, usize), frame: &Frame| {
         crate::strip_sample::sample(&frame.px, rows, ss.sample_method, ss.saturation)
@@ -185,6 +187,9 @@ fn tick(
     match (&lw_out, scene) {
         (Some(o), true) if o.strip_rows.is_some() => {
             *spx = sample(region_rows(ss.sample_region, o.strip_rows), frame);
+            if let Some(pal) = &o.strip_palette {
+                crate::strip_sample::snap(spx, pal);
+            }
             strip_b = lw_k(o);
             sampled = true;
         }
@@ -192,8 +197,11 @@ fn tick(
             *spx = o.strip.unwrap_or([[0; 3]; STRIP_LEDS]);
             strip_b = lw_k(o);
         }
-        (None, true) if ps.on => {
+        // Panel off: nothing to follow, so the strip is dark.
+        (None, true) if !ps.on => spx.fill([0; 3]),
+        (None, true) => {
             *spx = sample(region_rows(ss.sample_region, None), frame);
+            strip_b = (f32::from(ss.brightness) * SCENE_STRIP_K).floor() as u8;
             sampled = true;
         }
         _ if ss.on => strip_pixels(
@@ -837,19 +845,30 @@ mod tests {
             effect: StripEffect::Scene,
             ..Default::default()
         };
-        let solid = StripSettings {
-            effect: StripEffect::Solid,
-            ..ss.clone()
-        };
         let d = Drawable::Content(white());
-        let (p0, s0, ..) = tick_once(&lw_fi(d.clone(), None, solid.clone()));
-        // Scene strip without Living Window falls back to Solid; inputs on a non-lw drawable change nothing.
+        // White content: the sampled strip is white at the scene factor; inputs on a non-lw
+        // drawable change nothing.
         let (p1, s1, ..) = tick_once(&lw_fi(d.clone(), None, ss.clone()));
         let (p2, s2, ..) = tick_once(&lw_fi(d, Some(lw_inputs(15)), ss));
-        for (p, s) in [(&p1, &s1), (&p2, &s2)] {
-            assert_eq!(p.last(), p0.last());
-            assert_eq!(s.last(), s0.last());
-        }
+        assert_eq!(p1.last(), p2.last());
+        assert_eq!(s1.last(), s2.last());
+        let Some(StripCall::Show(c, b)) = s1.last() else {
+            panic!("no show")
+        };
+        assert_eq!((c[0], b), ([255; 3], 60));
+    }
+
+    #[test]
+    fn scene_strip_is_dark_with_panel_off() {
+        let ss = StripSettings {
+            on: true,
+            effect: StripEffect::Scene,
+            ..Default::default()
+        };
+        let mut fi = lw_fi(Drawable::Content(white()), None, ss);
+        fi.panel.on = false;
+        let (_, s, ..) = tick_once(&fi);
+        assert!(matches!(s.last(), Some(StripCall::Show(c, _)) if c.iter().all(|x| *x == [0; 3])));
     }
 
     #[test]
