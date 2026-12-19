@@ -2763,6 +2763,16 @@ export interface components {
             /** Format: int32 */
             r: number;
         };
+        /**
+         * @description How a zone's pixels collapse to one colour.
+         * @enum {string}
+         */
+        SampleMethod: "mean" | "vivid" | "dominant";
+        /**
+         * @description Which band of the panel the `scene` strip samples.
+         * @enum {string}
+         */
+        SampleRegion: "auto" | "bottom" | "lower_third" | "full";
         Settings: {
             /**
              * @default [
@@ -2909,7 +2919,11 @@ export interface components {
              *         "r": 255
              *       },
              *       "effect": "solid",
-             *       "on": false
+             *       "on": false,
+             *       "sample_method": "vivid",
+             *       "sample_region": "auto",
+             *       "saturation": 1,
+             *       "smoothing_ms": 200
              *     }
              */
             strip: components["schemas"]["StripSettings"];
@@ -3050,6 +3064,25 @@ export interface components {
             effect: components["schemas"]["StripEffect"];
             /** @default false */
             on: boolean;
+            /** @default vivid */
+            sample_method: components["schemas"]["SampleMethod"];
+            /**
+             * @description Sampling band for effect `scene`.
+             * @default auto
+             */
+            sample_region: components["schemas"]["SampleRegion"];
+            /**
+             * Format: float
+             * @description Chroma scale, 0.0-2.0.
+             * @default 1
+             */
+            saturation: number;
+            /**
+             * Format: int32
+             * @description Smoothing time constant in ms, 0-2000 (0 = off).
+             * @default 200
+             */
+            smoothing_ms: number;
         };
         /** @description How often live readings are reported (events, Home Assistant). */
         TelemetrySettings: {

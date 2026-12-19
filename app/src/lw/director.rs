@@ -157,6 +157,10 @@ pub struct Director {
     over: Option<(Sel, Instant)>,
     trans: Option<Trans>,
     last_fb: Vec<u8>,
+    /// Sampling rows of the scene drawn this frame, if its strip is a plain copy of the display.
+    strip_rows: Option<(usize, usize)>,
+    /// Palette the sampled strip snaps to; rebuilt only when the scene's palette changes.
+    strip_palette: Option<std::sync::Arc<[Rgb]>>,
     tmp: Vec<u8>,
     cache: Option<Cache>,
     ring: Vec<u32>,
@@ -430,6 +434,8 @@ impl Director {
             over: None,
             trans: None,
             last_fb: Vec::new(),
+            strip_rows: None,
+            strip_palette: None,
             tmp: Vec::new(),
             cache: None,
             ring: Vec::with_capacity(RING),
@@ -602,6 +608,8 @@ impl Director {
         let lw = LwOut {
             strip: Some(cells),
             brightness_scale: scale as f32,
+            strip_rows: self.strip_rows,
+            strip_palette: self.strip_rows.and(self.strip_palette.clone()),
         };
         self.status.scene = sel.id().to_string();
         self.status.world = match sel {
@@ -994,7 +1002,10 @@ impl Director {
             banner: banner.as_ref(),
             corner,
         };
-        let bright = sc.flags().bright;
+        let (bright, rows) = (sc.flags().bright, sc.flags().strip_rows);
+        if sc.strip_palette() != self.strip_palette.as_deref() {
+            self.strip_palette = sc.strip_palette().map(std::sync::Arc::from);
+        }
         let tod = tod_of(inp, wall, now);
         let aw = self
             .lux_smooth
@@ -1017,6 +1028,9 @@ impl Director {
         }
         let tk_t = self.tk_scene.as_ref().map_or(0.0, |s| self.t - s.1);
         sched::apply_strip(plan.strip, &mut strip, tk_t);
+        self.strip_rows = (*sel != Sel::Night && plan.strip == sched::StripOverride::None)
+            .then_some(rows)
+            .flatten();
         // The scale only ever dims: Night and the night card never exceed the user's brightness.
         let scale = night_scale.unwrap_or(bright).clamp(0.0, 1.0);
         (strip, scale)
@@ -1048,6 +1062,9 @@ impl Scene for Over<'_> {
     }
     fn strip(&self, cv: &Canvas) -> Vec<Rgb> {
         self.base.strip(cv)
+    }
+    fn strip_palette(&self) -> Option<&[Rgb]> {
+        self.base.strip_palette()
     }
 }
 
