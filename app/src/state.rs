@@ -23,15 +23,18 @@ use crate::render::Frame;
 use crate::settings::{SettingsError, SettingsStore};
 use crate::stats::{Stats, StatsReader};
 use crate::update::UpdateStatus;
+use axum::extract::ws::Utf8Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::OnceLock;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
+use tokio::sync::broadcast;
 use utoipa::ToSchema;
 
+/// Events a subscriber may fall behind by before it must resync.
 const QUEUE: usize = 64;
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
@@ -179,6 +182,8 @@ struct LwRt {
     /// Panel content to restore when Living Window is disabled.
     saved: Option<Content>,
     cached: Option<Arc<LwInputs>>,
+    /// Settings revision `cached` was built from.
+    cached_srev: u64,
     /// Image decode worker; present only while Living Window is enabled and used.
     pipe: Option<Pipeline>,
     /// Mosaic display client; present only while enabled and fully configured.
@@ -219,19 +224,78 @@ pub enum MediaDelete {
     Media(MediaError),
 }
 
-/// Receiving end of the bus. Disconnects when the subscriber falls behind.
+/// One published event, serialized at most once however many sockets send it.
+pub struct Msg {
+    pub event: Event,
+    json: OnceLock<Utf8Bytes>,
+}
+
+impl Msg {
+    fn new(event: Event) -> Arc<Msg> {
+        Arc::new(Msg {
+            event,
+            json: OnceLock::new(),
+        })
+    }
+
+    /// The event as a text frame payload (cheap to clone).
+    pub fn json(&self) -> Utf8Bytes {
+        self.json
+            .get_or_init(|| {
+                serde_json::to_string(&self.event)
+                    .unwrap_or_else(|_| "null".into())
+                    .into()
+            })
+            .clone()
+    }
+}
+
+/// Receiving end of the bus for synchronous consumers (tests). Closes when it falls behind.
 pub struct Subscription {
-    rx: Receiver<Event>,
+    inner: Mutex<SubInner>,
+}
+
+struct SubInner {
+    first: Option<Event>,
+    rx: broadcast::Receiver<Arc<Msg>>,
+    closed: bool,
 }
 
 impl Subscription {
     /// Next event, or None on timeout or when closed.
     pub fn recv_timeout(&self, d: Duration) -> Option<Event> {
-        self.rx.recv_timeout(d).ok()
+        let end = Instant::now() + d;
+        loop {
+            if let Some(e) = self.next() {
+                return Some(e);
+            }
+            if lock(&self.inner).closed || Instant::now() >= end {
+                return None;
+            }
+            sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn next(&self) -> Option<Event> {
+        let mut g = lock(&self.inner);
+        if g.closed {
+            return None;
+        }
+        if let Some(f) = g.first.take() {
+            return Some(f);
+        }
+        match g.rx.try_recv() {
+            Ok(m) => Some(m.event.clone()),
+            Err(broadcast::error::TryRecvError::Empty) => None,
+            Err(_) => {
+                g.closed = true;
+                None
+            }
+        }
     }
 
     pub fn try_iter(&self) -> impl Iterator<Item = Event> + '_ {
-        self.rx.try_iter()
+        std::iter::from_fn(|| self.next())
     }
 }
 
@@ -286,7 +350,7 @@ pub struct AppState {
     pub media: MediaStore,
     display: Mutex<Display>,
     preview: Mutex<Frame>,
-    subs: Mutex<Vec<SyncSender<Event>>>,
+    bus: broadcast::Sender<Arc<Msg>>,
     live: Mutex<Live>,
     over: Mutex<Option<Override>>,
     /// Serialises setters (update + publish + fan push) so events and pushes stay ordered.
@@ -490,7 +554,7 @@ impl AppState {
             media,
             display: Mutex::new(Display::new()),
             preview: Mutex::new(Frame::blank()),
-            subs: Mutex::new(Vec::new()),
+            bus: broadcast::channel(QUEUE).0,
             live: Mutex::new(live),
             over: Mutex::new(None),
             order: Mutex::new(()),
@@ -560,7 +624,7 @@ impl AppState {
     /// Merge-patch (RFC 7396) of the stored update settings, under the setter lock.
     pub fn patch_update_settings(&self, patch: Value) -> Result<UpdateStatus, SettingsError> {
         let _o = lock(&self.order);
-        let u = apply_patch(&self.settings.get().update, patch)?;
+        let u = apply_patch(&self.settings.get_arc().update, patch)?;
         self.set_update_settings_locked(u)
     }
 
@@ -576,20 +640,29 @@ impl AppState {
 
     /// Yields `Full` first, then changes.
     pub fn subscribe(&self) -> Subscription {
-        let (tx, rx) = sync_channel(QUEUE);
-        // Lock order live -> subs, as in the publishers that hold `live`.
+        let (first, rx) = self.subscribe_bus();
+        Subscription {
+            inner: Mutex::new(SubInner {
+                first: Some(first.event.clone()),
+                rx,
+                closed: false,
+            }),
+        }
+    }
+
+    /// A full-state message and the stream of changes after it. A receiver that falls
+    /// more than `QUEUE` events behind gets `Lagged`; call this again to resync.
+    pub fn subscribe_bus(&self) -> (Arc<Msg>, broadcast::Receiver<Arc<Msg>>) {
         let mut live = lock(&self.live);
-        let mut subs = lock(&self.subs);
-        let _ = tx.try_send(Event::Full(self.snap_full(&mut live)));
-        subs.push(tx);
-        Subscription { rx }
+        let rx = self.bus.subscribe();
+        (Msg::new(Event::Full(self.snap_full(&mut live))), rx)
     }
 
     fn publish(&self, e: Event) {
-        lock(&self.subs).retain(|tx| match tx.try_send(e.clone()) {
-            Ok(()) => true,
-            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => false,
-        });
+        // Nothing is serialized or allocated while no one listens.
+        if self.bus.receiver_count() > 0 {
+            let _ = self.bus.send(Msg::new(e));
+        }
     }
 
     pub fn set_panel(&self, p: PanelSettings) -> Result<PanelSettings, SettingsError> {
@@ -600,14 +673,14 @@ impl AppState {
     /// `PUT /panel`: absent `brightness_cap`, `output_curve` and `gamma` keep the stored ones.
     pub fn update_panel(&self, u: PanelUpdate) -> Result<PanelSettings, SettingsError> {
         let _o = lock(&self.order);
-        let cur = self.settings.get().panel;
+        let cur = self.settings.get_arc().panel.clone();
         self.set_panel_locked(u.into_settings(&cur))
     }
 
     /// Merge-patch (RFC 7396) of the stored panel settings, under the setter lock.
     pub fn patch_panel(&self, patch: Value) -> Result<PanelSettings, SettingsError> {
         let _o = lock(&self.order);
-        let cur = self.settings.get().panel;
+        let cur = self.settings.get_arc().panel.clone();
         // A null removes the key, so serde's defaults reset it (cap, curve and gamma included).
         let p: PanelSettings = apply_patch(&cur, patch)?;
         self.set_panel_locked(p)
@@ -661,6 +734,7 @@ impl AppState {
             .library
             .put_page(page, &|m| self.media.exists_persistent(m));
         drop(_o);
+        self.flush();
         self.sync_library_event();
         r
     }
@@ -669,7 +743,7 @@ impl AppState {
     pub fn delete_page(&self, id: &str) -> Result<(), LibError> {
         let _o = lock(&self.order);
         let on_panel =
-            matches!(self.settings.get().panel.content, Content::Page { id: ref x } if x == id);
+            matches!(self.settings.get_arc().panel.content, Content::Page { id: ref x } if x == id);
         let r = if on_panel && self.library.get().pages.iter().any(|p| p.id == id) {
             let mut users = self.library.get().referrers(Ref::Page(id));
             users.push("panel".into());
@@ -678,6 +752,7 @@ impl AppState {
             self.library.delete_page(id)
         };
         drop(_o);
+        self.flush();
         self.sync_library_event();
         r
     }
@@ -686,6 +761,7 @@ impl AppState {
         let _o = lock(&self.order);
         let r = self.library.put_playlist(pl);
         drop(_o);
+        self.flush();
         self.sync_library_event();
         r
     }
@@ -693,14 +769,14 @@ impl AppState {
     /// Fails with `InUse(["panel"])` while the panel shows the playlist.
     pub fn delete_playlist(&self, id: &str) -> Result<(), LibError> {
         let _o = lock(&self.order);
-        let on_panel =
-            matches!(self.settings.get().panel.content, Content::Playlist { id: ref x } if x == id);
+        let on_panel = matches!(self.settings.get_arc().panel.content, Content::Playlist { id: ref x } if x == id);
         let r = if on_panel && self.library.get().playlists.iter().any(|p| p.id == id) {
             Err(LibError::InUse(vec!["panel".into()]))
         } else {
             self.library.delete_playlist(id)
         };
         drop(_o);
+        self.flush();
         self.sync_library_event();
         r
     }
@@ -728,6 +804,7 @@ impl AppState {
         }
         self.media.delete(id).map_err(MediaDelete::Media)?;
         drop(_o);
+        self.flush();
         self.library.bump();
         self.sync_library_event();
         Ok(())
@@ -741,12 +818,12 @@ impl AppState {
     /// Merge-patch (RFC 7396) of the stored strip settings, under the setter lock.
     pub fn patch_strip(&self, patch: Value) -> Result<StripSettings, SettingsError> {
         let _o = lock(&self.order);
-        let p = apply_patch(&self.settings.get().strip, patch)?;
+        let p = apply_patch(&self.settings.get_arc().strip, patch)?;
         self.set_strip_locked(p)
     }
 
     fn set_strip_locked(&self, p: StripSettings) -> Result<StripSettings, SettingsError> {
-        if p.effect == StripEffect::Scene && !self.settings.get().living_window.enabled {
+        if p.effect == StripEffect::Scene && !self.settings.get_arc().living_window.enabled {
             return Err(SettingsError::Invalid(FieldError::new(
                 "effect",
                 "scene needs Living Window enabled",
@@ -760,7 +837,7 @@ impl AppState {
     /// Merge-patch (RFC 7396) of the stored power settings, under the setter lock.
     pub fn patch_power(&self, patch: Value) -> Result<PowerSettings, SettingsError> {
         let _o = lock(&self.order);
-        let p = apply_patch(&self.settings.get().power, patch)?;
+        let p = apply_patch(&self.settings.get_arc().power, patch)?;
         self.set_power_locked(p)
     }
 
@@ -778,7 +855,7 @@ impl AppState {
     /// Merge-patch (RFC 7396) of the stored telemetry settings, under the setter lock.
     pub fn patch_telemetry(&self, patch: Value) -> Result<TelemetrySettings, SettingsError> {
         let _o = lock(&self.order);
-        let t = apply_patch(&self.settings.get().telemetry, patch)?;
+        let t = apply_patch(&self.settings.get_arc().telemetry, patch)?;
         self.set_telemetry_locked(t)
     }
 
@@ -810,7 +887,7 @@ impl AppState {
     pub fn patch_fan(&self, index: usize, patch: Value) -> Result<FanSettings, SettingsError> {
         Self::check_fan(index)?;
         let _o = lock(&self.order);
-        let f = apply_patch(&self.settings.get().fans[index], patch)?;
+        let f = apply_patch(&self.settings.get_arc().fans[index], patch)?;
         self.set_fan_locked(index, f)
     }
 
@@ -880,13 +957,15 @@ impl AppState {
                 return Err(e.into());
             }
         };
-        if let Err(e) = staged.finish() {
+        // Settings must be on disk before the old media files are deleted.
+        let flushed = self.settings.flush().map_err(BackupError::from);
+        if let Err(e) = flushed.and_then(|()| staged.finish().map_err(Into::into)) {
             self.rollback_lib(prev_lib);
             if let Err(e) = self.settings.update(|s| *s = prev_set) {
                 eprintln!("restore: cannot roll back settings: {e}");
             }
             staged.rollback();
-            return Err(e.into());
+            return Err(e);
         }
         if !s.living_window.enabled {
             self.lw_images_off();
@@ -911,7 +990,11 @@ impl AppState {
     /// Settings, library and persistent media as of one moment.
     pub(crate) fn backup_snapshot(
         &self,
-    ) -> (crate::models::Settings, Library, Vec<(MediaInfo, Vec<u8>)>) {
+    ) -> (
+        crate::models::Settings,
+        Library,
+        Vec<(MediaInfo, std::fs::File)>,
+    ) {
         let _o = lock(&self.order);
         let mut settings = self.settings.get();
         // The Mosaic key is a secret: it never leaves the unit.
@@ -919,7 +1002,7 @@ impl AppState {
         (
             settings,
             (*self.library.get()).clone(),
-            self.media.snapshot(),
+            self.media.snapshot_files(),
         )
     }
 
@@ -965,7 +1048,9 @@ impl AppState {
         let mut l = lock(&self.live);
         let now = self.fans.status();
         l.fans = now.clone();
-        let every = Duration::from_secs(u64::from(self.settings.get().telemetry.fans.rpm_window_s));
+        let every = Duration::from_secs(u64::from(
+            self.settings.get_arc().telemetry.fans.rpm_window_s,
+        ));
         if fans_publish(&l.fans_pub.0, &now, l.fans_pub.1.elapsed(), every) {
             l.fans_pub = (now.clone(), Instant::now());
             self.publish(Event::Fans(now));
@@ -989,12 +1074,12 @@ impl AppState {
 
     /// Queue an image for `slot` (RAM only); returns the revision it will have.
     pub fn lw_put_image(&self, slot: Slot, bytes: Vec<u8>) -> Result<u64, LwCtlError> {
-        if !self.settings.get().living_window.enabled {
+        if !self.settings.get_arc().living_window.enabled {
             return Err(LwCtlError::Disabled);
         }
         let mut rt = lock(&self.lw);
         // Disabling clears the worker under this lock; look again so it is not restarted.
-        if !self.settings.get().living_window.enabled {
+        if !self.settings.get_arc().living_window.enabled {
             return Err(LwCtlError::Disabled);
         }
         let store = rt.data.images.0.clone();
@@ -1022,7 +1107,7 @@ impl AppState {
     /// sets `api_key` or `clear_api_key`.
     pub fn patch_lw_settings(&self, patch: Value) -> Result<LwSettings, SettingsError> {
         let _o = lock(&self.order);
-        let mut cur = self.settings.get().living_window;
+        let mut cur = self.settings.get_arc().living_window.clone();
         cur.mosaic = cur.mosaic.redacted();
         let new = apply_patch(&cur, patch)?;
         self.set_lw_settings_locked(new)
@@ -1084,7 +1169,7 @@ impl AppState {
     /// Starts, restarts or stops the Mosaic client and applies the gallery treatment to match the
     /// settings. Nothing runs while Living Window is disabled or Mosaic is not fully configured.
     pub fn lw_sync(&self) {
-        let lw = self.settings.get().living_window;
+        let lw = self.settings.get_arc().living_window.clone();
         let want = lw
             .enabled
             .then(|| MosaicCfg::from_settings(&lw.mosaic, &lw.images.allowed_hosts))
@@ -1120,7 +1205,7 @@ impl AppState {
 
     /// `POST /lw/control`.
     pub fn lw_control(&self, req: LwControlReq) -> Result<LwControlAck, LwCtlError> {
-        let enabled = self.settings.get().living_window.enabled;
+        let enabled = self.settings.get_arc().living_window.enabled;
         let hold = |h: Option<u32>, d: u32| -> Result<u32, LwCtlError> {
             let h = h.unwrap_or(d);
             if (1..=3600).contains(&h) {
@@ -1214,12 +1299,13 @@ impl AppState {
     }
 
     /// The Director inputs for this frame; cached until something changes.
-    fn lw_inputs(&self, rt: &mut LwRt, settings: &LwSettings) -> Arc<LwInputs> {
-        let time = lock(&self.live).time.clone();
+    fn lw_inputs(&self, rt: &mut LwRt, srev: u64, settings: &LwSettings) -> Arc<LwInputs> {
+        let live = lock(&self.live);
         if let Some(c) = &rt.cached {
+            // Revisions stand in for a deep compare of the settings.
             if c.rev == rt.rev
-                && c.settings == *settings
-                && c.time == time
+                && rt.cached_srev == srev
+                && c.time == live.time
                 && c.control == rt.control
             {
                 return c.clone();
@@ -1229,10 +1315,11 @@ impl AppState {
             settings: settings.clone(),
             data: rt.data.clone(),
             rev: rt.rev,
-            time,
+            time: live.time.clone(),
             control: rt.control.clone(),
         });
         rt.cached = Some(i.clone());
+        rt.cached_srev = srev;
         i
     }
 
@@ -1241,14 +1328,14 @@ impl AppState {
         if epoch != *last_epoch {
             *last_epoch = epoch;
             let _o = lock(&self.order);
-            let s = self.settings.get();
-            let _ = self.fans.set(s.fans);
+            let s = self.settings.get_arc();
+            let _ = self.fans.set(s.fans.clone());
             let _ = self.fans.set_window(s.telemetry.fans.rpm_window_s);
         }
         self.refresh_fans();
         let now = self.stats.read();
-        let cfg = self.settings.get();
-        let tcfg = cfg.living_window.time;
+        let cfg = self.settings.get_arc();
+        let tcfg = cfg.living_window.time.clone();
         let ptp = lock(&self.ptp).clone();
         let time = lock(&self.time).poll(Instant::now(), &tcfg, &ptp).clone();
         let mut l = lock(&self.live);
@@ -1288,7 +1375,8 @@ impl AppState {
     pub fn start_pollers(self: &Arc<Self>, period: Duration) {
         let weak: Weak<AppState> = Arc::downgrade(self);
         crate::pages::refresh_timezone();
-        crate::lw::chrony::apply(&self.settings.get().living_window.time);
+        crate::lw::chrony::apply(&self.settings.get_arc().living_window.time);
+        self.settings.install_panic_flush();
         self.lw_sync();
         spawn(move || {
             let mut epoch = 0;
@@ -1319,13 +1407,21 @@ impl AppState {
 
     pub fn shutdown(&self) {
         self.stop.store(true, Relaxed);
+        self.flush();
+    }
+
+    /// Write pending settings to disk now. Call before reboot, shutdown and update restarts.
+    pub fn flush(&self) {
+        if let Err(e) = self.settings.flush() {
+            eprintln!("settings: flush failed: {e}");
+        }
     }
 }
 
 impl EngineInputs for AppState {
     fn frame_inputs(&self) -> FrameInputs {
-        let s = self.settings.get();
-        let mut panel = s.panel;
+        let (s, srev) = self.settings.snapshot();
+        let mut panel = s.panel.clone();
         let over = {
             let mut o = lock(&self.over);
             match o.as_ref() {
@@ -1384,7 +1480,7 @@ impl EngineInputs for AppState {
         };
         self.set_display_status(status);
         let lw = (s.living_window.enabled || card)
-            .then(|| self.lw_inputs(&mut lock(&self.lw), &s.living_window));
+            .then(|| self.lw_inputs(&mut lock(&self.lw), srev, &s.living_window));
         if lw.is_none() {
             let mut l = lock(&self.live);
             if l.lw.is_some() {
@@ -1395,8 +1491,8 @@ impl EngineInputs for AppState {
             panel,
             shown,
             t0,
-            strip: s.strip,
-            power: s.power,
+            strip: s.strip.clone(),
+            power: s.power.clone(),
             lw,
         }
     }
@@ -1724,7 +1820,7 @@ mod tests {
         let mut st = s.settings.get();
         st.telemetry.fans.rpm_window_s = 7;
         let b = crate::backup::Backup {
-            format: crate::backup::FORMAT,
+            format: crate::backup::LEGACY_FORMAT,
             app_version: String::new(),
             settings: st,
             library: Default::default(),
@@ -1913,10 +2009,19 @@ mod tests {
             "sys/class/thermal/thermal_zone0/temp",
             "50100\n",
         );
-        sleep(Duration::from_millis(200));
+        // The poll stores the sample and decides on an event under one `live` hold, so once
+        // `/state` shows it, the decision is made.
+        let end = Instant::now() + Duration::from_secs(5);
+        let fresh = loop {
+            let f = s.snapshot().stats;
+            if (f.temp_c, f.uptime_s) == (Some(50.1), 99) {
+                break f;
+            }
+            assert!(Instant::now() < end, "poller never picked up the sample");
+            sleep(Duration::from_millis(5));
+        };
         assert!(sub.try_iter().next().is_none());
         // `/state` still serves the fresh sample while no event fires.
-        let fresh = s.snapshot().stats;
         assert_eq!((fresh.temp_c, fresh.uptime_s), (Some(50.1), 99));
         put(
             &d.path().join("root"),
@@ -2044,9 +2149,8 @@ mod tests {
             got += fast.try_iter().count();
         }
         assert_eq!(got, 201);
-        assert_eq!(slow.try_iter().count(), QUEUE);
-        assert!(slow.rx.try_recv().is_err());
-        assert_eq!(lock(&s.subs).len(), 1);
+        assert_eq!(slow.try_iter().count(), 1);
+        assert_eq!(s.bus.receiver_count(), 2);
     }
 
     #[test]
@@ -2310,7 +2414,7 @@ mod tests {
 
     #[test]
     fn restore_failure_after_media_step_changes_nothing() {
-        use crate::backup::{export, import};
+        use crate::backup::{import_tar, snapshot};
         let d = tempfile::tempdir().unwrap();
         let a = mk(&d.path().join("a"));
         let png = {
@@ -2329,7 +2433,8 @@ mod tests {
             },
         })
         .unwrap();
-        let backup = export(&a);
+        let mut backup = Vec::new();
+        snapshot(&a).write_to(&mut backup).unwrap();
 
         let b = mk(&d.path().join("b"));
 
@@ -2358,7 +2463,7 @@ mod tests {
         // Make the library write fail: the target of the rename is a non-empty directory.
         let lib = bp.join("data/library.json");
         fs::create_dir_all(lib.join("x")).unwrap();
-        let r = import(&b, backup);
+        let r = import_tar(&b, backup.as_slice());
         assert!(matches!(r, Err(crate::backup::BackupError::Io(_))), "{r:?}");
         assert_eq!(
             (

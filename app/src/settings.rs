@@ -5,7 +5,8 @@ use serde::Serialize;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 const FILE: &str = "settings.json";
@@ -18,11 +19,116 @@ pub enum SettingsError {
     Io(String),
 }
 
+/// Quiet time after the last change before `settings.json` is written.
+const DEBOUNCE: Duration = Duration::from_secs(2);
+/// Longest a continuous stream of changes may delay a write.
+const MAX_DELAY: Duration = Duration::from_secs(10);
+
+/// Settings live in memory; changes apply at once and reach disk after a quiet period
+/// (or on `flush`, which shutdown, reboot and update paths call).
 pub struct SettingsStore {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
     dir: PathBuf,
-    current: Mutex<Settings>,
+    /// Current settings and their revision (bumped on every change).
+    current: Mutex<(Arc<Settings>, u64)>,
     /// Serialises updates; `current` is held only to read or swap.
     write: Mutex<()>,
+    /// Revision last written to disk; also serialises file writes.
+    written: Mutex<u64>,
+    dirty: Mutex<Dirty>,
+    cv: Condvar,
+    debounce: Duration,
+}
+
+#[derive(Default)]
+struct Dirty {
+    /// (first change, last change) since the last write.
+    span: Option<(Instant, Instant)>,
+    stop: bool,
+}
+
+impl Inner {
+    fn snapshot(&self) -> (Arc<Settings>, u64) {
+        lock(&self.current).clone()
+    }
+
+    fn flush(&self) -> io::Result<()> {
+        let mut written = lock(&self.written);
+        let (s, rev) = self.snapshot();
+        if rev == *written {
+            return Ok(());
+        }
+        to_disk_value(&s).and_then(|v| write_json_atomic(&self.dir, FILE, &v))?;
+        *written = rev;
+        Ok(())
+    }
+
+    /// `flush` that gives up instead of waiting for a lock.
+    fn try_flush(&self) {
+        let (Ok(mut written), Ok(cur)) = (self.written.try_lock(), self.current.try_lock()) else {
+            return;
+        };
+        let (s, rev) = cur.clone();
+        drop(cur);
+        if rev != *written
+            && to_disk_value(&s)
+                .and_then(|v| write_json_atomic(&self.dir, FILE, &v))
+                .is_ok()
+        {
+            *written = rev;
+        }
+    }
+
+    fn mark_dirty(&self) {
+        let now = Instant::now();
+        let mut d = lock(&self.dirty);
+        let first = d.span.map_or(now, |(f, _)| f);
+        d.span = Some((first, now));
+        self.cv.notify_all();
+    }
+
+    fn writer(&self) {
+        let mut d = lock(&self.dirty);
+        loop {
+            if d.stop {
+                return;
+            }
+            let Some((first, last)) = d.span else {
+                d = self.cv.wait(d).unwrap_or_else(PoisonError::into_inner);
+                continue;
+            };
+            let due = (last + self.debounce).min(first + MAX_DELAY);
+            let now = Instant::now();
+            if now < due {
+                d = self
+                    .cv
+                    .wait_timeout(d, due - now)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+                continue;
+            }
+            d.span = None;
+            drop(d);
+            if let Err(e) = self.flush() {
+                eprintln!("settings: write failed: {e}");
+                self.mark_dirty();
+            }
+            d = lock(&self.dirty);
+        }
+    }
+}
+
+impl Drop for SettingsStore {
+    fn drop(&mut self) {
+        lock(&self.inner.dirty).stop = true;
+        self.inner.cv.notify_all();
+        if let Err(e) = self.inner.flush() {
+            eprintln!("settings: final write failed: {e}");
+        }
+    }
 }
 
 /// A `panel` without `brightness_cap` predates the cap: double its brightness (max 100)
@@ -144,36 +250,90 @@ impl SettingsStore {
                 Settings::default()
             }
         };
-        SettingsStore {
+        Self::with_debounce(dir, current, DEBOUNCE)
+    }
+
+    fn with_debounce(dir: &Path, current: Settings, debounce: Duration) -> SettingsStore {
+        let inner = Arc::new(Inner {
             dir: dir.to_path_buf(),
-            current: Mutex::new(current),
+            current: Mutex::new((Arc::new(current), 0)),
             write: Mutex::new(()),
+            written: Mutex::new(0),
+            dirty: Mutex::new(Dirty::default()),
+            cv: Condvar::new(),
+            debounce,
+        });
+        let w = inner.clone();
+        if let Err(e) = std::thread::Builder::new()
+            .name("settings-writer".into())
+            .spawn(move || w.writer())
+        {
+            eprintln!("settings: cannot start writer: {e}");
         }
+        SettingsStore { inner }
     }
 
     /// Whether the periodic panel re-send is enabled (no clone).
     pub fn panel_reinit(&self) -> bool {
-        lock(&self.current).power.panel_reinit
+        lock(&self.inner.current).0.power.panel_reinit
+    }
+
+    /// Shared snapshot and its revision; cheap enough for every frame.
+    pub fn snapshot(&self) -> (Arc<Settings>, u64) {
+        self.inner.snapshot()
+    }
+
+    /// Bumped by every change.
+    pub fn revision(&self) -> u64 {
+        lock(&self.inner.current).1
+    }
+
+    pub fn get_arc(&self) -> Arc<Settings> {
+        self.inner.snapshot().0
     }
 
     pub fn get(&self) -> Settings {
-        lock(&self.current).clone()
+        (*self.get_arc()).clone()
     }
 
-    /// Apply `f` to a copy, validate, persist atomically, then publish.
+    /// On panic (the release profile aborts) write pending changes first, best effort: never
+    /// blocks, then chains to the previous hook. Replaces the store a former call registered.
+    pub fn install_panic_flush(&self) {
+        static CUR: Mutex<Option<std::sync::Weak<Inner>>> = Mutex::new(None);
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        *lock(&CUR) = Some(Arc::downgrade(&self.inner));
+        ONCE.call_once(|| {
+            let prev = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                if let Ok(g) = CUR.try_lock() {
+                    if let Some(i) = g.as_ref().and_then(std::sync::Weak::upgrade) {
+                        i.try_flush();
+                    }
+                }
+                prev(info);
+            }));
+        });
+    }
+
+    /// Write pending changes to disk now (shutdown, reboot, update).
+    pub fn flush(&self) -> Result<(), SettingsError> {
+        self.inner
+            .flush()
+            .map_err(|e| SettingsError::Io(e.to_string()))
+    }
+
+    /// Apply `f` to a copy, validate, then publish in memory. Disk follows after a quiet period.
     pub fn update(&self, f: impl FnOnce(&mut Settings)) -> Result<Settings, SettingsError> {
-        let _w = lock(&self.write);
+        let _w = lock(&self.inner.write);
         let mut next = self.get();
         f(&mut next);
         next.validate().map_err(SettingsError::Invalid)?;
         next.normalize();
-        to_disk_value(&next)
-            .and_then(|v| write_json_atomic(&self.dir, FILE, &v))
-            .map_err(|e| {
-                eprintln!("settings: write failed: {e}");
-                SettingsError::Io(e.to_string())
-            })?;
-        *lock(&self.current) = next.clone();
+        {
+            let mut c = lock(&self.inner.current);
+            *c = (Arc::new(next.clone()), c.1 + 1);
+        }
+        self.inner.mark_dirty();
         Ok(next)
     }
 }
@@ -432,6 +592,7 @@ mod tests {
                 s.strip.effect = StripEffect::Scene;
             })
             .unwrap();
+        store.flush().unwrap();
         let raw: serde_json::Value =
             serde_json::from_slice(&fs::read(dir.path().join("settings.json")).unwrap()).unwrap();
         assert_eq!(raw["strip"]["effect"], "solid");
@@ -441,6 +602,7 @@ mod tests {
         store
             .update(|s| s.strip.effect = StripEffect::Rainbow)
             .unwrap();
+        store.flush().unwrap();
         let raw = fs::read_to_string(dir.path().join("settings.json")).unwrap();
         assert!(!raw.contains("strip_scene"));
     }
@@ -456,6 +618,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(store.get(), s);
+        store.flush().unwrap();
         let again = SettingsStore::open(dir.path());
         assert_eq!(again.get(), s);
         assert!(!dir.path().join("settings.json.tmp").exists());
@@ -475,9 +638,51 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = SettingsStore::open(dir.path());
         store.update(|s| s.panel.brightness = 50).unwrap();
+        store.flush().unwrap();
         let before = fs::read(dir.path().join("settings.json")).unwrap();
         assert!(store.update(|s| s.panel.brightness = 0).is_err());
         assert_eq!(fs::read(dir.path().join("settings.json")).unwrap(), before);
         assert_eq!(store.get().panel.brightness, 50);
+    }
+
+    #[test]
+    fn writes_after_quiet_period_and_coalesces() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::with_debounce(
+            dir.path(),
+            Settings::default(),
+            Duration::from_millis(150),
+        );
+        let r0 = store.revision();
+        for b in [10, 20, 30] {
+            store.update(|s| s.panel.brightness = b).unwrap();
+        }
+        assert_eq!(store.revision(), r0 + 3);
+        assert_eq!(store.get().panel.brightness, 30);
+        assert!(!dir.path().join("settings.json").exists());
+        std::thread::sleep(Duration::from_millis(600));
+        let again = SettingsStore::open(dir.path());
+        assert_eq!(again.get().panel.brightness, 30);
+    }
+
+    #[test]
+    fn drop_flushes_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::open(dir.path());
+        store.update(|s| s.panel.brightness = 33).unwrap();
+        drop(store);
+        assert_eq!(SettingsStore::open(dir.path()).get().panel.brightness, 33);
+    }
+
+    #[test]
+    fn try_flush_writes_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::open(dir.path());
+        store.update(|s| s.panel.brightness = 44).unwrap();
+        store.inner.try_flush();
+        assert_eq!(SettingsStore::open(dir.path()).get().panel.brightness, 44);
+        // A held lock means give up, not wait.
+        let _g = lock(&store.inner.written);
+        store.inner.try_flush();
     }
 }

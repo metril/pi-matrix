@@ -20,6 +20,6 @@ test('cap warning', () => {
 test('newer and backup name', () => {
   expect(newer('1.10.0', '1.9.0')).toBe(true);
   expect(newer('1.4.0', '1.4.0')).toBe(false);
-  expect(backupName('unit', new Date(2026, 11, 16, 23, 30))).toBe('unit-backup-2026-12-16.json');
+  expect(backupName('unit', new Date(2026, 11, 16, 23, 30))).toBe('unit-backup-2026-12-16.tar');
 });
 test('cap1', () => { expect(cap1('this unit')).toBe('This unit'); expect(cap1('')).toBe(''); });

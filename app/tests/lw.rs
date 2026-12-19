@@ -226,6 +226,7 @@ async fn ride_block_roundtrips_and_est_ftp_and_the_pin_are_exposed() {
     let (_, g) = call(&s, &t, Method::GET, "/lw/settings", None).await;
     assert_eq!(g["ride"]["ftp_w"], 250);
     let path = s._dir.path().join("data/settings.json");
+    s.state.flush();
     assert!(std::fs::read_to_string(&path)
         .unwrap()
         .contains("\"ftp_w\""));
@@ -238,6 +239,7 @@ async fn ride_block_roundtrips_and_est_ftp_and_the_pin_are_exposed() {
     )
     .await;
     assert_eq!(c, 200);
+    s.state.flush();
     let txt = std::fs::read_to_string(&path).unwrap();
     assert!(!txt.contains("ftp_w") && !txt.contains("living_window"));
 }
@@ -425,6 +427,7 @@ async fn enable_disable_restores_content_and_strip() {
     assert_eq!(st.strip.effect, pi_matrix::models::StripEffect::Solid);
     assert!(s.state.frame_inputs().lw.is_none());
     // Back to the default: the file no longer mentions living_window.
+    s.state.flush();
     let txt = std::fs::read_to_string(s._dir.path().join("data/settings.json")).unwrap();
     assert!(!txt.contains("living_window"));
 }
@@ -658,6 +661,7 @@ async fn mosaic_key_is_write_only_and_the_client_follows_the_settings() {
     assert!(v["mosaic"].get("api_key").is_none());
     assert_eq!(v["mosaic"]["endpoint_id"], "pi-matrix");
     // Stored on the unit, returned nowhere.
+    s.state.flush();
     assert!(std::fs::read_to_string(&disk).unwrap().contains(KEY));
     for p in ["/lw/settings", "/lw/state", "/backup"] {
         let r = s.http.get(s.url(p)).bearer_auth(&t).send().await.unwrap();
@@ -677,6 +681,7 @@ async fn mosaic_key_is_write_only_and_the_client_follows_the_settings() {
     assert!(v["mosaic"].get("has_api_key").is_none() || v["mosaic"]["has_api_key"] == false);
     let (_, st) = call(&s, &t, Method::GET, "/lw/state", None).await;
     assert!(st["mosaic"].is_null());
+    s.state.flush();
     assert!(!std::fs::read_to_string(&disk).unwrap().contains(KEY));
 }
 
@@ -689,6 +694,7 @@ async fn mosaic_runs_only_while_enabled_and_fully_configured() {
         || async { call(&s, &t, Method::GET, "/lw/state", None).await.1["mosaic"].clone() };
     // Default blocks are omitted from settings.json, so the file does not change.
     lw_put(&s, &t, json!({"enabled": false})).await;
+    s.state.flush();
     let plain = std::fs::read_to_string(&disk).unwrap();
     for k in ["mosaic", "gallery", "images", "api_key"] {
         assert!(!plain.contains(k), "{k} written while default");
@@ -699,6 +705,7 @@ async fn mosaic_runs_only_while_enabled_and_fully_configured() {
         json!({"enabled": false, "mosaic": {}, "gallery": {}, "images": {}}),
     )
     .await;
+    s.state.flush();
     assert!(
         std::fs::read_to_string(&disk).unwrap() == plain,
         "settings bytes changed"
@@ -967,6 +974,7 @@ async fn lw_settings_put_is_a_merge_patch() {
     assert_eq!(v["floor"]["day"], pi_matrix::models::LwFloor::default().day);
     assert_eq!(v["floor"]["adaptive"], true);
     // Invalid merged result: 422 and nothing changes.
+    s.state.flush();
     let stored = std::fs::read_to_string(&disk).unwrap();
     let (c, e) = lw_put(
         &s,
@@ -980,6 +988,7 @@ async fn lw_settings_put_is_a_merge_patch() {
     let (_, g) = call(&s, &t, Method::GET, "/lw/settings", None).await;
     assert!(g["dryer_typical_min"].is_null());
     assert_eq!(g["time"]["primary"], json!(["a.invalid"]));
+    s.state.flush();
     assert_eq!(std::fs::read_to_string(&disk).unwrap(), stored);
     // The key is neither exposed nor clobbered by patches that touch mosaic.
     let (_, v) = lw_put(&s, &t, json!({"mosaic": {"group_id": "grp2"}})).await;
