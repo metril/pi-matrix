@@ -5,7 +5,7 @@ import { TS } from '../lib/format';
 import { sameJson } from '../lib/forms';
 import { ECHO_HOLD_MS } from '../lib/throttle';
 import type { components } from '../schema.d.ts';
-import { Button, Segmented, Slider } from './controls';
+import { Button, Segmented, Slider, TextField } from './controls';
 import { CurveEditor } from './CurveEditor';
 
 type FanSettings = components['schemas']['FanSettings'];
@@ -45,6 +45,10 @@ export function FanControl({ n, reading, settings, tempC, onSave, onCopy, canCop
   const mode: FanMode = pend ?? reading?.mode ?? settings?.mode ?? { mode: 'auto' };
   const curve = draft ?? settings?.curve ?? [];
   const dirty = !!draft && !!settings && !sameJson(draft, settings.curve);
+  const [hv, setHv] = useState<string | null>(null);
+  const hys = settings?.hysteresis_c ?? 2;
+  const hn = Number(hv);
+  const herr = hv != null && (hv.trim() === '' || !(hn >= 0 && hn <= 10)) ? 'Enter 0 to 10.' : undefined;
   const send = async (s: FanSettings, what: 'curve' | 'mode') => { setBusy(true); const ok = await onSave(s, what); setBusy(false); return ok; };
   const setMode = (nm: FanMode) => { hold(nm); return send({ curve: settings!.curve, mode: nm }, 'mode').then((ok) => { if (!ok) { clearTimeout(pt.current); setPend(null); } return ok; }); };
 
@@ -73,6 +77,15 @@ export function FanControl({ n, reading, settings, tempC, onSave, onCopy, canCop
           ) : (
             <>
               <CurveEditor curve={curve} onChange={setDraft} tempC={tempC} actualPct={reading?.percent} />
+              <TextField
+                label="Hysteresis (°C)"
+                helper="Speed falls only when this much cooler. 0 follows the curve exactly."
+                type="number" inputMode="decimal" step="0.5" min={0} max={10}
+                value={hv ?? String(hys)}
+                error={herr}
+                onInput={(e) => setHv((e.currentTarget as HTMLInputElement).value)}
+                onChange={() => { if (hv != null && !herr && hn !== hys) void send({ hysteresis_c: hn }, 'mode').then((ok) => ok && setHv(null)); else if (!herr) setHv(null); }}
+              />
               {dirty && (
                 <div class="unsaved">
                   <span>Unsaved curve</span>
