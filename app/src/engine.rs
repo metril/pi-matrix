@@ -5,10 +5,11 @@ use crate::hw::PanelOutput;
 use crate::hw::{Panel, Strip};
 use crate::library::PageKind;
 use crate::lw::{Director, LwInputs, LwOut, LwStatus, Wall};
-use crate::models::{PanelSettings, PowerSettings, StripEffect, StripSettings};
+use crate::models::{PanelSettings, PowerSettings, SampleRegion, StripEffect, StripSettings};
 use crate::pages::{draw_media, render_page, LocalTime, MediaSource, RenderCtx};
 use crate::power::{assess_out, PowerStatus};
 use crate::render::{render_content, strip_pixels, Frame, PANEL_H, PANEL_W, STRIP_LEDS};
+use crate::strip_sample::Smoother;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::thread::{sleep, spawn, JoinHandle};
@@ -96,6 +97,18 @@ struct Buffers {
     strip: [[u8; 3]; STRIP_LEDS],
     /// Living Window renderer; exists only while an lw drawable is shown.
     lw: Option<Director>,
+    /// Smooths the strip while it copies the display; reset otherwise.
+    smoother: Smoother,
+}
+
+/// Rows the `scene` strip samples; `auto` is the scene's own band, else the bottom 8 rows.
+fn region_rows(r: SampleRegion, scene: Option<(usize, usize)>) -> (usize, usize) {
+    match r {
+        SampleRegion::Auto => scene.unwrap_or((PANEL_H - 8, PANEL_H - 1)),
+        SampleRegion::Bottom => (PANEL_H - 8, PANEL_H - 1),
+        SampleRegion::LowerThird => (PANEL_H - 21, PANEL_H - 1),
+        SampleRegion::Full => (0, PANEL_H - 1),
+    }
 }
 
 /// Strip brightness for the Living Window strip, relative to the panel (before the limiter).
@@ -122,6 +135,7 @@ fn tick(
         frame,
         strip: spx,
         lw,
+        smoother,
     } = bufs;
     let (ps, ss, pw) = (&fi.panel, &fi.strip, &fi.power);
     let t_ms = now.saturating_duration_since(fi.t0).as_millis() as u64;
@@ -157,23 +171,42 @@ fn tick(
         frame.px.fill([0; 3]);
     }
     let preview = want_preview.then(|| frame.clone());
-    // Strip effect `scene` follows the Director only while Living Window is drawing.
-    let lw_strip = lw_out
-        .as_ref()
-        .filter(|_| ss.on && ss.effect == StripEffect::Scene)
-        .and_then(|o| o.strip.map(|s| (s, o.brightness_scale)));
+    // Strip effect `scene`: Living Window designed strips (data-driven patterns) pass through;
+    // copies of the display (LW sampled scenes and all other content) are sampled and smoothed.
+    let scene = ss.on && ss.effect == StripEffect::Scene;
     let mut strip_b = ss.brightness;
-    if let Some((cells, k)) = lw_strip {
-        *spx = cells;
-        strip_b = (f32::from(ss.brightness) * LW_STRIP_K * k.clamp(0.0, 1.0)).floor() as u8;
-    } else if ss.on {
-        strip_pixels(
+    let lw_k = |o: &LwOut| {
+        (f32::from(ss.brightness) * LW_STRIP_K * o.brightness_scale.clamp(0.0, 1.0)).floor() as u8
+    };
+    let sample = |rows: (usize, usize), frame: &Frame| {
+        crate::strip_sample::sample(&frame.px, rows, ss.sample_method, ss.saturation)
+    };
+    let mut sampled = false;
+    match (&lw_out, scene) {
+        (Some(o), true) if o.strip_rows.is_some() => {
+            *spx = sample(region_rows(ss.sample_region, o.strip_rows), frame);
+            strip_b = lw_k(o);
+            sampled = true;
+        }
+        (Some(o), true) if o.strip.is_some() => {
+            *spx = o.strip.unwrap_or([[0; 3]; STRIP_LEDS]);
+            strip_b = lw_k(o);
+        }
+        (None, true) if ps.on => {
+            *spx = sample(region_rows(ss.sample_region, None), frame);
+            sampled = true;
+        }
+        _ if ss.on => strip_pixels(
             ss,
             now.saturating_duration_since(start).as_millis() as u64,
             spx,
-        );
+        ),
+        _ => spx.fill([0; 3]),
+    }
+    if sampled {
+        smoother.step(now, ss.smoothing_ms, spx);
     } else {
-        spx.fill([0; 3]);
+        smoother.reset();
     }
     // White balance is folded into the panel's output table, so `frame` stays unbalanced.
     let mut out = PanelOutput {
@@ -249,6 +282,7 @@ impl Engine {
                 frame: Frame::blank(),
                 strip: [[0; 3]; STRIP_LEDS],
                 lw: None,
+                smoother: Smoother::default(),
             };
             let mut last_lw_pub: Option<Instant> = None;
             let mut next_reinit = start;
@@ -728,6 +762,7 @@ mod tests {
                 frame: Frame::blank(),
                 strip: [[0; 3]; STRIP_LEDS],
                 lw: None,
+                smoother: Smoother::default(),
             };
             tick(
                 &fi,
@@ -768,6 +803,7 @@ mod tests {
             frame: Frame::blank(),
             strip: [[0; 3]; STRIP_LEDS],
             lw: None,
+            smoother: Smoother::default(),
         };
         let now = Instant::now();
         let (st, _) = tick(fi, now, now, &NoMedia, false, &mut bufs, &mut p, &mut s);
@@ -855,5 +891,58 @@ mod tests {
             panic!("no show")
         };
         assert!(o.brightness <= 100.0);
+    }
+
+    #[test]
+    fn scene_strip_mirrors_non_lw_frame() {
+        let ss = StripSettings {
+            on: true,
+            effect: StripEffect::Scene,
+            color: crate::models::Rgb { r: 0, g: 0, b: 0 },
+            ..Default::default()
+        };
+        let red = Content::Solid {
+            color: crate::models::Rgb { r: 200, g: 0, b: 0 },
+        };
+        let (_, s, ..) = tick_once(&lw_fi(Drawable::Content(red), None, ss));
+        let Some(StripCall::Show(c, _)) = s.last() else {
+            panic!("no show")
+        };
+        assert!(c.iter().all(|p| *p == [200, 0, 0]), "{:?}", c[0]);
+    }
+
+    #[test]
+    fn designed_lw_strip_bypasses_smoothing() {
+        let ss = StripSettings {
+            on: true,
+            effect: StripEffect::Scene,
+            smoothing_ms: 2000,
+            ..Default::default()
+        };
+        let (mut p, mut s) = (FakePanel::new(), FakeStrip::new());
+        let mut bufs = Buffers {
+            frame: Frame::blank(),
+            strip: [[0; 3]; STRIP_LEDS],
+            lw: None,
+            smoother: Smoother::default(),
+        };
+        let now = Instant::now();
+        let white = lw_fi(Drawable::Content(white()), None, ss.clone());
+        tick(&white, now, now, &NoMedia, false, &mut bufs, &mut p, &mut s);
+        // Night is a designed (dark) strip: it must not drag the white tail along.
+        let night = Drawable::Lw(crate::lw::LwMode::Playlist(crate::lw::LwPlaylist::Night));
+        let night = lw_fi(night, Some(lw_inputs(20)), ss);
+        let later = now + Duration::from_millis(33);
+        tick(
+            &night, later, now, &NoMedia, false, &mut bufs, &mut p, &mut s,
+        );
+        assert!(matches!(s.last(), Some(StripCall::Show(c, _)) if c.iter().all(|x| *x == [0; 3])));
+    }
+
+    #[test]
+    fn region_rows_resolves() {
+        assert_eq!(region_rows(SampleRegion::Auto, Some((38, 44))), (38, 44));
+        assert_eq!(region_rows(SampleRegion::Auto, None), (56, 63));
+        assert_eq!(region_rows(SampleRegion::Full, Some((38, 44))), (0, 63));
     }
 }

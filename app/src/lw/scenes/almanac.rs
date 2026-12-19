@@ -98,7 +98,10 @@ impl Scene for Almanac {
         "almanac"
     }
     fn flags(&self) -> SceneFlags {
-        SceneFlags::default()
+        SceneFlags {
+            strip_rows: Some((38, 44)),
+            ..SceneFlags::default()
+        }
     }
     fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
         let (t, v) = (c.t, &self.view);

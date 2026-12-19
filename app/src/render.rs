@@ -315,6 +315,7 @@ mod tests {
                 b: 30,
             },
             effect: StripEffect::Solid,
+            ..StripSettings::default()
         };
         let mut o = [[9; 3]; STRIP_LEDS];
         strip_pixels(&s, 0, &mut o);

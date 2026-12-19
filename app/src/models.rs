@@ -221,8 +221,33 @@ pub enum StripEffect {
     Solid,
     Rainbow,
     Breathe,
-    /// Driven by the Living Window scene; falls back to `Solid` otherwise.
+    /// Follows the display: Living Window scenes drive it, any other content is sampled from
+    /// the bottom of the panel.
     Scene,
+}
+
+/// Which band of the panel the `scene` strip samples.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SampleRegion {
+    /// The scene's own band in Living Window; the bottom 8 rows elsewhere.
+    #[default]
+    Auto,
+    Bottom,
+    LowerThird,
+    Full,
+}
+
+/// How a zone's pixels collapse to one colour.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SampleMethod {
+    Mean,
+    /// Saturated pixels dominate (default).
+    #[default]
+    Vivid,
+    /// Mean of the most common colour.
+    Dominant,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
@@ -233,6 +258,13 @@ pub struct StripSettings {
     pub brightness: u8,
     pub color: Rgb,
     pub effect: StripEffect,
+    /// Sampling band for effect `scene`.
+    pub sample_region: SampleRegion,
+    pub sample_method: SampleMethod,
+    /// Chroma scale, 0.0-2.0.
+    pub saturation: f32,
+    /// Smoothing time constant in ms, 0-2000 (0 = off).
+    pub smoothing_ms: u32,
 }
 
 impl Default for StripSettings {
@@ -246,6 +278,10 @@ impl Default for StripSettings {
                 b: 255,
             },
             effect: StripEffect::Solid,
+            sample_region: SampleRegion::Auto,
+            sample_method: SampleMethod::Vivid,
+            saturation: 1.0,
+            smoothing_ms: 200,
         }
     }
 }
@@ -254,6 +290,12 @@ impl Validate for StripSettings {
     fn validate(&self) -> Result<(), FieldError> {
         if self.brightness == 0 {
             return Err(FieldError::new("brightness", "must be 1-255"));
+        }
+        if !(0.0..=2.0).contains(&self.saturation) {
+            return Err(FieldError::new("saturation", "must be 0.0-2.0"));
+        }
+        if self.smoothing_ms > 2000 {
+            return Err(FieldError::new("smoothing_ms", "must be 0-2000"));
         }
         Ok(())
     }
@@ -1790,6 +1832,22 @@ impl Validate for Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn strip_sampling_settings_validate() {
+        assert!(StripSettings::default().validate().is_ok());
+        let bad = |f: fn(&mut StripSettings)| {
+            let mut s = StripSettings::default();
+            f(&mut s);
+            s.validate().unwrap_err().field
+        };
+        assert_eq!(bad(|s| s.saturation = 2.5), "saturation");
+        assert_eq!(bad(|s| s.saturation = -0.1), "saturation");
+        assert_eq!(bad(|s| s.smoothing_ms = 2001), "smoothing_ms");
+        // Old stored settings without the new keys still load.
+        let s: StripSettings = serde_json::from_str(r#"{"on":true}"#).unwrap();
+        assert_eq!(s.smoothing_ms, 200);
+    }
+
     use super::*;
 
     #[test]
