@@ -319,6 +319,7 @@ impl Engine {
                     &mut *panel,
                     &mut *strip,
                 );
+                crate::watchdog::frame_shown();
                 if let Some(f) = preview {
                     inputs.publish_frame(&f);
                     last_frame = Some(now);

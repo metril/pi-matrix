@@ -252,8 +252,9 @@ pub async fn licenses() -> ([(header::HeaderName, &'static str); 1], &'static st
 }
 
 #[utoipa::path(post, path = "/system/reboot", tag = "system", security(("bearer" = [])),
-    responses((status = 202, description = "Rebooting in about 1 s"), (status = 401, body = ErrorBody)))]
-pub async fn reboot(State(c): State<Shared>) -> StatusCode {
+    responses((status = 202, description = "Rebooting in about 1 s"), (status = 401, body = ErrorBody), (status = 503, body = ErrorBody, description = "helper unavailable")))]
+pub async fn reboot(State(c): State<Shared>) -> Result<StatusCode, ApiError> {
+    super::setup::need_helper(&c)?;
     let f = c.cfg.reboot.clone();
     let st = c.state.clone();
     tokio::spawn(async move {
@@ -264,12 +265,13 @@ pub async fn reboot(State(c): State<Shared>) -> StatusCode {
         })
         .await;
     });
-    StatusCode::ACCEPTED
+    Ok(StatusCode::ACCEPTED)
 }
 
 #[utoipa::path(post, path = "/system/shutdown", tag = "system", security(("bearer" = [])),
-    responses((status = 202, description = "Powering off in about 1 s"), (status = 401, body = ErrorBody)))]
-pub async fn shutdown(State(c): State<Shared>) -> StatusCode {
+    responses((status = 202, description = "Powering off in about 1 s"), (status = 401, body = ErrorBody), (status = 503, body = ErrorBody, description = "helper unavailable")))]
+pub async fn shutdown(State(c): State<Shared>) -> Result<StatusCode, ApiError> {
+    super::setup::need_helper(&c)?;
     let f = c.cfg.shutdown.clone();
     let st = c.state.clone();
     tokio::spawn(async move {
@@ -280,5 +282,5 @@ pub async fn shutdown(State(c): State<Shared>) -> StatusCode {
         })
         .await;
     });
-    StatusCode::ACCEPTED
+    Ok(StatusCode::ACCEPTED)
 }

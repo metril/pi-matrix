@@ -17,6 +17,7 @@ import type { components } from '../schema.d.ts';
 
 type Net = components['schemas']['NetworkStatus'];
 type Ssh = components['schemas']['SshStatus'];
+type Tok = components['schemas']['TokenInfo'];
 type Ptp = components['schemas']['PtpStatus'];
 type PtpTransport = components['schemas']['LwPtpTransport'];
 
@@ -139,17 +140,26 @@ function Remote({ unit }: { unit: string }) {
   const [s, setS] = useState<Ssh | null>(null);
   const [loadErr, setLoadErr] = useState('');
   const [text, setText] = useState('');
+  const [code, setCode] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const showCode = async () => {
+    try {
+      const r = await client.POST('/pair/start');
+      st.set({ toast: r.response.status === 204 || r.response.status === 409 ? `Enter the code on ${unit}'s panel` : errorText('generic', r.response.status, unit) });
+    } catch { st.set({ toast: errorText('generic', 'network', unit) }); }
+  };
   const load = () => void client.GET('/system/ssh-key').then((r) => { if (r.data) { setS(r.data); setLoadErr(''); } else setLoadErr(errorText('generic', r.response.status, unit)); }).catch(() => setLoadErr(errorText('generic', 'network', unit)));
   useEffect(load, []);
   const save = async () => {
     setBusy(true);
     setErr('');
     try {
-      const r = await client.PUT('/system/ssh-key', { body: { keys: text } });
-      if (r.response.status === 204) { setText(''); st.set({ toast: 'SSH keys saved' }); load(); }
+      const r = await client.PUT('/system/ssh-key', { body: { keys: text, code: code.trim() } });
+      if (r.response.status === 204) { setText(''); setCode(''); st.set({ toast: 'SSH keys saved' }); load(); }
       else if (r.response.status === 422) setErr("One of these lines isn't a valid public key.");
+      else if (r.response.status === 403) setErr('Wrong or expired code. Show a new one.');
+      else if (r.response.status === 503) setErr(`${cap1(unit)} cannot do this right now (helper unavailable).`);
       else setErr(errorText('generic', r.response.status, unit));
     } catch { setErr(errorText('generic', 'network', unit)); }
     setBusy(false);
@@ -170,11 +180,38 @@ function Remote({ unit }: { unit: string }) {
       ))}
       <div>
         <Textarea class="mono" label="Public keys" rows={6} placeholder="ssh-ed25519 AAAA... you@laptop" value={text} error={err} spellcheck={false} autocapitalize="none" autocorrect="off" onInput={(e) => setText(e.currentTarget.value)} helper={`Saving replaces all keys on ${unit}. Key login only, port 48448, user root.`} />
+        <TextField label="Code on the panel" inputMode="numeric" value={code} onInput={(e) => setCode(e.currentTarget.value)} helper="Changing SSH keys needs the code shown on the panel." />
         <div class="acts mt12">
-          <Button kind="primary" busy={busy} disabled={!text.trim()} onClick={() => void save()}>Save keys</Button>
+          <Button onClick={() => void showCode()}>Show code</Button>
+          <Button kind="primary" busy={busy} disabled={!text.trim() || code.trim().length !== 6} onClick={() => void save()}>Save keys</Button>
           {s?.enabled && <ConfirmInline label="Turn SSH off" question={`Turn SSH off on ${unit}?`} confirmLabel="Turn off" onConfirm={() => void off()} />}
         </div>
       </div>
+    </Fold>
+  );
+}
+
+function Tokens({ unit }: { unit: string }) {
+  const st = useContext(AppCtx);
+  const [l, setL] = useState<Tok[] | null>(null);
+  const load = () => void client.GET('/auth/tokens').then((r) => r.data && setL(r.data)).catch(() => {});
+  useEffect(load, []);
+  const revoke = async (id: string) => {
+    try {
+      const r = await client.DELETE('/auth/tokens/{id}', { params: { path: { id } } });
+      if (r.response.status === 204 || r.response.status === 404) { st.set({ toast: 'Device removed' }); load(); }
+      else st.set({ toast: errorText('generic', r.response.status, unit) });
+    } catch { st.set({ toast: errorText('generic', 'network', unit) }); }
+  };
+  const day = (u: number) => new Date(u * 1000).toLocaleDateString();
+  return (
+    <Fold title="Paired devices">
+      {l?.map((t) => (
+        <Row key={t.id} label={t.name} secondary={`Paired ${day(t.created_unix)}${t.last_used_unix ? `, used ${day(t.last_used_unix)}` : ''}`}>
+          <ConfirmInline label="Remove" question={`Remove ${t.name}?`} confirmLabel="Remove" onConfirm={() => void revoke(t.id)} />
+        </Row>
+      ))}
+      {l && !l.length && <div class="pad">No paired devices.</div>}
     </Fold>
   );
 }
@@ -398,6 +435,7 @@ export function System() {
       {(caps?.api_version ?? 0) >= 2 && <TimeServers unit={unit} />}
       <BackupGroup unit={unit} name={name} />
       <Remote unit={unit} />
+      <Tokens unit={unit} />
       <Group title="This browser">
         <div class="pad">
           <Button onClick={() => setToken(null)}>Forget this browser</Button>

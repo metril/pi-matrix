@@ -3,6 +3,7 @@
 mod auth;
 mod backup;
 mod events;
+mod host;
 mod library;
 mod lw;
 mod media;
@@ -66,6 +67,9 @@ pub(crate) struct Ctx {
     pub ws_open: std::sync::atomic::AtomicUsize,
     /// Pinged after a token is revoked so its event sockets can close.
     pub revoked: tokio::sync::broadcast::Sender<()>,
+    /// Extra allowed `Host` names (`PI_MATRIX_ALLOWED_HOSTS`).
+    pub extra_hosts: Vec<String>,
+    pub own_ips: host::OwnIps,
 }
 
 pub(crate) type Shared = Arc<Ctx>;
@@ -191,7 +195,7 @@ impl Modify for Security {
 #[openapi(
     info(title = "pi-matrix", description = "Control API for the pi-matrix LED case. Malformed or invalid request bodies are answered with 422 and a FieldError."),
     paths(
-        routes::health, auth::pair_start, auth::pair, auth::revoke_token, auth::challenge, routes::state, routes::capabilities,
+        routes::health, auth::pair_start, auth::pair, auth::revoke_token, auth::list_tokens, auth::delete_token, auth::challenge, routes::state, routes::capabilities,
         routes::put_panel, routes::put_strip, routes::get_fan, routes::put_fan, routes::put_power, routes::get_telemetry, routes::put_telemetry,
         events::events, routes::licenses, routes::reboot, routes::shutdown, update::get_update, update::post_update, update::put_update,
         setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key,
@@ -208,7 +212,7 @@ impl Modify for Security {
     components(schemas(
         crate::state::Event, crate::state::FullState, FieldError, ErrorBody,
         routes::Health, routes::Capabilities, routes::PanelSize,
-        auth::PairRequest, auth::PairResponse, auth::ChallengeResponse,
+        auth::PairRequest, auth::PairResponse, auth::TokenInfo, auth::ChallengeResponse,
         InUse, routes::Limits, routes::MediaUsage,
         crate::library::Page, crate::library::PageKind, crate::library::PageData,
         crate::library::Playlist, crate::library::PlaylistItem, crate::media::MediaInfo,
@@ -265,11 +269,20 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         backup: Default::default(),
         ws_open: Default::default(),
         revoked: tokio::sync::broadcast::channel(16).0,
+        extra_hosts: std::env::var("PI_MATRIX_ALLOWED_HOSTS")
+            .unwrap_or_default()
+            .split(',')
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect(),
+        own_ips: Default::default(),
     });
     let protected = Router::new()
         .route("/state", get(routes::state))
         .route("/capabilities", get(routes::capabilities))
         .route("/auth/token", delete(auth::revoke_token))
+        .route("/auth/tokens", get(auth::list_tokens))
+        .route("/auth/tokens/{id}", delete(auth::delete_token))
         .route("/panel", put(routes::put_panel).patch(routes::put_panel))
         .route("/strip", put(routes::put_strip).patch(routes::put_strip))
         .route(
@@ -370,6 +383,7 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         .route("/setup", get(web::index))
         .route("/assets/{name}", get(web::asset))
         .fallback(setup::fallback)
+        .layer(middleware::from_fn_with_state(ctx.clone(), host::check))
         .with_state(ctx.clone());
     (app, SetupWatcher(ctx))
 }
