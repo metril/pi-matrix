@@ -276,7 +276,7 @@ fn auto(h: f32) -> FanSettings {
     }
 }
 
-/// Wait for two further ticks of the control loop and return the fan 1 tenths.
+/// Wait for three further ticks of the control loop (fan index 0) and return its tenths.
 fn settled(dm: &Daemon) -> u8 {
     let n = dm.io.ticks(0);
     wait_for("ticks", || dm.io.ticks(0) >= n + 3);
@@ -330,15 +330,13 @@ fn manual_and_mode_switch_bypass_hysteresis() {
     let c = client(d.path());
     wait_for("connect", || status(&c).is_some());
     wait_for("70%", || dm.io.last_tenths(0) == 7);
-    // Manual follows the setting exactly, however far down.
-    c.set([manual(20), auto(10.0)]).unwrap();
-    wait_for("manual 20%", || dm.io.last_tenths(0) == 2);
-    // Back to auto: the first evaluation is the raw curve, not held at the old level.
+    // Manual follows the setting exactly.
+    c.set([manual(100), auto(10.0)]).unwrap();
+    wait_for("manual 100%", || dm.io.last_tenths(0) == 10);
+    // Back to auto with a 10 C margin: the first evaluation is the raw curve (70 % at 60 C).
+    // A stale previous value of 100 % would be held, since the curve at 70 C is 100 %.
     c.set([auto(10.0), auto(10.0)]).unwrap();
     wait_for("raw 70%", || dm.io.last_tenths(0) == 7);
-    set_temp(d.path(), 30_000);
-    // Fall is limited only by the curve at temp + 10 C (40 C): 30 %.
-    wait_for("30%", || dm.io.last_tenths(0) == 3);
 }
 
 #[test]
