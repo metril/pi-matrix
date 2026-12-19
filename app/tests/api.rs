@@ -198,6 +198,7 @@ async fn put_panel_persists_and_emits_event() {
     assert_eq!(v["type"], "panel");
     assert_eq!(v["data"]["brightness"], 40);
     assert_eq!(s.state.settings.get().panel.brightness, 40);
+    s.state.flush();
     let saved = std::fs::read_to_string(s._dir.path().join("data/settings.json")).unwrap();
     assert!(saved.contains("40"));
 }
@@ -568,15 +569,21 @@ async fn fan_path_checked_before_body_and_bearer_case() {
 
 #[tokio::test]
 async fn event_sockets_capped_at_8() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     let s = start().await;
     let t = s.token().await;
     let url = format!("ws://{}/api/v1/events?token={t}", s.addr);
     let mut open = Vec::new();
-    for _ in 0..8 {
+    // Browsers (token in the URL) get 7; the last slot is for header-authenticated clients.
+    for _ in 0..7 {
         open.push(tokio_tungstenite::connect_async(&url).await.unwrap().0);
     }
+    let mut req = url.clone().into_client_request().unwrap();
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {t}").parse().unwrap());
+    open.push(tokio_tungstenite::connect_async(req).await.unwrap().0);
     assert!(tokio_tungstenite::connect_async(&url).await.is_err());
-    drop(open.pop());
+    drop(open.remove(0));
     // slot frees once the server notices the disconnect
     let mut ok = false;
     for _ in 0..50 {
@@ -965,4 +972,35 @@ async fn panel_null_resets_cap_curve_gamma() {
     assert_eq!(v["brightness_cap"], d["brightness_cap"]);
     assert_eq!(v["output_curve"], d["output_curve"]);
     assert!((v["gamma"].as_f64().unwrap() - d["gamma"].as_f64().unwrap()).abs() < 1e-6);
+}
+
+#[tokio::test]
+async fn browser_sockets_leave_a_slot_for_api_clients() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let s = start().await;
+    let t = s.token().await;
+    let mut held = Vec::new();
+    for _ in 0..7 {
+        held.push(
+            tokio_tungstenite::connect_async(format!(
+                "ws://{}/api/v1/events?token={t}",
+                s.addr
+            ))
+            .await
+            .unwrap(),
+        );
+    }
+    assert!(tokio_tungstenite::connect_async(format!(
+        "ws://{}/api/v1/events?token={t}",
+        s.addr
+    ))
+    .await
+    .is_err());
+    let mut req = format!("ws://{}/api/v1/events", s.addr)
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {t}").parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    assert!(matches!(ws.next().await.unwrap().unwrap(), Message::Text(_)));
 }

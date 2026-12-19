@@ -557,6 +557,7 @@ mod tests {
                 s.strip.effect = StripEffect::Scene;
             })
             .unwrap();
+        store.flush().unwrap();
         let raw: serde_json::Value =
             serde_json::from_slice(&fs::read(dir.path().join("settings.json")).unwrap()).unwrap();
         assert_eq!(raw["strip"]["effect"], "solid");

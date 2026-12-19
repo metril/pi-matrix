@@ -1,16 +1,17 @@
 use super::{ApiError, ErrorBody, Shared};
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use std::sync::atomic::Ordering::SeqCst;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::broadcast::error::RecvError;
 
-const POLL: Duration = Duration::from_millis(500);
 const MAX_SOCKETS: usize = 8;
+/// Slots kept for clients that send the bearer header (Home Assistant, scripts); browsers
+/// pass the token in the URL and may not take the last one.
+const RESERVED: usize = 1;
+const SEND_WITHIN: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(30);
 const PONG_WITHIN: Duration = Duration::from_secs(60);
 
@@ -27,7 +28,9 @@ pub async fn events(
     uri: Uri,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    if c.ws_open.fetch_add(1, SeqCst) >= MAX_SOCKETS {
+    let api_client = headers.contains_key(axum::http::header::AUTHORIZATION);
+    let cap = if api_client { MAX_SOCKETS } else { MAX_SOCKETS - RESERVED };
+    if c.ws_open.fetch_add(1, SeqCst) >= cap {
         c.ws_open.fetch_sub(1, SeqCst);
         return Err(ApiError::Status(StatusCode::SERVICE_UNAVAILABLE));
     }
@@ -51,29 +54,10 @@ async fn run(mut socket: WebSocket, c: Shared, _slot: Slot, token: String) {
     if !c.tokens.valid(&token) {
         return;
     }
-    let sub = c.state.subscribe();
-    let (tx, mut rx) = mpsc::channel::<String>(16);
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop2 = stop.clone();
-    let pump = tokio::task::spawn_blocking(move || {
-        while !stop2.load(Relaxed) && !tx.is_closed() {
-            let t = Instant::now();
-            match sub.recv_timeout(POLL) {
-                Some(e) => {
-                    let Ok(json) = serde_json::to_string(&e) else {
-                        continue;
-                    };
-                    // A client that cannot keep up is dropped rather than waited for.
-                    if tx.try_send(json).is_err() {
-                        break;
-                    }
-                }
-                // Returning early means the subscription closed (fell behind).
-                None if t.elapsed() < POLL / 2 => break,
-                None => {}
-            }
-        }
-    });
+    let (first, mut rx) = c.state.subscribe_bus();
+    if send(&mut socket, first.json()).await.is_err() {
+        return;
+    }
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
     let mut last_pong = Instant::now();
     loop {
@@ -85,10 +69,21 @@ async fn run(mut socket: WebSocket, c: Shared, _slot: Slot, token: String) {
                     break;
                 }
             }
-            out = rx.recv() => match out {
-                Some(s) => if socket.send(Message::text(s)).await.is_err() { break },
-                None => break,
-            },
+            out = rx.recv() => {
+                let json = match out {
+                    Ok(m) => m.json(),
+                    // Fell behind: drop the stale backlog and start over from the full state.
+                    Err(RecvError::Lagged(_)) => {
+                        let (full, fresh) = c.state.subscribe_bus();
+                        rx = fresh;
+                        full.json()
+                    }
+                    Err(RecvError::Closed) => break,
+                };
+                if send(&mut socket, json).await.is_err() {
+                    break;
+                }
+            }
             _ = revoked.recv() => {
                 if !c.tokens.valid(&token) {
                     break;
@@ -101,7 +96,12 @@ async fn run(mut socket: WebSocket, c: Shared, _slot: Slot, token: String) {
             },
         }
     }
-    stop.store(true, Relaxed);
-    drop(rx);
-    let _ = pump.await;
+}
+
+/// A client that stops reading is dropped rather than waited for.
+async fn send(socket: &mut WebSocket, json: Utf8Bytes) -> Result<(), ()> {
+    match tokio::time::timeout(SEND_WITHIN, socket.send(Message::Text(json))).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(()),
+    }
 }
