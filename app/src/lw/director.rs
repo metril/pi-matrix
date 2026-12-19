@@ -159,6 +159,8 @@ pub struct Director {
     last_fb: Vec<u8>,
     /// Sampling rows of the scene drawn this frame, if its strip is a plain copy of the display.
     strip_rows: Option<(usize, usize)>,
+    /// Palette the sampled strip snaps to; rebuilt only when the scene's palette changes.
+    strip_palette: Option<std::sync::Arc<[Rgb]>>,
     tmp: Vec<u8>,
     cache: Option<Cache>,
     ring: Vec<u32>,
@@ -433,6 +435,7 @@ impl Director {
             trans: None,
             last_fb: Vec::new(),
             strip_rows: None,
+            strip_palette: None,
             tmp: Vec::new(),
             cache: None,
             ring: Vec::with_capacity(RING),
@@ -606,6 +609,7 @@ impl Director {
             strip: Some(cells),
             brightness_scale: scale as f32,
             strip_rows: self.strip_rows,
+            strip_palette: self.strip_rows.and(self.strip_palette.clone()),
         };
         self.status.scene = sel.id().to_string();
         self.status.world = match sel {
@@ -999,6 +1003,9 @@ impl Director {
             corner,
         };
         let (bright, rows) = (sc.flags().bright, sc.flags().strip_rows);
+        if sc.strip_palette() != self.strip_palette.as_deref() {
+            self.strip_palette = sc.strip_palette().map(std::sync::Arc::from);
+        }
         let tod = tod_of(inp, wall, now);
         let aw = self
             .lux_smooth
@@ -1055,6 +1062,9 @@ impl Scene for Over<'_> {
     }
     fn strip(&self, cv: &Canvas) -> Vec<Rgb> {
         self.base.strip(cv)
+    }
+    fn strip_palette(&self) -> Option<&[Rgb]> {
+        self.base.strip_palette()
     }
 }
 

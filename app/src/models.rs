@@ -222,7 +222,7 @@ pub enum StripEffect {
     Rainbow,
     Breathe,
     /// Follows the display: Living Window scenes drive it, any other content is sampled from
-    /// the bottom of the panel.
+    /// the bottom of the panel. Dark while the panel is off.
     Scene,
 }
 
