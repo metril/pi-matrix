@@ -263,7 +263,8 @@ struct Override {
 struct Live {
     /// Latest sample (served by `/state`); `stats_pub` is the snapshot the last `stats` event carried, updated field by field.
     stats: Stats,
-    stats_pub: (Stats, Instant),
+    /// `None` until the first publish and after a telemetry change: the next poll then publishes in full.
+    stats_pub: (Option<Stats>, Instant),
     fans: Option<FanStatus>,
     /// What the last `fans` event carried, and when.
     fans_pub: (Option<FanStatus>, Instant),
@@ -339,61 +340,95 @@ fn zero_power() -> PowerStatus {
 /// new uptime: a drift below a delta is within tolerance by definition, so the heartbeat does not
 /// refresh it. `/state` is unaffected and serves the latest sample.
 fn stats_step(
-    published: &Stats,
+    published: Option<&Stats>,
     latest: &Stats,
     cfg: &StatsReporting,
     since: Duration,
 ) -> Option<Stats> {
+    // Nothing published yet (startup, config change): the first event is the full sample.
+    let Some(p) = published else {
+        return Some(latest.clone());
+    };
     // Slightly under `tol` so f32 rounding (50.00 to 50.01) still counts as a full step.
     let far = |a: f32, b: f32, tol: f32| (a - b).abs() >= tol * 0.999;
     let far_opt = |a: Option<f32>, b: Option<f32>, tol: f32| match (a, b) {
         (Some(a), Some(b)) => far(a, b, tol),
         (a, b) => a.is_some() != b.is_some(),
     };
-    let (p, l) = (published, latest);
-    let mut out = p.clone();
+    // Exhaustive on purpose: a new `Stats` field must be handled here to compile.
+    let Stats {
+        temp_c,
+        clock_mhz,
+        core_volts,
+        load_1m,
+        mem_used_pct,
+        disk_used_pct,
+        throttled,
+        under_voltage_now,
+        throttled_now,
+        uptime_s,
+        undervoltage,
+    } = latest;
     let mut moved = false;
-    if far_opt(p.temp_c, l.temp_c, cfg.temp_c_delta) {
-        out.temp_c = l.temp_c;
-        moved = true;
-    }
-    if far_opt(p.core_volts, l.core_volts, 0.01) {
-        out.core_volts = l.core_volts;
-        moved = true;
-    }
-    if far(p.load_1m, l.load_1m, cfg.load_delta) {
-        out.load_1m = l.load_1m;
-        moved = true;
-    }
-    if far(p.mem_used_pct, l.mem_used_pct, cfg.mem_pct_delta) {
-        out.mem_used_pct = l.mem_used_pct;
-        moved = true;
-    }
-    if far(p.disk_used_pct, l.disk_used_pct, cfg.disk_pct_delta) {
-        out.disk_used_pct = l.disk_used_pct;
-        moved = true;
-    }
-    if far(p.clock_mhz, l.clock_mhz, 10.0) {
-        out.clock_mhz = l.clock_mhz;
-        moved = true;
-    }
-    if p.throttled != l.throttled
-        || p.under_voltage_now != l.under_voltage_now
-        || p.throttled_now != l.throttled_now
-        || p.undervoltage != l.undervoltage
-    {
-        out.throttled = l.throttled;
-        out.under_voltage_now = l.under_voltage_now;
-        out.throttled_now = l.throttled_now;
-        out.undervoltage = l.undervoltage;
-        moved = true;
-    }
-    if moved || since >= Duration::from_secs(u64::from(cfg.heartbeat_s)) {
-        out.uptime_s = l.uptime_s;
-        Some(out)
-    } else {
-        None
-    }
+    let mut gate = |hit: bool| {
+        moved |= hit;
+        hit
+    };
+    let out = Stats {
+        temp_c: if gate(far_opt(p.temp_c, *temp_c, cfg.temp_c_delta)) {
+            *temp_c
+        } else {
+            p.temp_c
+        },
+        clock_mhz: if gate(far(p.clock_mhz, *clock_mhz, 10.0)) {
+            *clock_mhz
+        } else {
+            p.clock_mhz
+        },
+        core_volts: if gate(far_opt(p.core_volts, *core_volts, 0.01)) {
+            *core_volts
+        } else {
+            p.core_volts
+        },
+        load_1m: if gate(far(p.load_1m, *load_1m, cfg.load_delta)) {
+            *load_1m
+        } else {
+            p.load_1m
+        },
+        mem_used_pct: if gate(far(p.mem_used_pct, *mem_used_pct, cfg.mem_pct_delta)) {
+            *mem_used_pct
+        } else {
+            p.mem_used_pct
+        },
+        disk_used_pct: if gate(far(p.disk_used_pct, *disk_used_pct, cfg.disk_pct_delta)) {
+            *disk_used_pct
+        } else {
+            p.disk_used_pct
+        },
+        throttled: if gate(p.throttled != *throttled) {
+            *throttled
+        } else {
+            p.throttled
+        },
+        under_voltage_now: if gate(p.under_voltage_now != *under_voltage_now) {
+            *under_voltage_now
+        } else {
+            p.under_voltage_now
+        },
+        throttled_now: if gate(p.throttled_now != *throttled_now) {
+            *throttled_now
+        } else {
+            p.throttled_now
+        },
+        undervoltage: if gate(p.undervoltage != *undervoltage) {
+            *undervoltage
+        } else {
+            p.undervoltage
+        },
+        // Uptime never gates; it rides along when an event goes out.
+        uptime_s: *uptime_s,
+    };
+    (moved || since >= Duration::from_secs(u64::from(cfg.heartbeat_s))).then_some(out)
 }
 
 /// Mode, percent or fault changes publish at once; RPM-only changes at most every `rpm_every`.
@@ -436,7 +471,7 @@ impl AppState {
     ) -> Arc<AppState> {
         let live = Live {
             stats: stats.read(),
-            stats_pub: (stats.read(), Instant::now()),
+            stats_pub: (None, Instant::now()),
             fans: fans.status(),
             fans_pub: (fans.status(), Instant::now()),
             power: zero_power(),
@@ -470,6 +505,13 @@ impl AppState {
 
     pub fn snapshot(&self) -> FullState {
         self.snap(&lock(&self.live))
+    }
+
+    /// `snap` for a `Full` event: later `stats` events must not go back behind it, so the
+    /// published snapshot becomes the latest sample (the heartbeat timer is left alone).
+    fn snap_full(&self, l: &mut Live) -> FullState {
+        l.stats_pub.0 = Some(l.stats.clone());
+        self.snap(l)
     }
 
     fn snap(&self, l: &Live) -> FullState {
@@ -536,9 +578,9 @@ impl AppState {
     pub fn subscribe(&self) -> Subscription {
         let (tx, rx) = sync_channel(QUEUE);
         // Lock order live -> subs, as in the publishers that hold `live`.
-        let live = lock(&self.live);
+        let mut live = lock(&self.live);
         let mut subs = lock(&self.subs);
-        let _ = tx.try_send(Event::Full(self.snap(&live)));
+        let _ = tx.try_send(Event::Full(self.snap_full(&mut live)));
         subs.push(tx);
         Subscription { rx }
     }
@@ -752,6 +794,7 @@ impl AppState {
         // Validate on its own so a 422 names `stats.heartbeat_s`, not `telemetry.stats.heartbeat_s`.
         t.validate().map_err(SettingsError::Invalid)?;
         let s = self.settings.update(|s| s.telemetry = t)?;
+        lock(&self.live).stats_pub.0 = None;
         // A disconnected link is fine: the window is pushed again on reconnect.
         let _ = self.fans.set_window(s.telemetry.fans.rpm_window_s);
         Ok(s.telemetry)
@@ -854,7 +897,7 @@ impl AppState {
         self.refresh_fans();
         let mut l = lock(&self.live);
         l.lib_rev = self.library.revision();
-        let full = Event::Full(self.snap(&l));
+        let full = Event::Full(self.snap_full(&mut l));
         self.publish(full);
         Ok(())
     }
@@ -1221,12 +1264,12 @@ impl AppState {
         }
         l.stats = now.clone();
         if let Some(out) = stats_step(
-            &l.stats_pub.0,
+            l.stats_pub.0.as_ref(),
             &now,
             &cfg.telemetry.stats,
             l.stats_pub.1.elapsed(),
         ) {
-            l.stats_pub = (out.clone(), Instant::now());
+            l.stats_pub = (Some(out.clone()), Instant::now());
             self.publish(Event::Stats(out));
         }
     }
@@ -1481,7 +1524,7 @@ mod tests {
     ) -> Option<Stats> {
         let mut b = a.clone();
         f(&mut b);
-        stats_step(a, &b, cfg, since)
+        stats_step(Some(a), &b, cfg, since)
     }
 
     #[test]
@@ -1897,6 +1940,7 @@ mod tests {
         sub.try_iter().for_each(drop);
         let root = d.path().join("root");
         let old = s.snapshot().stats.temp_c;
+        assert_eq!(old, Some(50.0));
         put(&root, "sys/class/thermal/thermal_zone0/temp", "50100\n");
         put(&root, "proc/loadavg", "5.00 0.00 0.00 1/1 1\n");
         let Some(Event::Stats(st)) =
@@ -1908,6 +1952,80 @@ mod tests {
         assert_eq!(st.temp_c, old);
         assert_eq!(s.snapshot().stats.temp_c, Some(50.1));
         s.shutdown();
+    }
+
+    #[test]
+    fn stats_values_land_in_output() {
+        let cfg = StatsReporting::default();
+        let z = Duration::ZERO;
+        let a = base_stats();
+        let out = step(&a, &|s| s.clock_mhz = a.clock_mhz + 20.0, &cfg, z).unwrap();
+        assert_eq!(out.clock_mhz, a.clock_mhz + 20.0);
+        let out = step(&a, &|s| s.core_volts = Some(0.95), &cfg, z).unwrap();
+        assert_eq!(out.core_volts, Some(0.95));
+        let out = step(&a, &|s| s.disk_used_pct = a.disk_used_pct + 0.02, &cfg, z).unwrap();
+        assert_eq!(out.disk_used_pct, a.disk_used_pct + 0.02);
+        let out = step(&a, &|s| s.temp_c = None, &cfg, z).unwrap();
+        assert_eq!(out.temp_c, None);
+        let uv = Some(crate::stats::UnderVoltage {
+            active: false,
+            count: 3,
+        });
+        let out = step(&a, &|s| s.undervoltage = uv, &cfg, z).unwrap();
+        assert_eq!(out.undervoltage, uv);
+        let out = step(&a, &|s| s.throttled = Some(5), &cfg, z).unwrap();
+        assert_eq!(out.throttled, Some(5));
+    }
+
+    #[test]
+    fn stats_first_publish_is_the_full_sample() {
+        let cfg = StatsReporting::default();
+        let a = base_stats();
+        assert_eq!(stats_step(None, &a, &cfg, Duration::ZERO), Some(a));
+    }
+
+    #[test]
+    fn stats_after_full_never_go_back_and_config_change_republishes() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let root = d.path().join("root");
+        s.poll(&mut 0);
+        // Latest temp drifts below its delta, then a Full is built: it carries 50.4.
+        put(&root, "sys/class/thermal/thermal_zone0/temp", "50400\n");
+        s.poll(&mut 0);
+        let sub = s.subscribe();
+        let Some(Event::Full(f)) = sub.recv_timeout(T) else {
+            panic!("full");
+        };
+        assert_eq!(f.stats.temp_c, Some(50.4));
+        // A load crossing now carries the Full's temp, not an older one.
+        put(&root, "proc/loadavg", "5.00 0.00 0.00 1/1 1\n");
+        s.poll(&mut 0);
+        let Some(Event::Stats(st)) = sub.try_iter().find(|e| matches!(e, Event::Stats(_))) else {
+            panic!("stats event");
+        };
+        assert_eq!((st.temp_c, st.load_1m), (Some(50.4), 5.0));
+        // A telemetry change republishes the full sample on the next poll.
+        put(&root, "sys/class/thermal/thermal_zone0/temp", "50600\n");
+        s.patch_telemetry(serde_json::json!({"stats": {"temp_c_delta": 2}}))
+            .unwrap();
+        s.poll(&mut 0);
+        let Some(Event::Stats(st)) = sub.try_iter().find(|e| matches!(e, Event::Stats(_))) else {
+            panic!("stats event");
+        };
+        assert_eq!(st.temp_c, Some(50.6));
+    }
+
+    #[test]
+    fn first_poll_publishes_stats() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let sub = s.subscribe();
+        // Subscribing built a Full, so reset as at startup: nothing published yet.
+        lock(&s.live).stats_pub.0 = None;
+        sub.try_iter().for_each(drop);
+        s.poll(&mut 0);
+        assert!(sub.try_iter().any(|e| matches!(e, Event::Stats(_))));
     }
 
     #[test]
