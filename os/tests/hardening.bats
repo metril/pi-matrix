@@ -55,3 +55,26 @@ pre() { RAUC_MF_VERSION=$1 run "$L/rauc-pre-install"; }
   grep -q 'BR2_ROOTFS_USERS_TABLES=' "$T/../configs/pi_matrix_rpi4_defconfig"
   grep -q 'pi-matrix-helper' "$T/../package/pi-matrix/pi-matrix.mk"
 }
+
+@test "dev_build_version_allows_install" {
+  echo 'VERSION_ID=3aa78d6' >"$PIM_ROOT/etc/os-release"
+  pre 0.1.0
+  [ "$status" -eq 0 ]
+}
+
+@test "v_prefixed_prerelease_is_prerelease" {
+  echo 'VERSION_ID=v0.3.0' >"$PIM_ROOT/etc/os-release"
+  pre v0.3.0-rc1
+  [ "$status" -ne 0 ]
+}
+
+@test "hotspot_allows_captive_portal_and_igmp" {
+  F=$T/../board/rootfs-overlay/etc/pi-matrix/nftables.conf
+  grep -q 'tcp dport { 53, 80, 8080 }' "$F"
+  grep -q 'igmp' "$F"
+}
+
+@test "os_init_locks_data_app_ownership" {
+  mkdir -p "$PIM_ROOT/data/app" "$BATS_TEST_TMPDIR/bin"
+  grep -q 'chown -R root:root' "$L/os-init"
+}

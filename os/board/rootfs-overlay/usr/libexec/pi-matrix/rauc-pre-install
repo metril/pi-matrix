@@ -7,7 +7,8 @@ set -eu
 new=${RAUC_MF_VERSION:-}
 cur=$(os_version)
 [ -n "$new" ] || { echo "rauc-pre-install: bundle has no version, refusing" >&2; exit 1; }
-[ -n "$cur" ] || exit 0
+# Dev builds (bare git sha) have no comparable version: allow.
+case $cur in [vV][0-9]*.[0-9]*|[0-9]*.[0-9]*) ;; *) exit 0 ;; esac
 if ! ver_ge "$new" "$cur"; then
   echo "rauc-pre-install: bundle $new is older than the running OS $cur, refusing" >&2
   exit 1

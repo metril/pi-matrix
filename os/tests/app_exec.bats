@@ -128,3 +128,17 @@ STUB
   VERIFY_MIN=0.5.0 run "$L/app-exec" pi-matrix a
   [ "$output" = "v1 a" ]
 }
+
+@test "verify_timeout_falls_back_to_factory" {
+  verifying_factory
+  printf '#!/bin/sh\nexit 124\n' >"$BATS_TEST_TMPDIR/timeout"; chmod +x "$BATS_TEST_TMPDIR/timeout"
+  PATH=$BATS_TEST_TMPDIR:$PATH run "$L/app-exec" pi-matrix a
+  [[ "$output" == *"factory a" ]]
+}
+
+@test "execs_from_verified_dir_not_symlink" {
+  verifying_factory
+  run "$L/app-exec" pi-matrix a
+  [ "$output" = "v1 a" ]
+  grep -q 'exec "\$dir/\$bin"' "$L/app-exec"
+}
