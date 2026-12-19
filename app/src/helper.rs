@@ -146,9 +146,54 @@ fn chrony_ok(c: &str) -> bool {
     })
 }
 
-fn text_ok(c: &str) -> bool {
-    c.len() <= 4096 && c.chars().all(|ch| ch == '\n' || (' '..='~').contains(&ch))
+/// The exact files the app writes: `chrony.env`, `ptp.env` and `ptp4l.conf`.
+fn run_file_ok(name: &str, c: &str) -> bool {
+    if c.len() > 1024 || !c.ends_with('\n') {
+        return false;
+    }
+    let lines: Vec<&str> = c[..c.len() - 1].split('\n').collect();
+    match name {
+        "chrony.env" => matches!(c, "PIM_CHRONY_ARGS=-x\n" | "PIM_CHRONY_ARGS=\n"),
+        "ptp.env" => match lines.as_slice() {
+            [i, t] => {
+                i.strip_prefix("PIM_PTP_IFACE=")
+                    .is_some_and(|v| v == "auto" || dev_ok(v))
+                    && matches!(
+                        *t,
+                        "PIM_PTP_TRANSPORT=-2" | "PIM_PTP_TRANSPORT=-4" | "PIM_PTP_TRANSPORT=-6"
+                    )
+            }
+            _ => false,
+        },
+        "ptp4l.conf" => {
+            lines.len() == 10
+                && lines[0] == "# managed by pi-matrix"
+                && lines[1] == "[global]"
+                && lines[2..].iter().zip(PTP_CONF_KEYS).all(|(l, (k, ok))| {
+                    l.strip_prefix(k)
+                        .and_then(|r| r.strip_prefix(' '))
+                        .is_some_and(ok)
+                })
+        }
+        _ => false,
+    }
 }
+
+type Check = fn(&str) -> bool;
+
+/// Keys of `ptp4l.conf` in the order the app writes them, with a check for each value.
+const PTP_CONF_KEYS: [(&str, Check); 8] = [
+    ("domainNumber", |v| {
+        v.parse::<u8>().is_ok_and(|n| n <= 127) && !v.starts_with('+')
+    }),
+    ("free_running", |v| matches!(v, "0" | "1")),
+    ("step_threshold", |v| v == "1.0"),
+    ("first_step_threshold", |v| v == "0.001"),
+    ("summary_interval", |v| v == "6"),
+    ("uds_address", |v| v == "/run/pi-matrix/ptp4l.sock"),
+    ("tx_timestamp_timeout", |v| v == "10"),
+    ("logging_level", |v| v == "6"),
+];
 
 impl Req {
     /// Strict check of every field; the helper runs this on every request.
@@ -190,9 +235,7 @@ impl Req {
             Req::AppInstall { version } | Req::AppConfirm { version } => {
                 crate::appbundle::safe_version(version)
             }
-            Req::RunFile { name, content } => {
-                matches!(name.as_str(), "ptp4l.conf" | "ptp.env" | "chrony.env") && text_ok(content)
-            }
+            Req::RunFile { name, content } => run_file_ok(name, content),
         };
         if ok {
             Ok(())
@@ -306,14 +349,21 @@ pub fn run_local(r: &Req, p: &OsPaths, deadline: Duration) -> Result<String, Str
     Ok(String::new())
 }
 
-/// Read a staged file without following a symlink; at most `MAX` bytes.
-fn read_staged(path: &Path) -> Result<Vec<u8>, String> {
+/// Read a staged file without following a symlink; at most `MAX` bytes. The staging dir
+/// itself must not be a symlink either, and the file must be a regular file (checked on the
+/// open descriptor, so a FIFO or device cannot block or surprise us).
+fn read_staged(dir: &Path, name: &str) -> Result<Vec<u8>, String> {
     use std::os::unix::fs::OpenOptionsExt;
     const MAX: u64 = 130 << 20;
+    let d = std::fs::symlink_metadata(dir).map_err(|e| io_err("staging", e))?;
+    if !d.file_type().is_dir() {
+        return Err("staging is not a directory".into());
+    }
+    let path = dir.join(name);
     let f = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
         .map_err(|e| io_err(&path.display().to_string(), e))?;
     let m = f.metadata().map_err(|e| e.to_string())?;
     if !m.is_file() || m.len() > MAX {
@@ -330,8 +380,8 @@ fn install_staged(p: &OsPaths, version: &str) -> Result<(), String> {
     let key = std::fs::read_to_string(&p.app_pub)
         .map_err(|e| format!("{}: {e}", p.app_pub.display()))
         .and_then(|s| crate::appbundle::parse_pubkey(&s))?;
-    let bundle = read_staged(&p.staging.join("bundle"))?;
-    let sig = read_staged(&p.staging.join("sig"))?;
+    let bundle = read_staged(&p.staging, "bundle")?;
+    let sig = read_staged(&p.staging, "sig")?;
     let os = std::fs::read_to_string(&p.os_release)
         .ok()
         .and_then(|s| crate::update::parse_os_version(&s));

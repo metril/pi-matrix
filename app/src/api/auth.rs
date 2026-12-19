@@ -176,10 +176,13 @@ impl Tokens {
 
 /// Challenge answers allowed per `START_WINDOW`.
 const MAX_CHALLENGES: usize = 30;
+/// Challenge answers allowed per `START_WINDOW` across all clients together.
+const MAX_CHALLENGES_ALL: usize = 300;
 
 #[derive(Default)]
 struct PairState {
     challenges: VecDeque<Instant>,
+    challenges_ip: std::collections::HashMap<IpAddr, VecDeque<Instant>>,
     code: Option<(String, Instant)>,
     wrong: u32,
     starts: VecDeque<Instant>,
@@ -485,10 +488,10 @@ impl Tokens {
 #[utoipa::path(get, path = "/auth/challenge", tag = "pairing",
     params(("nonce" = String, Query, description = "32-128 hex characters")),
     responses((status = 200, body = ChallengeResponse), (status = 422, body = FieldError),
-        (status = 429, body = ErrorBody, description = "More than 30 challenges in a minute")))]
+        (status = 429, body = ErrorBody, description = "More than 30 challenges in a minute from this address")))]
 pub async fn challenge(
     State(c): State<Shared>,
-    ConnectInfo(LocalAddr(local, _)): ConnectInfo<LocalAddr>,
+    ConnectInfo(LocalAddr(local, peer)): ConnectInfo<LocalAddr>,
     RawQuery(q): RawQuery,
 ) -> Result<Json<ChallengeResponse>, ApiError> {
     let nonce = q
@@ -513,10 +516,22 @@ pub async fn challenge(
         {
             p.challenges.pop_front();
         }
-        if p.challenges.len() >= MAX_CHALLENGES {
+        p.challenges_ip.retain(|_, q| {
+            while q.front().is_some_and(|t| now - *t >= START_WINDOW) {
+                q.pop_front();
+            }
+            !q.is_empty()
+        });
+        let ip = peer.ip();
+        if p.challenges.len() >= MAX_CHALLENGES_ALL
+            || p.challenges_ip
+                .get(&ip)
+                .is_some_and(|q| q.len() >= MAX_CHALLENGES)
+        {
             return Err(ApiError::Status(StatusCode::TOO_MANY_REQUESTS));
         }
         p.challenges.push_back(now);
+        p.challenges_ip.entry(ip).or_default().push_back(now);
     }
     let addr = local.to_string();
     Ok(Json(ChallengeResponse {
