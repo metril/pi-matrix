@@ -82,3 +82,63 @@ factory_version() { mkdir -p "$PIM_ROOT/usr/share/pi-matrix"; echo "$1" >"$PIM_R
   run "$L/app-exec" pi-matrix
   [ "$output" = "v0.3.0-3-gabc" ]
 }
+
+# Factory binary that implements --verify-app: VERIFY_RC / VERIFY_MIN steer the answer.
+verifying_factory() {
+  cat >"$PIM_ROOT/usr/local/bin/pi-matrix" <<'STUB'
+#!/bin/sh
+if [ "$1" = --verify-app ]; then
+  echo "verify $2" >>"$PIM_ROOT/verify.log"
+  [ -z "${VERIFY_MIN:-}" ] || echo "min_os=$VERIFY_MIN"
+  exit "${VERIFY_RC:-0}"
+fi
+echo factory "$@"
+STUB
+  chmod +x "$PIM_ROOT/usr/local/bin/pi-matrix"
+  printf '#!/bin/sh\necho v1 "$@"\n' >"$PIM_ROOT/data/app/1.0.0/pi-matrix"
+  chmod +x "$PIM_ROOT/data/app/1.0.0/pi-matrix"
+  ln -s 1.0.0 "$PIM_ROOT/data/app/current"
+  mkdir -p "$PIM_ROOT/etc"
+  echo 'VERSION_ID=0.5.0' >"$PIM_ROOT/etc/os-release"
+}
+
+@test "verified_bundle_runs_from_data" {
+  verifying_factory
+  VERIFY_MIN=0.4.0 run "$L/app-exec" pi-matrix a
+  [ "$output" = "v1 a" ]
+  [ "$(cat "$PIM_ROOT/verify.log")" = "verify $PIM_ROOT/data/app/1.0.0" ]
+}
+
+@test "failed_signature_falls_back_to_factory" {
+  verifying_factory
+  VERIFY_RC=1 run "$L/app-exec" pi-matrix a
+  [[ "$output" == *"verification of 1.0.0 failed"* ]]
+  [[ "$output" == *"factory a" ]]
+}
+
+@test "min_os_newer_than_running_os_falls_back" {
+  verifying_factory
+  VERIFY_MIN=0.6.0 run "$L/app-exec" pi-matrix a
+  [[ "$output" == *"needs OS 0.6.0"* ]]
+  [[ "$output" == *"factory a" ]]
+}
+
+@test "min_os_equal_to_running_os_runs_from_data" {
+  verifying_factory
+  VERIFY_MIN=0.5.0 run "$L/app-exec" pi-matrix a
+  [ "$output" = "v1 a" ]
+}
+
+@test "verify_timeout_falls_back_to_factory" {
+  verifying_factory
+  printf '#!/bin/sh\nexit 124\n' >"$BATS_TEST_TMPDIR/timeout"; chmod +x "$BATS_TEST_TMPDIR/timeout"
+  PATH=$BATS_TEST_TMPDIR:$PATH run "$L/app-exec" pi-matrix a
+  [[ "$output" == *"factory a" ]]
+}
+
+@test "execs_from_verified_dir_not_symlink" {
+  verifying_factory
+  run "$L/app-exec" pi-matrix a
+  [ "$output" = "v1 a" ]
+  grep -q 'exec "\$dir/\$bin"' "$L/app-exec"
+}

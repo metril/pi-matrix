@@ -27,3 +27,10 @@ CONFIG_SQUASHFS=y
 CONFIG_CMDLINE=""
 # No sound.
 # CONFIG_SND_BCM2835 is not set
+# nftables input allowlist (built in: no module loading on the read-only root).
+CONFIG_NETFILTER=y
+CONFIG_NF_CONNTRACK=y
+CONFIG_NF_TABLES=y
+CONFIG_NF_TABLES_INET=y
+CONFIG_NFT_CT=y
+CONFIG_IPV6=y
