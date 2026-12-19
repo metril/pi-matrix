@@ -62,7 +62,7 @@ pub(crate) struct Ctx {
     /// Held while a setup request is applied.
     pub apply: std::sync::Mutex<()>,
     /// Held by a running backup export or restore (one at a time).
-    pub backup: std::sync::Mutex<()>,
+    pub backup: Arc<tokio::sync::Mutex<()>>,
     pub ws_open: std::sync::atomic::AtomicUsize,
     /// Pinged after a token is revoked so its event sockets can close.
     pub revoked: tokio::sync::broadcast::Sender<()>,
@@ -213,7 +213,7 @@ impl Modify for Security {
         crate::library::Page, crate::library::PageKind, crate::library::PageData,
         crate::library::Playlist, crate::library::PlaylistItem, crate::media::MediaInfo,
         crate::display::Notification, crate::display::NotificationInfo, notify::Queued,
-        crate::backup::Backup, crate::backup::BackupMedia, crate::models::Settings,
+        crate::models::Settings,
         crate::models::UpdateSettings, crate::update::UpdateStatus, crate::update::UpdateState,
         crate::update::ChannelStatus, crate::update::UpdateTarget, crate::update::InstallRequest,
         crate::system::SetupRequest, crate::system::WifiCreds, setup::SshKeys,
@@ -253,6 +253,7 @@ pub fn router(state: Arc<AppState>, cfg: ApiConfig) -> Router {
 /// The router plus the setup watcher. Call `SetupWatcher::spawn` from inside the runtime;
 /// without it the setup screen never appears and the setup code is never made.
 pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, SetupWatcher) {
+    backup::sweep(&cfg.data_dir);
     let tokens = auth::Tokens::load(&cfg.data_dir);
     let ctx: Shared = Arc::new(Ctx {
         state,
@@ -319,7 +320,7 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         .route("/system/backup", get(backup::get_backup))
         .route(
             "/system/restore",
-            post(backup::restore).layer(DefaultBodyLimit::max(backup::MAX_RESTORE)),
+            post(backup::restore).layer(DefaultBodyLimit::disable()),
         )
         .route("/system/licenses", get(routes::licenses))
         .route("/system/reboot", post(routes::reboot))

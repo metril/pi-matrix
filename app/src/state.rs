@@ -984,7 +984,7 @@ impl AppState {
     /// Settings, library and persistent media as of one moment.
     pub(crate) fn backup_snapshot(
         &self,
-    ) -> (crate::models::Settings, Library, Vec<(MediaInfo, Vec<u8>)>) {
+    ) -> (crate::models::Settings, Library, Vec<(MediaInfo, std::fs::File)>) {
         let _o = lock(&self.order);
         let mut settings = self.settings.get();
         // The Mosaic key is a secret: it never leaves the unit.
@@ -992,7 +992,7 @@ impl AppState {
         (
             settings,
             (*self.library.get()).clone(),
-            self.media.snapshot(),
+            self.media.snapshot_files(),
         )
     }
 
@@ -1807,7 +1807,7 @@ mod tests {
         let mut st = s.settings.get();
         st.telemetry.fans.rpm_window_s = 7;
         let b = crate::backup::Backup {
-            format: crate::backup::FORMAT,
+            format: crate::backup::LEGACY_FORMAT,
             app_version: String::new(),
             settings: st,
             library: Default::default(),
@@ -2392,7 +2392,7 @@ mod tests {
 
     #[test]
     fn restore_failure_after_media_step_changes_nothing() {
-        use crate::backup::{export, import};
+        use crate::backup::{import_tar, snapshot};
         let d = tempfile::tempdir().unwrap();
         let a = mk(&d.path().join("a"));
         let png = {
@@ -2411,7 +2411,8 @@ mod tests {
             },
         })
         .unwrap();
-        let backup = export(&a);
+        let mut backup = Vec::new();
+        snapshot(&a).write_to(&mut backup).unwrap();
 
         let b = mk(&d.path().join("b"));
 
@@ -2440,7 +2441,7 @@ mod tests {
         // Make the library write fail: the target of the rename is a non-empty directory.
         let lib = bp.join("data/library.json");
         fs::create_dir_all(lib.join("x")).unwrap();
-        let r = import(&b, backup);
+        let r = import_tar(&b, backup.as_slice());
         assert!(matches!(r, Err(crate::backup::BackupError::Io(_))), "{r:?}");
         assert_eq!(
             (
