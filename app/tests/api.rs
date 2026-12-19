@@ -584,6 +584,7 @@ async fn event_sockets_capped_at_8() {
     open.push(tokio_tungstenite::connect_async(req).await.unwrap().0);
     assert!(tokio_tungstenite::connect_async(&url).await.is_err());
     drop(open.remove(0));
+    drop(open.remove(0));
     // slot frees once the server notices the disconnect
     let mut ok = false;
     for _ in 0..50 {
