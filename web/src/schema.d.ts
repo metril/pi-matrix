@@ -521,6 +521,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/settings/network": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the network access settings. */
+        get: operations["get_network_settings"];
+        /**
+         * Update the network access settings (extra allowed `Host` names).
+         * @description Partial update (JSON merge-patch, RFC 7396); arrays replace. 422 on invalid names.
+         *     `PATCH` is an alias.
+         */
+        put: operations["put_network_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/setup": {
         parameters: {
             query?: never;
@@ -2459,6 +2481,16 @@ export interface components {
         };
         /** @enum {string} */
         NetInterface: "ethernet" | "wifi" | "none";
+        /** @description Network access to the unit's own API. */
+        NetworkSettings: {
+            /**
+             * @description Extra DNS names the unit answers to in the `Host` header (for example behind a reverse
+             *     proxy), at most 16, lowercase. The unit's own name, `.local` names, its IP addresses and
+             *     `<name>.<search domain>` are always allowed.
+             * @default []
+             */
+            allowed_hosts: string[];
+        };
         NetworkStatus: {
             country?: string | null;
             interface: components["schemas"]["NetInterface"];
@@ -2866,6 +2898,12 @@ export interface components {
              *     }
              */
             living_window: components["schemas"]["LwSettings"];
+            /**
+             * @default {
+             *       "allowed_hosts": []
+             *     }
+             */
+            network: components["schemas"]["NetworkSettings"];
             /**
              * @default {
              *       "brightness": 100,
@@ -4868,6 +4906,80 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FieldError"];
+                };
+            };
+        };
+    };
+    get_network_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkSettings"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_network_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NetworkSettings"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkSettings"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldError"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

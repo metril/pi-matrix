@@ -1173,3 +1173,29 @@ async fn pairing_counts_wrong_codes_per_sender() {
         .unwrap();
     assert_eq!(r.status(), 200);
 }
+
+#[tokio::test]
+async fn allowed_hosts_setting_extends_the_host_allowlist() {
+    let s = start().await;
+    let t = s.token().await;
+    let get = |h: &'static str| {
+        let r = s.http.get(s.url("/health")).header("host", h);
+        async move { r.send().await.unwrap().status().as_u16() }
+    };
+    assert_eq!(get("matrix.example.org").await, 421);
+    let patch = |v: Value| {
+        let r = s
+            .http
+            .patch(s.url("/settings/network"))
+            .bearer_auth(&t)
+            .json(&v);
+        async move { r.send().await.unwrap().status().as_u16() }
+    };
+    assert_eq!(patch(json!({"allowed_hosts": ["Bad Name"]})).await, 422);
+    assert_eq!(
+        patch(json!({"allowed_hosts": ["matrix.example.org"]})).await,
+        200
+    );
+    assert_eq!(get("matrix.example.org:8080").await, 200);
+    assert_eq!(get("lyssa.attacker.com").await, 421);
+}

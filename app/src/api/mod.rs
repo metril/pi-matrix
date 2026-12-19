@@ -196,7 +196,7 @@ impl Modify for Security {
     info(title = "pi-matrix", description = "Control API for the pi-matrix LED case. Malformed or invalid request bodies are answered with 422 and a FieldError."),
     paths(
         routes::health, auth::pair_start, auth::pair, auth::revoke_token, auth::list_tokens, auth::delete_token, auth::challenge, routes::state, routes::capabilities,
-        routes::put_panel, routes::put_strip, routes::get_fan, routes::put_fan, routes::put_power, routes::get_telemetry, routes::put_telemetry,
+        routes::put_panel, routes::put_strip, routes::get_fan, routes::put_fan, routes::put_power, routes::get_telemetry, routes::put_telemetry, routes::get_network_settings, routes::put_network_settings,
         events::events, routes::licenses, routes::reboot, routes::shutdown, update::get_update, update::post_update, update::put_update,
         setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key,
         setup::get_ssh_key, setup::get_network,
@@ -218,7 +218,7 @@ impl Modify for Security {
         crate::library::Playlist, crate::library::PlaylistItem, crate::media::MediaInfo,
         crate::display::Notification, crate::display::NotificationInfo, notify::Queued,
         crate::models::Settings,
-        crate::models::UpdateSettings, crate::update::UpdateStatus, crate::update::UpdateState,
+        crate::models::UpdateSettings, crate::models::NetworkSettings, crate::update::UpdateStatus, crate::update::UpdateState,
         crate::update::ChannelStatus, crate::update::UpdateTarget, crate::update::InstallRequest,
         crate::system::SetupRequest, crate::system::WifiCreds, setup::SshKeys,
         crate::system::SshStatus, crate::system::SshKeyInfo, crate::system::NetworkStatus,
@@ -297,6 +297,12 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
             get(routes::get_telemetry)
                 .put(routes::put_telemetry)
                 .patch(routes::put_telemetry),
+        )
+        .route(
+            "/settings/network",
+            get(routes::get_network_settings)
+                .put(routes::put_network_settings)
+                .patch(routes::put_network_settings),
         )
         .route("/events", get(events::events))
         .route("/pages", get(library::list_pages))

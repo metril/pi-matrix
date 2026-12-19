@@ -1,7 +1,7 @@
 use super::{ApiError, Body, ErrorBody, Shared};
 use crate::models::{
-    FanSettings, FieldError, PanelSettings, PanelUpdate, PowerSettings, StripSettings,
-    TelemetrySettings, CONTENT_TYPES, STRIP_EFFECTS,
+    FanSettings, FieldError, NetworkSettings, PanelSettings, PanelUpdate, PowerSettings,
+    StripSettings, TelemetrySettings, CONTENT_TYPES, STRIP_EFFECTS,
 };
 use crate::settings::SettingsError;
 use crate::state::FullState;
@@ -173,6 +173,28 @@ pub async fn put_power(
     Body(p): Body<serde_json::Value>,
 ) -> Result<Json<PowerSettings>, ApiError> {
     blocking(move || c.state.patch_power(p)).await
+}
+
+/// Get the network access settings.
+#[utoipa::path(get, path = "/settings/network", tag = "settings", security(("bearer" = [])),
+    responses((status = 200, body = NetworkSettings), (status = 401, body = ErrorBody)))]
+pub async fn get_network_settings(State(c): State<Shared>) -> Json<NetworkSettings> {
+    Json(c.state.settings.get().network)
+}
+
+/// Update the network access settings (extra allowed `Host` names).
+///
+/// Partial update (JSON merge-patch, RFC 7396); arrays replace. 422 on invalid names.
+/// `PATCH` is an alias.
+#[utoipa::path(put, path = "/settings/network", tag = "settings", security(("bearer" = [])),
+    request_body = NetworkSettings,
+    responses((status = 200, body = NetworkSettings), (status = 401, body = ErrorBody),
+        (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
+pub async fn put_network_settings(
+    State(c): State<Shared>,
+    Body(p): Body<serde_json::Value>,
+) -> Result<Json<NetworkSettings>, ApiError> {
+    blocking(move || c.state.patch_network(p)).await
 }
 
 /// Get the reporting thresholds.
