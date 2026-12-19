@@ -1,6 +1,6 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { render } from 'preact-render-to-string';
-import { Hardware } from '../src/screens/Hardware';
+import { Hardware, resetCurve } from '../src/screens/Hardware';
 import { AppCtx, createStore } from '../src/lib/store';
 
 const health = { hostname: 'unit', ok: true, setup_mode: false, unit_id: 'u1', version: '1.4.0' } as never;
@@ -56,7 +56,7 @@ test('limiter on shows confirm trigger and curve editor', () => {
 
 test('hardware owns panel calibration and auto-recovery, in order', () => {
   const h = html();
-  const at = ['>Panels<', 'Brightness cap', 'Panel auto-recovery', 'White balance', '>Fans<', '>Power<', 'Power budget (advanced)', '>Since boot<'].map((t) => { expect(h).toContain(t); return h.indexOf(t); });
+  const at = ['>Panels<', 'Brightness cap', 'Panel auto-recovery', 'White balance', '>Fans<', '>Power<', 'Power budget (advanced)', 'Reporting (advanced)', '>Since boot<'].map((t) => { expect(h).toContain(t); return h.indexOf(t); });
   expect(at).toEqual([...at].sort((a, b) => a - b));
   expect(h).not.toContain('Panel re-setup');
   expect(h.indexOf('Core voltage')).toBeGreaterThan(h.indexOf('Uptime'));
@@ -65,4 +65,22 @@ test('hardware owns panel calibration and auto-recovery, in order', () => {
 test('cap above 50 shows warning', () => {
   expect(html({}, null, 70)).toContain('Above 50');
   expect(html({}, null, 50)).not.toContain('Above 50');
+});
+
+test('reporting section lists the six fields and a save button', () => {
+  const h = html();
+  for (const l of ['Temp step', 'Load step', 'Memory step', 'Disk step', 'Heartbeat (s)', 'Fan RPM window (s)', 'Save reporting']) expect(h).toContain(l);
+});
+
+test('curve reset needs confirmation and clears rows only after the unit saved it', async () => {
+  const go = async (ask: boolean, saved: boolean) => {
+    vi.stubGlobal('confirm', () => ask);
+    const c = { sent: 0, cleared: 0 };
+    await resetCurve(async () => { c.sent++; return saved; }, () => c.cleared++);
+    return c;
+  };
+  expect(await go(false, true)).toEqual({ sent: 0, cleared: 0 });
+  expect(await go(true, true)).toEqual({ sent: 1, cleared: 1 });
+  expect(await go(true, false)).toEqual({ sent: 1, cleared: 0 });
+  vi.unstubAllGlobals();
 });

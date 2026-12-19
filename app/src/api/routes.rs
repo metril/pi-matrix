@@ -1,7 +1,7 @@
 use super::{ApiError, Body, ErrorBody, Shared};
 use crate::models::{
     FanSettings, FieldError, PanelSettings, PanelUpdate, PowerSettings, StripSettings,
-    CONTENT_TYPES, STRIP_EFFECTS,
+    TelemetrySettings, CONTENT_TYPES, STRIP_EFFECTS,
 };
 use crate::settings::SettingsError;
 use crate::state::FullState;
@@ -173,6 +173,31 @@ pub async fn put_power(
     Body(p): Body<serde_json::Value>,
 ) -> Result<Json<PowerSettings>, ApiError> {
     blocking(move || c.state.patch_power(p)).await
+}
+
+/// Get the reporting thresholds.
+#[utoipa::path(get, path = "/telemetry", tag = "settings", security(("bearer" = [])),
+    responses((status = 200, body = TelemetrySettings), (status = 401, body = ErrorBody)))]
+pub async fn get_telemetry(State(c): State<Shared>) -> Json<TelemetrySettings> {
+    Json(c.state.settings.get().telemetry)
+}
+
+/// Update the reporting thresholds.
+///
+/// How much a Pi reading must move before a `stats` event is sent, the heartbeat, and the fan
+/// RPM averaging window (also the minimum gap between RPM-only `fans` events). Partial update
+/// (JSON merge-patch, RFC 7396): only the fields sent change; objects merge recursively; `null`
+/// resets a field to its default. The merged result is validated as a whole (422 on failure,
+/// nothing changes). The fan window applies live. `PATCH` is an alias.
+#[utoipa::path(put, path = "/telemetry", tag = "settings", security(("bearer" = [])),
+    request_body = TelemetrySettings,
+    responses((status = 200, body = TelemetrySettings), (status = 401, body = ErrorBody),
+        (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
+pub async fn put_telemetry(
+    State(c): State<Shared>,
+    Body(p): Body<serde_json::Value>,
+) -> Result<Json<TelemetrySettings>, ApiError> {
+    blocking(move || c.state.patch_telemetry(p)).await
 }
 
 #[utoipa::path(get, path = "/fans/{n}", tag = "settings", security(("bearer" = [])),

@@ -15,7 +15,7 @@ use crate::lw::{LwControl, LwInputs, LwMode, LwPlaylist, LwStatus, TimeStatus};
 use crate::media::{MediaError, MediaInfo, MediaStore, Prepared};
 use crate::models::{
     Content, FanSettings, FieldError, LwSettings, PanelSettings, PanelUpdate, PowerSettings,
-    StripEffect, StripSettings, UpdateSettings, Validate,
+    StatsReporting, StripEffect, StripSettings, TelemetrySettings, UpdateSettings, Validate,
 };
 use crate::pages::MediaSource;
 use crate::power::{PowerEstimate, PowerStatus};
@@ -33,9 +33,6 @@ use std::time::{Duration, Instant};
 use utoipa::ToSchema;
 
 const QUEUE: usize = 64;
-const STATS_REPUBLISH: Duration = Duration::from_secs(30);
-/// RPM-only changes publish at most this often.
-const FANS_RPM_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
 pub struct FullState {
@@ -264,8 +261,9 @@ struct Override {
 }
 
 struct Live {
+    /// Latest sample (served by `/state`); `stats_pub` is what the last `stats` event carried.
     stats: Stats,
-    stats_at: Instant,
+    stats_pub: (Stats, Instant),
     fans: Option<FanStatus>,
     /// What the last `fans` event carried, and when.
     fans_pub: (Option<FanStatus>, Instant),
@@ -329,30 +327,43 @@ fn zero_power() -> PowerStatus {
     }
 }
 
-/// Ignores uptime and small float jitter (temp, mem and disk 0.5, load 0.05, clock 10 MHz).
-fn stats_changed(old: &Stats, new: &Stats) -> bool {
-    let far = |a: f32, b: f32, tol: f32| (a - b).abs() >= tol;
-    let mut o = old.clone();
-    o.uptime_s = new.uptime_s;
-    match (o.temp_c, new.temp_c) {
-        (Some(a), Some(b)) if !far(a, b, 0.5) => o.temp_c = new.temp_c,
-        _ => {}
+/// Whether `new` should be published given the last published `old`, `since` that publish and
+/// the telemetry settings. Uptime never counts. Temperature, load, memory and disk publish once
+/// they differ from `old` by their delta (hysteresis against the published value, not the previous
+/// sample); clock moves by 10 MHz, core volts by 0.01 V; temperature appearing or vanishing,
+/// throttle and under-voltage flags and counts publish at once. After `heartbeat_s` everything does.
+fn stats_changed(old: &Stats, new: &Stats, cfg: &StatsReporting, since: Duration) -> bool {
+    if since >= Duration::from_secs(u64::from(cfg.heartbeat_s)) {
+        return true;
     }
-    for (a, b, tol) in [
-        (&mut o.mem_used_pct, new.mem_used_pct, 0.5),
-        (&mut o.disk_used_pct, new.disk_used_pct, 0.5),
-        (&mut o.load_1m, new.load_1m, 0.05),
-        (&mut o.clock_mhz, new.clock_mhz, 10.0),
-    ] {
-        if !far(*a, b, tol) {
-            *a = b;
-        }
-    }
-    o != *new
+    // Slightly under `tol` so f32 rounding (50.00 to 50.01) still counts as a full step.
+    let far = |a: f32, b: f32, tol: f32| (a - b).abs() >= tol * 0.999;
+    let temp = match (old.temp_c, new.temp_c) {
+        (Some(a), Some(b)) => far(a, b, cfg.temp_c_delta),
+        (a, b) => a.is_some() != b.is_some(),
+    };
+    let volts = match (old.core_volts, new.core_volts) {
+        (Some(a), Some(b)) => far(a, b, 0.01),
+        (a, b) => a.is_some() != b.is_some(),
+    };
+    temp || volts
+        || far(old.load_1m, new.load_1m, cfg.load_delta)
+        || far(old.mem_used_pct, new.mem_used_pct, cfg.mem_pct_delta)
+        || far(old.disk_used_pct, new.disk_used_pct, cfg.disk_pct_delta)
+        || far(old.clock_mhz, new.clock_mhz, 10.0)
+        || old.throttled != new.throttled
+        || old.under_voltage_now != new.under_voltage_now
+        || old.throttled_now != new.throttled_now
+        || old.undervoltage != new.undervoltage
 }
 
-/// Mode, percent or fault changes publish at once; RPM-only changes at most every `FANS_RPM_EVERY`.
-fn fans_publish(sent: &Option<FanStatus>, new: &Option<FanStatus>, since: Duration) -> bool {
+/// Mode, percent or fault changes publish at once; RPM-only changes at most every `rpm_every`.
+fn fans_publish(
+    sent: &Option<FanStatus>,
+    new: &Option<FanStatus>,
+    since: Duration,
+    rpm_every: Duration,
+) -> bool {
     let (Some(old), Some(new)) = (sent, new) else {
         return sent != new;
     };
@@ -363,7 +374,7 @@ fn fans_publish(sent: &Option<FanStatus>, new: &Option<FanStatus>, since: Durati
     for (a, b) in o.fans.iter_mut().zip(&new.fans) {
         a.rpm = b.rpm;
     }
-    o != *new || since >= FANS_RPM_EVERY
+    o != *new || since >= rpm_every
 }
 
 fn power_changed(a: &PowerStatus, b: &PowerStatus) -> bool {
@@ -386,7 +397,7 @@ impl AppState {
     ) -> Arc<AppState> {
         let live = Live {
             stats: stats.read(),
-            stats_at: Instant::now(),
+            stats_pub: (stats.read(), Instant::now()),
             fans: fans.status(),
             fans_pub: (fans.status(), Instant::now()),
             power: zero_power(),
@@ -683,6 +694,30 @@ impl AppState {
         Ok(s.power)
     }
 
+    /// Merge-patch (RFC 7396) of the stored telemetry settings, under the setter lock.
+    pub fn patch_telemetry(&self, patch: Value) -> Result<TelemetrySettings, SettingsError> {
+        let _o = lock(&self.order);
+        let t = apply_patch(&self.settings.get().telemetry, patch)?;
+        self.set_telemetry_locked(t)
+    }
+
+    pub fn set_telemetry(&self, t: TelemetrySettings) -> Result<TelemetrySettings, SettingsError> {
+        let _o = lock(&self.order);
+        self.set_telemetry_locked(t)
+    }
+
+    fn set_telemetry_locked(
+        &self,
+        t: TelemetrySettings,
+    ) -> Result<TelemetrySettings, SettingsError> {
+        // Validate on its own so a 422 names `stats.heartbeat_s`, not `telemetry.stats.heartbeat_s`.
+        t.validate().map_err(SettingsError::Invalid)?;
+        let s = self.settings.update(|s| s.telemetry = t)?;
+        // A disconnected link is fine: the window is pushed again on reconnect.
+        let _ = self.fans.set_window(s.telemetry.fans.rpm_window_s);
+        Ok(s.telemetry)
+    }
+
     pub fn set_fan(&self, index: usize, f: FanSettings) -> Result<FanSettings, SettingsError> {
         Self::check_fan(index)?;
         let _o = lock(&self.order);
@@ -776,6 +811,7 @@ impl AppState {
         }
         self.lw_sync();
         let _ = self.fans.set(s.fans.clone());
+        let _ = self.fans.set_window(s.telemetry.fans.rpm_window_s);
         self.refresh_fans();
         let mut l = lock(&self.live);
         l.lib_rev = self.library.revision();
@@ -847,7 +883,8 @@ impl AppState {
         let mut l = lock(&self.live);
         let now = self.fans.status();
         l.fans = now.clone();
-        if fans_publish(&l.fans_pub.0, &now, l.fans_pub.1.elapsed()) {
+        let every = Duration::from_secs(u64::from(self.settings.get().telemetry.fans.rpm_window_s));
+        if fans_publish(&l.fans_pub.0, &now, l.fans_pub.1.elapsed(), every) {
             l.fans_pub = (now.clone(), Instant::now());
             self.publish(Event::Fans(now));
         }
@@ -1122,11 +1159,14 @@ impl AppState {
         if epoch != *last_epoch {
             *last_epoch = epoch;
             let _o = lock(&self.order);
-            let _ = self.fans.set(self.settings.get().fans);
+            let s = self.settings.get();
+            let _ = self.fans.set(s.fans);
+            let _ = self.fans.set_window(s.telemetry.fans.rpm_window_s);
         }
         self.refresh_fans();
         let now = self.stats.read();
-        let tcfg = self.settings.get().living_window.time;
+        let cfg = self.settings.get();
+        let tcfg = cfg.living_window.time;
         let ptp = lock(&self.ptp).clone();
         let time = lock(&self.time).poll(Instant::now(), &tcfg, &ptp).clone();
         let mut l = lock(&self.live);
@@ -1140,9 +1180,14 @@ impl AppState {
             l.lib_rev = rev;
             self.publish(Event::Library { revision: rev });
         }
-        if stats_changed(&l.stats, &now) || l.stats_at.elapsed() >= STATS_REPUBLISH {
-            l.stats = now.clone();
-            l.stats_at = Instant::now();
+        l.stats = now.clone();
+        if stats_changed(
+            &l.stats_pub.0,
+            &now,
+            &cfg.telemetry.stats,
+            l.stats_pub.1.elapsed(),
+        ) {
+            l.stats_pub = (now.clone(), Instant::now());
             self.publish(Event::Stats(now));
         }
     }
@@ -1338,39 +1383,242 @@ mod tests {
         })
     }
 
+    const TEN: Duration = Duration::from_secs(10);
+
     #[test]
     fn fans_rpm_jitter_publishes_once_per_window() {
         let sent = fan_status(1500, 50, false);
         let s = Duration::from_secs;
         // Jitter inside the window: nothing.
         for (rpm, t) in [(1530, 1), (1470, 4), (1560, 9)] {
-            assert!(!fans_publish(&sent, &fan_status(rpm, 50, false), s(t)));
+            assert!(!fans_publish(&sent, &fan_status(rpm, 50, false), s(t), TEN));
         }
         // After the window, a changed rpm publishes once; an unchanged one never does.
-        assert!(fans_publish(&sent, &fan_status(1560, 50, false), s(10)));
-        assert!(!fans_publish(&sent, &fan_status(1500, 50, false), s(60)));
+        assert!(fans_publish(
+            &sent,
+            &fan_status(1560, 50, false),
+            s(10),
+            TEN
+        ));
+        assert!(!fans_publish(
+            &sent,
+            &fan_status(1500, 50, false),
+            s(60),
+            TEN
+        ));
+        // A shorter configured window publishes sooner.
+        assert!(fans_publish(
+            &sent,
+            &fan_status(1560, 50, false),
+            s(3),
+            s(2)
+        ));
     }
 
     #[test]
     fn fans_percent_fault_and_link_publish_at_once() {
         let sent = fan_status(1500, 50, false);
         let z = Duration::ZERO;
-        assert!(fans_publish(&sent, &fan_status(1500, 60, false), z));
-        assert!(fans_publish(&sent, &fan_status(0, 50, true), z));
-        assert!(fans_publish(&sent, &None, z));
-        assert!(fans_publish(&None, &sent, z));
+        assert!(fans_publish(&sent, &fan_status(1500, 60, false), z, TEN));
+        assert!(fans_publish(&sent, &fan_status(0, 50, true), z, TEN));
+        assert!(fans_publish(&sent, &None, z, TEN));
+        assert!(fans_publish(&None, &sent, z, TEN));
     }
 
-    #[test]
-    fn stats_changed_handles_nullable_temp() {
+    fn base_stats() -> Stats {
         let mut a =
             crate::stats::StatsReader::new("/nonexistent".into(), "/nonexistent".into()).read();
         a.temp_c = Some(50.0);
+        a.core_volts = Some(0.9);
+        a
+    }
+
+    #[test]
+    fn stats_hysteresis_per_field_against_published_value() {
+        let cfg = StatsReporting::default();
+        let z = Duration::ZERO;
+        let a = base_stats();
+        let changed = |f: &dyn Fn(&mut Stats)| {
+            let mut b = a.clone();
+            f(&mut b);
+            stats_changed(&a, &b, &cfg, z)
+        };
+        assert!(!changed(&|s| s.temp_c = Some(50.9)));
+        assert!(changed(&|s| s.temp_c = Some(51.0)));
+        assert!(changed(&|s| s.temp_c = None));
+        assert!(!changed(&|s| s.load_1m = a.load_1m + 0.2));
+        assert!(changed(&|s| s.load_1m = a.load_1m + 0.25));
+        assert!(!changed(&|s| s.mem_used_pct = a.mem_used_pct + 0.4));
+        assert!(changed(&|s| s.mem_used_pct = a.mem_used_pct + 0.5));
+        assert!(!changed(&|s| s.disk_used_pct = a.disk_used_pct + 0.005));
+        assert!(changed(&|s| s.disk_used_pct = a.disk_used_pct + 0.01));
+        assert!(!changed(&|s| s.clock_mhz = a.clock_mhz + 5.0));
+        assert!(changed(&|s| s.clock_mhz = a.clock_mhz + 10.0));
+        assert!(changed(&|s| s.core_volts = Some(0.92)));
+        assert!(changed(&|s| s.throttled_now = !a.throttled_now));
+        assert!(changed(&|s| s.under_voltage_now = !a.under_voltage_now));
+        assert!(changed(&|s| s.throttled = Some(5)));
+        // Uptime alone never publishes.
+        assert!(!changed(&|s| s.uptime_s += 100_000));
+    }
+
+    #[test]
+    fn stats_flap_stays_quiet_but_drift_publishes() {
+        // Compared with the last published value: flapping 0.49 either side never fires,
+        // a slow drift does once it adds up to the delta.
+        let cfg = StatsReporting::default();
+        let a = base_stats();
+        let t = |c: f32| Stats {
+            temp_c: Some(c),
+            ..a.clone()
+        };
+        for c in [50.49, 50.0, 50.49, 50.0] {
+            assert!(!stats_changed(&a, &t(c), &cfg, Duration::ZERO));
+        }
+        assert!(!stats_changed(&a, &t(50.98), &cfg, Duration::ZERO));
+        assert!(stats_changed(&a, &t(51.0), &cfg, Duration::ZERO));
+    }
+
+    #[test]
+    fn stats_delta_and_heartbeat_follow_config() {
+        let a = base_stats();
         let mut b = a.clone();
-        b.temp_c = None;
-        assert!(stats_changed(&a, &b));
         b.temp_c = Some(50.3);
-        assert!(!stats_changed(&a, &b));
+        let mut cfg = StatsReporting::default();
+        assert!(!stats_changed(&a, &b, &cfg, Duration::ZERO));
+        cfg.temp_c_delta = 0.2;
+        assert!(stats_changed(&a, &b, &cfg, Duration::ZERO));
+        // Heartbeat: nothing moved, still publishes once it is due.
+        let cfg = StatsReporting {
+            heartbeat_s: 60,
+            ..Default::default()
+        };
+        let s = Duration::from_secs;
+        assert!(!stats_changed(&a, &a, &cfg, s(59)));
+        assert!(stats_changed(&a, &a, &cfg, s(60)));
+    }
+
+    #[test]
+    fn disk_step_counts_at_nonzero_base() {
+        let cfg = StatsReporting::default();
+        let mut a = base_stats();
+        a.disk_used_pct = 50.0;
+        let mut b = a.clone();
+        b.disk_used_pct = 50.01;
+        assert!(stats_changed(&a, &b, &cfg, Duration::ZERO));
+        b.disk_used_pct = 50.005;
+        assert!(!stats_changed(&a, &b, &cfg, Duration::ZERO));
+    }
+
+    /// Fake fans daemon that records every request line and answers with a valid status.
+    fn fake_daemon(sock: &Path) -> Arc<Mutex<Vec<String>>> {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::os::unix::net::UnixListener::bind(sock).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let reply = serde_json::to_string(&fan_status(0, 100, false).unwrap()).unwrap();
+        spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let mut w = conn.try_clone().unwrap();
+                for line in BufReader::new(conn).lines().map_while(Result::ok) {
+                    lock(&log).push(line);
+                    if writeln!(w, "{reply}").is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        seen
+    }
+
+    fn wait_line(seen: &Mutex<Vec<String>>, want: &str) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !lock(seen).iter().any(|l| l == want) {
+            assert!(Instant::now() < end, "never sent {want}: {:?}", lock(seen));
+            sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn fan_window_is_pushed_on_connect_change_and_restore() {
+        let d = tempfile::tempdir().unwrap();
+        let sock = d.path().join("f.sock");
+        let seen = fake_daemon(&sock);
+        let data = d.path().join("data");
+        fs::create_dir_all(&data).unwrap();
+        let s = AppState::new(
+            SettingsStore::open(&data),
+            FanClient::connect(&sock, Duration::from_millis(20)),
+            StatsReader::new(d.path().join("root"), data.clone()),
+            LibraryStore::open(&data),
+            MediaStore::open(&data),
+        );
+        let end = Instant::now() + Duration::from_secs(5);
+        while s.fans.connected_epoch() == 0 {
+            assert!(Instant::now() < end, "no connect");
+            sleep(Duration::from_millis(5));
+        }
+        s.poll(&mut 0);
+        wait_line(&seen, r#"{"window_s":10}"#);
+        s.patch_telemetry(serde_json::json!({"fans": {"rpm_window_s": 25}}))
+            .unwrap();
+        wait_line(&seen, r#"{"window_s":25}"#);
+        let mut st = s.settings.get();
+        st.telemetry.fans.rpm_window_s = 7;
+        let b = crate::backup::Backup {
+            format: crate::backup::FORMAT,
+            app_version: String::new(),
+            settings: st,
+            library: Default::default(),
+            media: vec![],
+        };
+        crate::backup::import(&s, b).unwrap();
+        wait_line(&seen, r#"{"window_s":7}"#);
+    }
+
+    #[test]
+    fn telemetry_defaults_validation_and_patch() {
+        let d = TelemetrySettings::default();
+        assert_eq!(
+            (
+                d.stats.temp_c_delta,
+                d.stats.load_delta,
+                d.stats.mem_pct_delta
+            ),
+            (1.0, 0.25, 0.5)
+        );
+        assert_eq!(
+            (
+                d.stats.disk_pct_delta,
+                d.stats.heartbeat_s,
+                d.fans.rpm_window_s
+            ),
+            (0.01, 300, 10)
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let s = mk(dir.path());
+        let t = s
+            .patch_telemetry(serde_json::json!({"stats": {"heartbeat_s": 60}}))
+            .unwrap();
+        assert_eq!((t.stats.heartbeat_s, t.stats.temp_c_delta), (60, 1.0));
+        // Invalid patches change nothing.
+        for bad in [
+            serde_json::json!({"stats": {"temp_c_delta": 0.05}}),
+            serde_json::json!({"stats": {"load_delta": 6}}),
+            serde_json::json!({"stats": {"mem_pct_delta": 21}}),
+            serde_json::json!({"stats": {"disk_pct_delta": 0.0001}}),
+            serde_json::json!({"stats": {"heartbeat_s": 29}}),
+            serde_json::json!({"fans": {"rpm_window_s": 1}}),
+            serde_json::json!({"fans": {"rpm_window_s": 61}}),
+        ] {
+            assert!(s.patch_telemetry(bad).is_err());
+        }
+        assert_eq!(s.settings.get().telemetry, t);
+        // null resets a field to its default.
+        let t = s
+            .patch_telemetry(serde_json::json!({"stats": {"heartbeat_s": null}}))
+            .unwrap();
+        assert_eq!(t.stats.heartbeat_s, 300);
     }
 
     fn put(root: &Path, rel: &str, s: &str) {
@@ -1451,6 +1699,9 @@ mod tests {
         );
         sleep(Duration::from_millis(200));
         assert!(sub.try_iter().next().is_none());
+        // `/state` still serves the fresh sample while no event fires.
+        let fresh = s.snapshot().stats;
+        assert_eq!((fresh.temp_c, fresh.uptime_s), (Some(50.1), 99));
         put(
             &d.path().join("root"),
             "sys/class/thermal/thermal_zone0/temp",

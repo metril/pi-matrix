@@ -816,6 +816,29 @@ async fn check(b: &Srv, tb: &str, before: &Before, field: &str, bad: Value) {
 }
 
 #[tokio::test]
+async fn restore_backup_without_telemetry_gives_defaults() {
+    let a = start().await;
+    let ta = a.token().await;
+    let mut backup: Value = backup_of(&a, &ta).await.json().await.unwrap();
+    assert!(backup["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("telemetry")
+        .is_some());
+    let b = start().await;
+    let tb = b.token().await;
+    b.state
+        .patch_telemetry(json!({"stats": {"heartbeat_s": 60}}))
+        .unwrap();
+    let r = post_json(&b, &tb, "/system/restore", &backup).await;
+    assert_eq!(r.status(), 204);
+    assert_eq!(
+        b.state.settings.get().telemetry,
+        pi_matrix::models::TelemetrySettings::default()
+    );
+}
+
+#[tokio::test]
 async fn restore_pre_cap_backup_migrates() {
     let a = start().await;
     let ta = a.token().await;

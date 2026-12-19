@@ -46,6 +46,7 @@ export function FanControl({ n, reading, settings, tempC, onSave, onCopy, canCop
   const curve = draft ?? settings?.curve ?? [];
   const dirty = !!draft && !!settings && !sameJson(draft, settings.curve);
   const send = async (s: FanSettings, what: 'curve' | 'mode') => { setBusy(true); const ok = await onSave(s, what); setBusy(false); return ok; };
+  const setMode = (nm: FanMode) => { hold(nm); return send({ curve: settings!.curve, mode: nm }, 'mode').then((ok) => { if (!ok) { clearTimeout(pt.current); setPend(null); } return ok; }); };
 
   return (
     <div class="fan">
@@ -62,14 +63,12 @@ export function FanControl({ n, reading, settings, tempC, onSave, onCopy, canCop
             options={[['auto', 'Auto'], ['manual', 'Manual']]}
             value={mode.mode}
             onChange={(m) => {
-              const nm: FanMode = m === 'auto' ? { mode: 'auto' } : { mode: 'manual', percent: reading?.percent ? snap(reading.percent) : 50 };
-              hold(nm);
-              void send({ curve: settings.curve, mode: nm }, 'mode').then((ok) => { if (!ok) { clearTimeout(pt.current); setPend(null); } });
+              void setMode(m === 'auto' ? { mode: 'auto' } : { mode: 'manual', percent: reading?.percent ? snap(reading.percent) : 50 });
             }}
           />
           {mode.mode === 'manual' ? (
             <div class="pad">
-              <Slider label="Speed" unit="%" min={0} max={100} step={10} value={mode.percent} onInput={() => {}} onCommit={(v) => { const nm: FanMode = { mode: 'manual', percent: snap(v) }; hold(nm); return onSave({ curve: settings.curve, mode: nm }, 'mode').then((ok) => { if (!ok) { clearTimeout(pt.current); setPend(null); } return ok; }); }} />
+              <Slider label="Speed" unit="%" min={0} max={100} step={10} value={mode.percent} onInput={() => {}} onCommit={(v) => setMode({ mode: 'manual', percent: snap(v) })} />
             </div>
           ) : (
             <>
