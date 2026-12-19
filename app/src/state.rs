@@ -26,12 +26,15 @@ use crate::update::UpdateStatus;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use axum::extract::ws::Utf8Bytes;
+use std::sync::OnceLock;
+use tokio::sync::broadcast;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{sleep, spawn};
 use std::time::{Duration, Instant};
 use utoipa::ToSchema;
 
+/// Events a subscriber may fall behind by before it must resync.
 const QUEUE: usize = 64;
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
@@ -221,19 +224,78 @@ pub enum MediaDelete {
     Media(MediaError),
 }
 
-/// Receiving end of the bus. Disconnects when the subscriber falls behind.
+/// One published event, serialized at most once however many sockets send it.
+pub struct Msg {
+    pub event: Event,
+    json: OnceLock<Utf8Bytes>,
+}
+
+impl Msg {
+    fn new(event: Event) -> Arc<Msg> {
+        Arc::new(Msg {
+            event,
+            json: OnceLock::new(),
+        })
+    }
+
+    /// The event as a text frame payload (cheap to clone).
+    pub fn json(&self) -> Utf8Bytes {
+        self.json
+            .get_or_init(|| {
+                serde_json::to_string(&self.event)
+                    .unwrap_or_else(|_| "null".into())
+                    .into()
+            })
+            .clone()
+    }
+}
+
+/// Receiving end of the bus for synchronous consumers (tests). Closes when it falls behind.
 pub struct Subscription {
-    rx: Receiver<Event>,
+    inner: Mutex<SubInner>,
+}
+
+struct SubInner {
+    first: Option<Event>,
+    rx: broadcast::Receiver<Arc<Msg>>,
+    closed: bool,
 }
 
 impl Subscription {
     /// Next event, or None on timeout or when closed.
     pub fn recv_timeout(&self, d: Duration) -> Option<Event> {
-        self.rx.recv_timeout(d).ok()
+        let end = Instant::now() + d;
+        loop {
+            if let Some(e) = self.next() {
+                return Some(e);
+            }
+            if lock(&self.inner).closed || Instant::now() >= end {
+                return None;
+            }
+            sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn next(&self) -> Option<Event> {
+        let mut g = lock(&self.inner);
+        if g.closed {
+            return None;
+        }
+        if let Some(f) = g.first.take() {
+            return Some(f);
+        }
+        match g.rx.try_recv() {
+            Ok(m) => Some(m.event.clone()),
+            Err(broadcast::error::TryRecvError::Empty) => None,
+            Err(_) => {
+                g.closed = true;
+                None
+            }
+        }
     }
 
     pub fn try_iter(&self) -> impl Iterator<Item = Event> + '_ {
-        self.rx.try_iter()
+        std::iter::from_fn(|| self.next())
     }
 }
 
@@ -288,7 +350,7 @@ pub struct AppState {
     pub media: MediaStore,
     display: Mutex<Display>,
     preview: Mutex<Frame>,
-    subs: Mutex<Vec<SyncSender<Event>>>,
+    bus: broadcast::Sender<Arc<Msg>>,
     live: Mutex<Live>,
     over: Mutex<Option<Override>>,
     /// Serialises setters (update + publish + fan push) so events and pushes stay ordered.
@@ -492,7 +554,7 @@ impl AppState {
             media,
             display: Mutex::new(Display::new()),
             preview: Mutex::new(Frame::blank()),
-            subs: Mutex::new(Vec::new()),
+            bus: broadcast::channel(QUEUE).0,
             live: Mutex::new(live),
             over: Mutex::new(None),
             order: Mutex::new(()),
@@ -578,20 +640,29 @@ impl AppState {
 
     /// Yields `Full` first, then changes.
     pub fn subscribe(&self) -> Subscription {
-        let (tx, rx) = sync_channel(QUEUE);
-        // Lock order live -> subs, as in the publishers that hold `live`.
+        let (first, rx) = self.subscribe_bus();
+        Subscription {
+            inner: Mutex::new(SubInner {
+                first: Some(first.event.clone()),
+                rx,
+                closed: false,
+            }),
+        }
+    }
+
+    /// A full-state message and the stream of changes after it. A receiver that falls
+    /// more than `QUEUE` events behind gets `Lagged`; call this again to resync.
+    pub fn subscribe_bus(&self) -> (Arc<Msg>, broadcast::Receiver<Arc<Msg>>) {
         let mut live = lock(&self.live);
-        let mut subs = lock(&self.subs);
-        let _ = tx.try_send(Event::Full(self.snap_full(&mut live)));
-        subs.push(tx);
-        Subscription { rx }
+        let rx = self.bus.subscribe();
+        (Msg::new(Event::Full(self.snap_full(&mut live))), rx)
     }
 
     fn publish(&self, e: Event) {
-        lock(&self.subs).retain(|tx| match tx.try_send(e.clone()) {
-            Ok(()) => true,
-            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => false,
-        });
+        // Nothing is serialized or allocated while no one listens.
+        if self.bus.receiver_count() > 0 {
+            let _ = self.bus.send(Msg::new(e));
+        }
     }
 
     pub fn set_panel(&self, p: PanelSettings) -> Result<PanelSettings, SettingsError> {
@@ -2056,9 +2127,8 @@ mod tests {
             got += fast.try_iter().count();
         }
         assert_eq!(got, 201);
-        assert_eq!(slow.try_iter().count(), QUEUE);
-        assert!(slow.rx.try_recv().is_err());
-        assert_eq!(lock(&s.subs).len(), 1);
+        assert_eq!(slow.try_iter().count(), 1);
+        assert_eq!(s.bus.receiver_count(), 2);
     }
 
     #[test]
