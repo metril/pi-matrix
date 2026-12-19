@@ -239,7 +239,10 @@ impl Scene for WorldScene {
         "world"
     }
     fn flags(&self) -> SceneFlags {
-        SceneFlags::default()
+        SceneFlags {
+            strip_rows: Some((38, 44)),
+            ..SceneFlags::default()
+        }
     }
     fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
         let o = wnorm(&self.ctx.world);
@@ -256,7 +259,10 @@ impl Scene for Weather {
         "weather"
     }
     fn flags(&self) -> SceneFlags {
-        SceneFlags::default()
+        SceneFlags {
+            strip_rows: Some((38, 44)),
+            ..SceneFlags::default()
+        }
     }
     fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
         // REF `def(c.s, {tod:'day', wx:'rain'})`: wx defaults to rain here, clear inside wnorm.
