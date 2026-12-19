@@ -86,3 +86,34 @@ booti_args() { cat "$SIM_DIR/booti.log"; }
   [ -s "$SIM_DIR/reset.log" ]
   [ "$(sim_saved BOOT_A_LEFT)" = 2 ]
 }
+
+@test "torn_copy1_falls_back_to_copy2" {
+  sim_blob 'BOOT_ORDER=B A' BOOT_A_LEFT=3 BOOT_B_LEFT=2
+  sim_tear 1
+  boot
+  [ "$(head -n1 "$SIM_DIR/load.log")" = "3 /boot/Image" ]
+  [ "$(sim_saved BOOT_B_LEFT)" = 1 ]
+  [ "$(sim_saved BOOT_ORDER)" = "B A" ]
+}
+
+@test "torn_copy2_is_ignored_and_rewritten" {
+  sim_blob 'BOOT_ORDER=B A' BOOT_A_LEFT=3 BOOT_B_LEFT=3
+  sim_tear 2
+  boot
+  [ "$(sim_saved BOOT_B_LEFT)" = 2 ]
+  [ "$(sed -n 's/^BOOT_B_LEFT=//p' "$SIM_DIR/bootstate2")" = 2 ]
+}
+
+@test "both_copies_written_every_boot" {
+  boot
+  [ "$(sim_saved BOOT_A_LEFT)" = 2 ]
+  cmp "$SIM_DIR/bootstate" "$SIM_DIR/bootstate2"
+  [ ! -s "$SIM_DIR/error.log" ]
+}
+
+@test "boot_device_comes_from_devnum" {
+  export devnum=1
+  boot
+  [ "$(booti_args)" = "0x00080000 - 0x2eff8e00" ]
+  grep -q '^2 /boot/Image' "$SIM_DIR/load.log"
+}

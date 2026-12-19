@@ -1,0 +1,2 @@
+# username uid group gid password home shell groups comment
+pi-matrix -1 pi-matrix -1 * - /bin/false video pi-matrix app (unprivileged)

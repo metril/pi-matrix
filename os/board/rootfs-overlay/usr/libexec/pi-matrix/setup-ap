@@ -26,9 +26,38 @@ start_ap() { # $1 = now
   _psk=$(tr -dc 'a-hjkmnp-z2-9' </dev/urandom | head -c 10)
   _ssid=$(default_hostname)
   nmcli connection delete setup-ap >/dev/null 2>&1
-  nmcli connection add save no type wifi ifname "$IFACE" con-name setup-ap autoconnect no ssid "$_ssid" \
-    802-11-wireless.mode ap 802-11-wireless.band bg ipv4.method shared ipv4.addresses 10.42.0.1/24 \
-    wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$_psk" >/dev/null || return 1
+  # Runtime keyfile (tmpfs, 0600) instead of nmcli arguments: the PSK must not show up in `ps`.
+  _dir=$PIM_ROOT/run/NetworkManager/system-connections
+  _kf=$_dir/setup-ap.nmconnection
+  mkdir -p "$_dir"
+  (
+    umask 077
+    cat >"$_kf.tmp" <<KEYFILE
+[connection]
+id=setup-ap
+uuid=$(cat "$PIM_ROOT/proc/sys/kernel/random/uuid" 2>/dev/null || echo 7a1c2d3e-0b4f-4c5d-8e6f-9a0b1c2d3e4f)
+type=wifi
+interface-name=$IFACE
+autoconnect=false
+
+[wifi]
+mode=ap
+band=bg
+ssid=$_ssid
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk=$_psk
+
+[ipv4]
+method=shared
+address1=10.42.0.1/24
+
+[ipv6]
+method=ignore
+KEYFILE
+  ) && mv -f "$_kf.tmp" "$_kf" || return 1
+  nmcli connection load "$_kf" >/dev/null || return 1
   nmcli --wait 30 connection up setup-ap >/dev/null || return 1
   write_json "$_ssid" "$_psk"
   echo 0/1 >"$st/key"; echo "$1" >"$st/since"
