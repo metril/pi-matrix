@@ -2990,9 +2990,12 @@ export interface components {
             uptime_s: number;
         };
         /**
-         * @description When a changed `stats` value is worth an event. A value publishes once it differs by at
-         *     least its delta from the last published one (hysteresis); every field also republishes
-         *     after `heartbeat_s`. Uptime alone never publishes.
+         * @description When a changed `stats` value is worth an event. Each field is gated on its own: it is
+         *     updated in the event once it differs by at least its delta from the value last published
+         *     (hysteresis), so an event never carries jitter below a field's delta. After `heartbeat_s` an
+         *     event goes out with the previously published values and the current uptime; the heartbeat does
+         *     not refresh gated fields, since a drift under the delta is within tolerance by definition.
+         *     Uptime alone never publishes. `/state` always serves the latest sample.
          */
         StatsReporting: {
             /**
@@ -3003,7 +3006,7 @@ export interface components {
             disk_pct_delta: number;
             /**
              * Format: int32
-             * @description Seconds after which stats publish even if nothing moved, 30 to 3600.
+             * @description Seconds after which stats publish even if nothing moved, 30 to 3600. Refreshes uptime only; gated fields keep their published values.
              * @default 300
              */
             heartbeat_s: number;
