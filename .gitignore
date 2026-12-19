@@ -13,3 +13,4 @@ node_modules/
 __pycache__/
 .pytest_cache/
 .ruff_cache/
+tests/testing_config/blueprints/
