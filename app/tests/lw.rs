@@ -1104,11 +1104,11 @@ async fn display_step_drives_lw_scene_and_world() {
     .await;
     let (c, a) = step(json!({"direction": "next", "target": "world"})).await;
     assert_eq!((c, a["target"].as_str()), (200, Some("world")));
-    // No earlier world is known before the Director has run.
+    // With no history the Director ignores it; the request is still accepted.
     assert_eq!(
         step(json!({"direction": "prev", "target": "world"}))
             .await
             .0,
-        409
+        200
     );
 }

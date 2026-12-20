@@ -104,7 +104,14 @@ impl Rotation {
 
     /// Manual world change. Next forces a fresh draw (the rest of the day stays on it); Prev
     /// returns to the previous world. `None` when fixed, empty or without history.
-    pub fn step(&mut self, cfg: &LwRotation, dir: Dir, rng: &mut dyn Rand) -> Option<String> {
+    pub fn step(
+        &mut self,
+        cfg: &LwRotation,
+        dir: Dir,
+        date: Date,
+        lat: Option<f64>,
+        rng: &mut dyn Rand,
+    ) -> Option<String> {
         if cfg.mode == LwRotationMode::Fixed {
             return None;
         }
@@ -113,8 +120,8 @@ impl Rotation {
             self.cur = Some(w.clone());
             return Some(w);
         }
-        let list = match (cfg.mode, self.day.and_then(|d| d.1)) {
-            (LwRotationMode::Season, Some(s)) => match s {
+        let list = match (cfg.mode, season_of(date.1, lat)) {
+            (LwRotationMode::Season, s) => match s {
                 Season::Winter => &cfg.seasons.winter,
                 Season::Spring => &cfg.seasons.spring,
                 Season::Summer => &cfg.seasons.summer,
@@ -227,16 +234,17 @@ mod tests {
         let date = (2026, 5, 5);
         let w0 = r.pick(&c, date, None, false, &mut rng);
         assert!(!r.can_back());
-        let w1 = r.step(&c, Dir::Next, &mut rng).unwrap();
+        let w1 = r.step(&c, Dir::Next, (2026, 5, 5), None, &mut rng).unwrap();
         assert_ne!(w0, w1);
         // The rest of the day stays on the stepped world.
         assert_eq!(r.pick(&c, date, None, true, &mut rng), w1);
         assert_eq!(
-            r.step(&c, Dir::Prev, &mut rng).as_deref(),
+            r.step(&c, Dir::Prev, (2026, 5, 5), None, &mut rng)
+                .as_deref(),
             Some(w0.as_str())
         );
         assert_eq!(r.pick(&c, date, None, true, &mut rng), w0);
-        assert_eq!(r.step(&c, Dir::Prev, &mut rng), None);
+        assert_eq!(r.step(&c, Dir::Prev, (2026, 5, 5), None, &mut rng), None);
     }
 
     #[test]
@@ -246,15 +254,29 @@ mod tests {
         let c = cfg(LwRotationMode::RandomLoop);
         let mut w = r.pick(&c, (2026, 1, 1), None, true, &mut rng);
         for _ in 0..20 {
-            let n = r.step(&c, Dir::Next, &mut rng).unwrap();
+            let n = r.step(&c, Dir::Next, (2026, 5, 5), None, &mut rng).unwrap();
             assert_ne!(n, w);
             w = n;
         }
         let mut back = 0;
-        while r.step(&c, Dir::Prev, &mut rng).is_some() {
+        while r
+            .step(&c, Dir::Prev, (2026, 5, 5), None, &mut rng)
+            .is_some()
+        {
             back += 1;
         }
         assert_eq!(back, HISTORY);
+    }
+
+    #[test]
+    fn step_in_season_mode_draws_from_the_dates_season() {
+        let mut r = Rotation::new();
+        let mut rng = Seq::new(2);
+        let mut c = cfg(LwRotationMode::Season);
+        c.seasons.summer = vec!["tide".into(), "lakeside".into()];
+        // No pick yet: the season comes from the date.
+        let w = r.step(&c, Dir::Next, (2026, 7, 1), None, &mut rng).unwrap();
+        assert!(c.seasons.summer.contains(&w), "{w}");
     }
 
     #[test]
@@ -264,8 +286,8 @@ mod tests {
         let mut c = cfg(LwRotationMode::Fixed);
         c.fixed_world = "tide".into();
         r.pick(&c, (2026, 1, 1), None, true, &mut rng);
-        assert_eq!(r.step(&c, Dir::Next, &mut rng), None);
-        assert_eq!(r.step(&c, Dir::Prev, &mut rng), None);
+        assert_eq!(r.step(&c, Dir::Next, (2026, 5, 5), None, &mut rng), None);
+        assert_eq!(r.step(&c, Dir::Prev, (2026, 5, 5), None, &mut rng), None);
     }
 
     #[test]

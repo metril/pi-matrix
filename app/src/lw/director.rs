@@ -493,7 +493,12 @@ impl Director {
                     Dir::Prev
                 };
                 let cfg = inp.settings.rotation.clone();
-                if let Some(w) = self.rot.step(&cfg, dir, &mut self.amb) {
+                let l = wall.local;
+                let lat = site_of(inp, now).map(|s| s.lat);
+                if let Some(w) =
+                    self.rot
+                        .step(&cfg, dir, (l.year, l.month, l.day), lat, &mut self.amb)
+                {
                     self.rot_world = static_world(&w).unwrap_or("skyline");
                     self.over_world = None;
                 }

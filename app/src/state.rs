@@ -1291,8 +1291,8 @@ impl AppState {
             StepTarget::Scene if on_lw => scene(),
             StepTarget::World if on_lw => {
                 let fixed = cfg.living_window.rotation.mode == crate::models::LwRotationMode::Fixed;
-                let back = lock(&self.live).lw.as_ref().is_some_and(|s| s.world_back);
-                if fixed || (dir == StepDir::Prev && !back) {
+                // The Director ignores a previous-world request with no history.
+                if fixed {
                     return Err(StepError);
                 }
                 lwc(LwControlReq::NextWorld, LwControlReq::PrevWorld)?;
