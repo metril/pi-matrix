@@ -182,6 +182,8 @@ pub struct Director {
     paused_ctl: bool,
     /// When a timed pause ends.
     pause_until: Option<Instant>,
+    /// Wall-clock end of the timed pause, unix seconds (shown in `LwStatus`).
+    pause_until_utc: Option<i64>,
     /// Scene time spent off the weather scene, handed to its scheduler as a pause.
     away: f64,
 }
@@ -452,6 +454,7 @@ impl Director {
             trig_n: None,
             paused_ctl: false,
             pause_until: None,
+            pause_until_utc: None,
             away: 0.0,
         }
     }
@@ -539,6 +542,9 @@ impl Director {
                 self.pause_until = minutes
                     .filter(|_| *on)
                     .map(|m| now + std::time::Duration::from_secs(u64::from(m) * 60));
+                self.pause_until_utc = minutes
+                    .filter(|_| *on)
+                    .map(|mins| m::floor(wall.utc_s) as i64 + i64::from(mins) * 60);
             }
             // Test cards arrive through `LwMode::TestCard`.
             LwControl::TestCard { .. } => {}
@@ -648,6 +654,7 @@ impl Director {
         self.status.loop_index = pos.map(|p| p.0);
         self.status.loop_len = pos.map(|p| p.1);
         self.status.world_back = self.rot.can_back();
+        self.status.events_paused_until = self.pause_until_utc.filter(|_| self.paused_ctl);
         (self.status.washer, self.status.p0, self.status.p1) = {
             let (w, p0, p1) = self.sched.status();
             (Some(w.to_string()), p0, p1)
@@ -983,6 +990,7 @@ impl Director {
         if self.pause_until.is_some_and(|t| now >= t) {
             self.paused_ctl = false;
             self.pause_until = None;
+            self.pause_until_utc = None;
         }
         self.weather.ctx = WeatherCtx {
             world_id: self.world,
@@ -1656,10 +1664,19 @@ mod tests {
             }),
         );
         assert!(d.paused_ctl && d.pause_until.is_some());
+        step(&mut d, 9, None);
+        let until = d
+            .status()
+            .events_paused_until
+            .expect("until set while paused");
+        assert_eq!(until, 1_800_000_060, "wall clock plus one minute");
         for _ in 0..620 {
             step(&mut d, 9, None);
         }
         assert!(!d.paused_ctl && d.pause_until.is_none(), "timed pause ends");
+        assert!(d.pause_until_utc.is_none(), "expiry clears the end time");
+        step(&mut d, 10, None);
+        assert_eq!(d.status().events_paused_until, None);
         step(
             &mut d,
             4,
