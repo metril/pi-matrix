@@ -3,15 +3,30 @@
 # Layout (GPT): 1 boot, 2 rootfs-a, 3 rootfs-b, 4 bootstate, 5 data.
 # Only BOOT_ORDER / BOOT_A_LEFT / BOOT_B_LEFT live in the bootstate env blob.
 
+# Boot device U-Boot's distro boot chose for this script.
+if test -z "${devnum}"; then setenv devnum 0; fi
+
+# Two copies of the env blob, 0x20 sectors each, back to back. RAUC (fw_setenv) only writes copy 1.
+# A torn write of either copy leaves the other readable; copy 1 wins when both are valid.
 setenv addr ${ramdisk_addr_r}
 setenv bs_start
+setenv bs_copy2
 setenv have_env 0
 
-if part start mmc 0 bootstate bs_start; then
-  mmc dev 0
+if part start mmc ${devnum} bootstate bs_start; then
+  mmc dev ${devnum}
+  setexpr bs_copy2 ${bs_start} + 20
   if mmc read ${addr} ${bs_start} 0x20; then
     if env import -c ${addr} 0x4000 BOOT_ORDER BOOT_A_LEFT BOOT_B_LEFT; then
       setenv have_env 1
+    fi
+  fi
+  if test "${have_env}" != "1"; then
+    echo "bootstate copy 1 unreadable, trying copy 2"
+    if mmc read ${addr} ${bs_copy2} 0x20; then
+      if env import -c ${addr} 0x4000 BOOT_ORDER BOOT_A_LEFT BOOT_B_LEFT; then
+        setenv have_env 1
+      fi
     fi
   fi
 fi
@@ -32,7 +47,7 @@ for s in ${BOOT_ORDER}; do
     if test "${s}" = "A"; then
       if test ${BOOT_A_LEFT} -gt 0; then
         setexpr BOOT_A_LEFT ${BOOT_A_LEFT} - 1
-        if load mmc 0:2 ${kernel_addr_r} /boot/Image; then
+        if load mmc ${devnum}:2 ${kernel_addr_r} /boot/Image; then
           setenv slot A
           setenv slot_part 2
         fi
@@ -41,7 +56,7 @@ for s in ${BOOT_ORDER}; do
     if test "${s}" = "B"; then
       if test ${BOOT_B_LEFT} -gt 0; then
         setexpr BOOT_B_LEFT ${BOOT_B_LEFT} - 1
-        if load mmc 0:3 ${kernel_addr_r} /boot/Image; then
+        if load mmc ${devnum}:3 ${kernel_addr_r} /boot/Image; then
           setenv slot B
           setenv slot_part 3
         fi
@@ -56,17 +71,20 @@ if test -z "${slot}"; then
   setenv BOOT_B_LEFT 3
   if test -n "${bs_start}"; then
     env export -c -s 0x4000 ${addr} BOOT_ORDER BOOT_A_LEFT BOOT_B_LEFT
+    mmc write ${addr} ${bs_copy2} 0x20
     mmc write ${addr} ${bs_start} 0x20
   fi
   reset
 fi
 
 if test -n "${bs_start}"; then
+  # Copy 2 first: a torn copy 1 then falls back to the new state, a torn copy 2 to the old copy 1.
   env export -c -s 0x4000 ${addr} BOOT_ORDER BOOT_A_LEFT BOOT_B_LEFT
+  mmc write ${addr} ${bs_copy2} 0x20
   mmc write ${addr} ${bs_start} 0x20
 fi
 
-part uuid mmc 0:${slot_part} slot_uuid
+part uuid mmc ${devnum}:${slot_part} slot_uuid
 fdt addr ${fdt_addr}
 fdt get value fw_args /chosen bootargs
 setenv bootargs "${fw_args} root=PARTUUID=${slot_uuid} rootfstype=erofs ro rootwait rauc.slot=${slot} systemd.machine_id=0000000000000000${serial#}"

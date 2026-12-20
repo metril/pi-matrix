@@ -11,6 +11,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -39,6 +40,30 @@ struct TokenEntry {
 pub(crate) struct Tokens {
     dir: PathBuf,
     list: Mutex<Vec<TokenEntry>>,
+    /// Last use by token id, kept in memory only (no flash writes per request).
+    used: Mutex<std::collections::HashMap<String, u64>>,
+}
+
+/// A paired client as listed by `GET /auth/tokens`. Never carries the token or its hash.
+#[derive(Serialize, ToSchema)]
+pub struct TokenInfo {
+    /// Stable handle for `DELETE /auth/tokens/{id}`.
+    pub id: String,
+    pub name: String,
+    pub created_unix: u64,
+    /// Last request with this token since the app started, if any.
+    pub last_used_unix: Option<u64>,
+}
+
+/// Id derived from the stored hash through another hash, so it reveals nothing usable.
+fn token_id(sha256_hex: &str) -> String {
+    hex::encode(&Sha256::digest(format!("pi-matrix-token-id:{sha256_hex}").as_bytes())[..8])
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn sha_hex(s: &str) -> String {
@@ -67,16 +92,57 @@ impl Tokens {
         Tokens {
             dir: dir.to_path_buf(),
             list: Mutex::new(list),
+            used: Mutex::default(),
         }
     }
 
     pub(super) fn valid(&self, token: &str) -> bool {
         let h = sha_hex(token);
         let mut ok = 0u8;
+        let mut hit = None;
         for t in lock(&self.list).iter() {
-            ok |= t.sha256_hex.as_bytes().ct_eq(h.as_bytes()).unwrap_u8();
+            let m = t.sha256_hex.as_bytes().ct_eq(h.as_bytes()).unwrap_u8();
+            if m == 1 {
+                hit = Some(token_id(&t.sha256_hex));
+            }
+            ok |= m;
+        }
+        if let Some(id) = hit {
+            lock(&self.used).insert(id, now_unix());
         }
         ok == 1
+    }
+
+    pub(super) fn infos(&self) -> Vec<TokenInfo> {
+        let used = lock(&self.used);
+        lock(&self.list)
+            .iter()
+            .map(|t| {
+                let id = token_id(&t.sha256_hex);
+                TokenInfo {
+                    last_used_unix: used.get(&id).copied(),
+                    id,
+                    name: t.name.clone(),
+                    created_unix: t.created_unix,
+                }
+            })
+            .collect()
+    }
+
+    /// Remove the token with this id. False if there is none.
+    fn revoke_id(&self, id: &str) -> std::io::Result<bool> {
+        let mut l = lock(&self.list);
+        let next: Vec<TokenEntry> = l
+            .iter()
+            .filter(|t| token_id(&t.sha256_hex) != id)
+            .cloned()
+            .collect();
+        if next.len() == l.len() {
+            return Ok(false);
+        }
+        write_json_atomic_mode(&self.dir, FILE, &next, 0o600)?;
+        *l = next;
+        Ok(true)
     }
 
     /// Remove and persist the entry for `token`. False if there was none.
@@ -100,9 +166,7 @@ impl Tokens {
         next.push(TokenEntry {
             name: name.into(),
             sha256_hex: sha_hex(&token),
-            created_unix: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs()),
+            created_unix: now_unix(),
         });
         write_json_atomic_mode(&self.dir, FILE, &next, 0o600)?;
         *l = next;
@@ -112,21 +176,87 @@ impl Tokens {
 
 /// Challenge answers allowed per `START_WINDOW`.
 const MAX_CHALLENGES: usize = 30;
+/// Challenge answers allowed per `START_WINDOW` across all clients together.
+const MAX_CHALLENGES_ALL: usize = 300;
 
 #[derive(Default)]
 struct PairState {
     challenges: VecDeque<Instant>,
+    challenges_ip: std::collections::HashMap<IpAddr, VecDeque<Instant>>,
     code: Option<(String, Instant)>,
     wrong: u32,
     starts: VecDeque<Instant>,
-    /// Wrong guesses over the last hour; never reset by `/pair/start`.
-    wrongs: VecDeque<Instant>,
+    /// Wrong guesses over the last hour per client address; never reset by `/pair/start`.
+    /// One host burning its budget does not block the others.
+    wrongs: std::collections::HashMap<IpAddr, VecDeque<Instant>>,
+}
+
+/// Wrong guesses allowed per hour across all hosts together (brute force from many addresses).
+const WRONG_BUDGET_ALL: usize = 200;
+
+impl PairState {
+    fn trim(&mut self, now: Instant) {
+        self.wrongs.retain(|_, q| {
+            while q.front().is_some_and(|t| now - *t >= WRONG_WINDOW) {
+                q.pop_front();
+            }
+            !q.is_empty()
+        });
+    }
+
+    /// This host, or everyone together, has used up the wrong-code budget.
+    fn exhausted(&self, ip: IpAddr) -> bool {
+        self.wrongs
+            .get(&ip)
+            .is_some_and(|q| q.len() >= WRONG_BUDGET)
+            || self.wrongs.values().map(VecDeque::len).sum::<usize>() >= WRONG_BUDGET_ALL
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct Pairing(Mutex<PairState>);
 
 impl Pairing {
+    /// Check `code` against the live pairing code (shown on the panel) for a request from
+    /// `ip`. A right code is consumed; a wrong one counts against `ip` and the code
+    /// (5 wrong cancel it). Used by `/pair` and by actions that need physical presence.
+    pub(crate) fn consume(
+        &self,
+        state: &crate::state::AppState,
+        code: &str,
+        ip: IpAddr,
+    ) -> Result<(), ApiError> {
+        let mut p = lock(&self.0);
+        let now = Instant::now();
+        p.trim(now);
+        if p.exhausted(ip) {
+            p.code = None;
+            state.clear_panel_override();
+            return Err(ApiError::Status(StatusCode::TOO_MANY_REQUESTS));
+        }
+        let live = match &p.code {
+            Some((c, until)) if now < *until => Some(c.clone()),
+            _ => None,
+        };
+        let Some(live) = live else {
+            p.code = None;
+            state.clear_panel_override();
+            return Err(ApiError::Status(StatusCode::FORBIDDEN));
+        };
+        if !bool::from(live.as_bytes().ct_eq(code.as_bytes())) {
+            p.wrong += 1;
+            p.wrongs.entry(ip).or_default().push_back(now);
+            if p.wrong >= MAX_WRONG || p.exhausted(ip) {
+                p.code = None;
+                state.clear_panel_override();
+            }
+            return Err(ApiError::Status(StatusCode::FORBIDDEN));
+        }
+        p.code = None;
+        state.clear_panel_override();
+        Ok(())
+    }
+
     /// Runs `f` with the pairing lock held, telling it whether a pairing code is live.
     /// Holding the lock keeps `pair_start` from interleaving with `f`.
     pub(crate) fn with_live<R>(&self, f: impl FnOnce(bool) -> R) -> R {
@@ -187,20 +317,49 @@ pub async fn revoke_token(State(c): State<Shared>, req: Request) -> Result<Statu
     }
 }
 
+/// List the paired clients (never the tokens themselves).
+#[utoipa::path(get, path = "/auth/tokens", tag = "pairing", security(("bearer" = [])),
+    responses((status = 200, body = Vec<TokenInfo>), (status = 401, body = ErrorBody)))]
+pub async fn list_tokens(State(c): State<Shared>) -> Json<Vec<TokenInfo>> {
+    Json(c.tokens.infos())
+}
+
+/// Revoke one paired client by id (any token may revoke any other; its event sockets close).
+#[utoipa::path(delete, path = "/auth/tokens/{id}", tag = "pairing", security(("bearer" = [])),
+    params(("id" = String, Path, description = "Id from `GET /auth/tokens`")),
+    responses((status = 204, description = "Token revoked"), (status = 401, body = ErrorBody),
+        (status = 404, body = ErrorBody), (status = 500, body = ErrorBody)))]
+pub async fn delete_token(
+    State(c): State<Shared>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let c2 = c.clone();
+    match tokio::task::spawn_blocking(move || c2.tokens.revoke_id(&id)).await {
+        Ok(Ok(true)) => {
+            let _ = c.revoked.send(());
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Ok(Ok(false)) => Err(ApiError::Status(StatusCode::NOT_FOUND)),
+        Ok(Err(e)) => Err(ApiError::Server(format!("cannot store tokens: {e}"))),
+        Err(e) => Err(ApiError::Server(e.to_string())),
+    }
+}
+
 /// Show a 6-digit pairing code on the panels for 120 s. A live code is never replaced:
 /// a new one is possible only after it expired, was used or was cancelled.
 #[utoipa::path(post, path = "/pair/start", tag = "pairing",
     responses((status = 204, description = "Code is shown on the panels"),
         (status = 409, body = ErrorBody, description = "A code is already live"),
         (status = 429, body = ErrorBody, description = "More than 5 starts in a minute, or the wrong-code budget is used up")))]
-pub async fn pair_start(State(c): State<Shared>) -> Result<StatusCode, ApiError> {
+pub async fn pair_start(
+    State(c): State<Shared>,
+    ConnectInfo(addr): ConnectInfo<LocalAddr>,
+) -> Result<StatusCode, ApiError> {
     {
         let mut p = lock(&c.pairing.0);
         let now = Instant::now();
-        while p.wrongs.front().is_some_and(|t| now - *t >= WRONG_WINDOW) {
-            p.wrongs.pop_front();
-        }
-        if p.wrongs.len() >= WRONG_BUDGET {
+        p.trim(now);
+        if p.exhausted(addr.1.ip()) {
             return Err(ApiError::Status(StatusCode::TOO_MANY_REQUESTS));
         }
         if matches!(&p.code, Some((_, until)) if now < *until) {
@@ -250,48 +409,18 @@ pub struct PairResponse {
 #[utoipa::path(post, path = "/pair", tag = "pairing", request_body = PairRequest,
     responses((status = 200, body = PairResponse),
         (status = 403, body = ErrorBody, description = "Wrong, expired or cancelled code"),
-        (status = 429, body = ErrorBody, description = "20 wrong codes in the last hour; the current code is cancelled"),
+        (status = 429, body = ErrorBody, description = "20 wrong codes from this address in the last hour; the current code is cancelled"),
         (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
 pub async fn pair(
     State(c): State<Shared>,
+    ConnectInfo(addr): ConnectInfo<LocalAddr>,
     Body(r): Body<PairRequest>,
 ) -> Result<Json<PairResponse>, ApiError> {
     let name = r.name.trim();
     if name.is_empty() || name.chars().count() > 64 {
         return Err(ApiError::Field(FieldError::new("name", "1-64 characters")));
     }
-    {
-        let mut p = lock(&c.pairing.0);
-        let now = Instant::now();
-        while p.wrongs.front().is_some_and(|t| now - *t >= WRONG_WINDOW) {
-            p.wrongs.pop_front();
-        }
-        if p.wrongs.len() >= WRONG_BUDGET {
-            p.code = None;
-            c.state.clear_panel_override();
-            return Err(ApiError::Status(StatusCode::TOO_MANY_REQUESTS));
-        }
-        let live = match &p.code {
-            Some((code, until)) if Instant::now() < *until => Some(code.clone()),
-            _ => None,
-        };
-        let Some(code) = live else {
-            p.code = None;
-            c.state.clear_panel_override();
-            return Err(ApiError::Status(StatusCode::FORBIDDEN));
-        };
-        if !bool::from(code.as_bytes().ct_eq(r.code.as_bytes())) {
-            p.wrong += 1;
-            p.wrongs.push_back(now);
-            if p.wrong >= MAX_WRONG || p.wrongs.len() >= WRONG_BUDGET {
-                p.code = None;
-                c.state.clear_panel_override();
-            }
-            return Err(ApiError::Status(StatusCode::FORBIDDEN));
-        }
-        p.code = None;
-        c.state.clear_panel_override();
-    }
+    c.pairing.consume(&c.state, &r.code, addr.1.ip())?;
     let (c2, name) = (c.clone(), name.to_string());
     match tokio::task::spawn_blocking(move || c2.tokens.issue(&name)).await {
         Ok(Ok(token)) => Ok(Json(PairResponse { token })),
@@ -317,16 +446,16 @@ fn hmac_sha256(key: &[u8], msg: &[u8]) -> Vec<u8> {
     outer.finalize().to_vec()
 }
 
-/// The local address of an accepted connection (what the client actually reached).
+/// Local address (what the client actually reached) and peer address of a connection.
 #[derive(Clone, Copy, Debug)]
-pub struct LocalAddr(pub std::net::SocketAddr);
+pub struct LocalAddr(pub std::net::SocketAddr, pub std::net::SocketAddr);
 
 impl Connected<IncomingStream<'_, tokio::net::TcpListener>> for LocalAddr {
     fn connect_info(s: IncomingStream<'_, tokio::net::TcpListener>) -> Self {
+        let any = || ([0, 0, 0, 0], 0).into();
         LocalAddr(
-            s.io()
-                .local_addr()
-                .unwrap_or_else(|_| ([0, 0, 0, 0], 0).into()),
+            s.io().local_addr().unwrap_or_else(|_| any()),
+            s.io().peer_addr().unwrap_or_else(|_| any()),
         )
     }
 }
@@ -359,10 +488,10 @@ impl Tokens {
 #[utoipa::path(get, path = "/auth/challenge", tag = "pairing",
     params(("nonce" = String, Query, description = "32-128 hex characters")),
     responses((status = 200, body = ChallengeResponse), (status = 422, body = FieldError),
-        (status = 429, body = ErrorBody, description = "More than 30 challenges in a minute")))]
+        (status = 429, body = ErrorBody, description = "More than 30 challenges in a minute from this address")))]
 pub async fn challenge(
     State(c): State<Shared>,
-    ConnectInfo(LocalAddr(local)): ConnectInfo<LocalAddr>,
+    ConnectInfo(LocalAddr(local, peer)): ConnectInfo<LocalAddr>,
     RawQuery(q): RawQuery,
 ) -> Result<Json<ChallengeResponse>, ApiError> {
     let nonce = q
@@ -387,10 +516,22 @@ pub async fn challenge(
         {
             p.challenges.pop_front();
         }
-        if p.challenges.len() >= MAX_CHALLENGES {
+        p.challenges_ip.retain(|_, q| {
+            while q.front().is_some_and(|t| now - *t >= START_WINDOW) {
+                q.pop_front();
+            }
+            !q.is_empty()
+        });
+        let ip = peer.ip();
+        if p.challenges.len() >= MAX_CHALLENGES_ALL
+            || p.challenges_ip
+                .get(&ip)
+                .is_some_and(|q| q.len() >= MAX_CHALLENGES)
+        {
             return Err(ApiError::Status(StatusCode::TOO_MANY_REQUESTS));
         }
         p.challenges.push_back(now);
+        p.challenges_ip.entry(ip).or_default().push_back(now);
     }
     let addr = local.to_string();
     Ok(Json(ChallengeResponse {

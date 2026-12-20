@@ -37,6 +37,10 @@ pub async fn post_update(
             StatusCode::CONFLICT,
             "previous update not yet confirmed",
         )),
+        Err(UpdateError::OsFirst) => Err(err(
+            StatusCode::CONFLICT,
+            "OS update available; install it first",
+        )),
         Err(UpdateError::NothingNewer) => Err(err(StatusCode::CONFLICT, "nothing newer")),
         Err(UpdateError::Unsupported) => {
             Err(err(StatusCode::SERVICE_UNAVAILABLE, "updates unsupported"))

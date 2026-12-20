@@ -1,0 +1,2 @@
+# VideoCore mailbox, used by the unprivileged app after it drops root.
+KERNEL=="vcio", GROUP="video", MODE="0660"

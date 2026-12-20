@@ -19,3 +19,4 @@ disable serial-getty@.service
 disable ptp4l.service
 disable phc2sys.service
 disable pi-matrix-ptp.service
+enable pi-matrix-firewall.service

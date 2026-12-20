@@ -632,6 +632,40 @@ impl Validate for TelemetrySettings {
     }
 }
 
+/// Network access to the unit's own API.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Eq, Debug, Default)]
+#[serde(default)]
+pub struct NetworkSettings {
+    /// Extra DNS names the unit answers to in the `Host` header (for example behind a reverse
+    /// proxy), at most 16, lowercase. The unit's own name, `.local` names, its IP addresses and
+    /// `<name>.<search domain>` are always allowed.
+    pub allowed_hosts: Vec<String>,
+}
+
+impl NetworkSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Validate for NetworkSettings {
+    fn validate(&self) -> Result<(), FieldError> {
+        if self.allowed_hosts.len() > 16 {
+            return Err(FieldError::new("allowed_hosts", "at most 16 names"));
+        }
+        let bad = |h: &String| {
+            h.parse::<std::net::IpAddr>().is_ok() || !valid_host(h) || *h != h.to_ascii_lowercase()
+        };
+        if self.allowed_hosts.iter().any(bad) {
+            return Err(FieldError::new(
+                "allowed_hosts",
+                "must be lowercase DNS names (no IP addresses, ports or paths)",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
 #[serde(rename_all = "snake_case", default)]
 pub struct Settings {
@@ -641,6 +675,8 @@ pub struct Settings {
     pub power: PowerSettings,
     pub update: UpdateSettings,
     pub telemetry: TelemetrySettings,
+    #[serde(skip_serializing_if = "NetworkSettings::is_default")]
+    pub network: NetworkSettings,
     #[serde(skip_serializing_if = "LwSettings::is_default")]
     pub living_window: LwSettings,
 }
@@ -1824,6 +1860,7 @@ impl Validate for Settings {
         self.telemetry
             .validate()
             .map_err(|e| e.under("telemetry"))?;
+        self.network.validate().map_err(|e| e.under("network"))?;
         self.living_window
             .validate()
             .map_err(|e| e.under("living_window"))

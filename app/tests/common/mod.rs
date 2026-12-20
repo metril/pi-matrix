@@ -56,10 +56,12 @@ pub async fn start_full(
     let os = OsPaths {
         state: dir.path().join("os-state"),
         run: dir.path().join("os-run"),
+        run_pim: dir.path().join("run-pim"),
         zoneinfo: dir.path().join("zoneinfo"),
         os_release: dir.path().join("os-release"),
         app: dir.path().join("app"),
         app_pub: dir.path().join("app.pub"),
+        staging: dir.path().join("staging"),
     };
     std::fs::create_dir_all(os.zoneinfo.join("Europe")).unwrap();
     std::fs::write(os.zoneinfo.join("Europe/Berlin"), "x").unwrap();

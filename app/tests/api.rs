@@ -679,7 +679,7 @@ async fn ssh_status_roundtrip() {
         .http
         .put(s.url("/system/ssh-key"))
         .bearer_auth(&t)
-        .json(&serde_json::json!({ "keys": key }))
+        .json(&serde_json::json!({ "keys": key, "code": s.code().await }))
         .send()
         .await
         .unwrap();
@@ -1003,4 +1003,199 @@ async fn browser_sockets_leave_a_slot_for_api_clients() {
         ws.next().await.unwrap().unwrap(),
         Message::Text(_)
     ));
+}
+
+#[tokio::test]
+async fn ssh_key_needs_the_code_on_the_panel() {
+    let s = start().await;
+    let t = s.token().await;
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDhx7Kn01L3wQ0nHDSV/TAKvGsUlhGkuNfN8BW9BJKS3 you@laptop";
+    let put = |code: Value| {
+        let (s, t) = (&s, &t);
+        async move {
+            s.http
+                .put(s.url("/system/ssh-key"))
+                .bearer_auth(t)
+                .json(&json!({"keys": key, "code": code}))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+    };
+    // No code shown at all.
+    assert_eq!(put(json!("000000")).await, 403);
+    let code = s.code().await;
+    assert_eq!(put(json!("999999")).await, 403);
+    assert_eq!(put(json!(code.clone())).await, 204);
+    // Single use.
+    assert_eq!(put(json!(code)).await, 403);
+    // Missing field is a 422.
+    let r = s
+        .http
+        .put(s.url("/system/ssh-key"))
+        .bearer_auth(&t)
+        .json(&json!({"keys": key}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 422);
+}
+
+#[tokio::test]
+async fn token_list_and_revoke_by_id() {
+    let s = start().await;
+    let a = s.token().await;
+    let b = s.token().await;
+    let list = || async {
+        s.http
+            .get(s.url("/auth/tokens"))
+            .bearer_auth(&a)
+            .send()
+            .await
+            .unwrap()
+    };
+    let r = list().await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v.as_array().unwrap().len(), 2);
+    let raw = v.to_string();
+    assert!(!raw.contains(&a) && !raw.contains(&b) && !raw.contains("sha256"));
+    let id = v[1]["id"].as_str().unwrap().to_string();
+    assert_eq!(v[1]["name"], "test");
+    assert!(v[0]["last_used_unix"].is_number(), "token a was just used");
+    let r = s
+        .http
+        .delete(s.url(&format!("/auth/tokens/{id}")))
+        .bearer_auth(&a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let r = s
+        .http
+        .get(s.url("/state"))
+        .bearer_auth(&b)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401, "revoked token no longer works");
+    let r = s
+        .http
+        .delete(s.url(&format!("/auth/tokens/{id}")))
+        .bearer_auth(&a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+    let r = s.http.get(s.url("/auth/tokens")).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+}
+
+#[tokio::test]
+async fn unknown_host_header_is_421() {
+    let s = start().await;
+    let get = |h: &str| {
+        let r = s.http.get(s.url("/health")).header("host", h.to_string());
+        async move { r.send().await.unwrap().status().as_u16() }
+    };
+    assert_eq!(get("evil.example").await, 421);
+    assert_eq!(get("evil.example:8080").await, 421);
+    assert_eq!(get("somewhere.local").await, 200);
+    assert_eq!(get("localhost:8080").await, 200);
+    assert_eq!(get("127.0.0.1:8080").await, 200);
+    assert_eq!(get("8.8.8.8").await, 421);
+}
+
+struct Down(Arc<pi_matrix::system::FakeOps>);
+
+impl pi_matrix::system::SystemOps for Down {
+    fn run(&self, a: &[&str]) -> Result<(), String> {
+        self.0.run(a)
+    }
+    fn available(&self) -> bool {
+        false
+    }
+}
+
+#[tokio::test]
+async fn privileged_endpoints_are_503_without_the_helper() {
+    let s = common::start_with(|f| Arc::new(Down(f))).await;
+    let t = s.token().await;
+    for (m, p) in [
+        (reqwest::Method::POST, "/system/reboot"),
+        (reqwest::Method::POST, "/system/shutdown"),
+        (reqwest::Method::DELETE, "/system/ssh-key"),
+    ] {
+        let r = s
+            .http
+            .request(m, s.url(p))
+            .bearer_auth(&t)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 503, "{p}");
+        let v: Value = r.json().await.unwrap();
+        assert_eq!(v["error"], "helper unavailable");
+    }
+    // The rest keeps working.
+    let r = s
+        .http
+        .get(s.url("/state"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+}
+
+#[tokio::test]
+async fn pairing_counts_wrong_codes_per_sender() {
+    let s = start().await;
+    let code = s.code().await;
+    for _ in 0..3 {
+        let r = s
+            .http
+            .post(s.url("/pair"))
+            .json(&json!({"code": "x", "name": "t"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 403);
+    }
+    let r = s
+        .http
+        .post(s.url("/pair"))
+        .json(&json!({"code": code, "name": "t"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+}
+
+#[tokio::test]
+async fn allowed_hosts_setting_extends_the_host_allowlist() {
+    let s = start().await;
+    let t = s.token().await;
+    let get = |h: &'static str| {
+        let r = s.http.get(s.url("/health")).header("host", h);
+        async move { r.send().await.unwrap().status().as_u16() }
+    };
+    assert_eq!(get("matrix.example.org").await, 421);
+    let patch = |v: Value| {
+        let r = s
+            .http
+            .patch(s.url("/settings/network"))
+            .bearer_auth(&t)
+            .json(&v);
+        async move { r.send().await.unwrap().status().as_u16() }
+    };
+    assert_eq!(patch(json!({"allowed_hosts": ["Bad Name"]})).await, 422);
+    assert_eq!(
+        patch(json!({"allowed_hosts": ["matrix.example.org"]})).await,
+        200
+    );
+    assert_eq!(get("matrix.example.org:8080").await, 200);
+    assert_eq!(get("lyssa.attacker.com").await, 421);
 }
