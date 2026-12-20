@@ -127,7 +127,7 @@ test('look presets, night window, clock and tools render', () => {
   has(r(<Display {...p(mk({ clock: { h12: false, lead0: true, seconds: false, colon: 'blink' }, dryer_typical_min: 45 }))} />), ['12-hour clock', 'Leading zero', 'Show seconds', 'Clock colon', 'Typical dryer run', 'value="45"']);
   has(r(<Ride {...p(mk({ ride: { ftp_w: 250 } }))} />), ['>Ride<', 'FTP (watts)', 'value="250"']);
   has(r(<Ride {...p()} />), ['value="200"']);
-  has(r(<Tools cards={[{ id: 'seam', title: 'Panel seam' }]} />), ['>Tools<', 'Panel seam', 'Show test card', 'Pause events', 'Resume events']);
+  has(r(<Tools cards={[{ id: 'seam', title: 'Panel seam' }]} />), ['>Tools<', 'Panel seam', 'Show test card']);
 });
 
 test('home loop rows, world picker and fold rows render', async () => {

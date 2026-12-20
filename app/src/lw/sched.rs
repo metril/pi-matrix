@@ -1034,6 +1034,13 @@ impl Sched {
         (id, started)
     }
 
+    /// Pushes the current scene's start forward, so its dwell does not run.
+    pub fn hold(&mut self, d: Duration) {
+        if let Some(c) = &mut self.cur {
+            c.start += d;
+        }
+    }
+
     /// One scheduling step. `mode` carries the pin (`LwMode::Playlist`) or a test card.
     pub fn tick(&mut self, now: Instant, wall: &Wall, inp: &LwInputs, mode: &LwMode) -> Plan {
         self.update_washer(now, wall, inp);
@@ -1310,6 +1317,8 @@ mod tests {
             rev: 1,
             time: TimeStatus::default(),
             control: None,
+            paused: false,
+            paused_until: None,
         }
     }
 

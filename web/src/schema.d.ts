@@ -91,6 +91,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/display/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause (or resume) the whole display: playlists and the Living Window hold what is on screen.
+         *     Notifications still show; the held item returns afterwards, still paused. Previous/Next keep working.
+         */
+        post: operations["post_pause"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/display/step": {
         parameters: {
             query?: never;
@@ -866,6 +886,13 @@ export interface components {
              * @description Position among the playlist's present pages (0-based) and their count.
              */
             page_index?: number | null;
+            /** @description The user paused the display (playlists and the Living Window hold; notifications still show). */
+            paused?: boolean;
+            /**
+             * Format: int64
+             * @description Unix seconds when a timed pause ends; absent for an open pause. A past time is never reported.
+             */
+            paused_until?: number | null;
             playlist?: string | null;
             /** Format: int32 */
             queued: number;
@@ -2327,8 +2354,8 @@ export interface components {
             event?: string | null;
             /**
              * Format: int64
-             * @description End of a timed event pause, unix seconds; null when events are not paused (or paused
-             *     without an end).
+             * @description Deprecated: use `paused_until` in `DisplayStatus`. End of a timed display pause, unix
+             *     seconds; null when not paused (or paused without an end).
              */
             events_paused_until?: number | null;
             /**
@@ -2803,6 +2830,14 @@ export interface components {
              *     ]
              */
             white_balance: number[];
+        };
+        PauseReq: {
+            /**
+             * Format: int32
+             * @description 1-1440; a pause ends by itself after this long. Omit for no limit. Ignored when `on` is false.
+             */
+            minutes?: number | null;
+            on: boolean;
         };
         Playlist: {
             id: string;
@@ -3554,6 +3589,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    post_pause: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PauseReq"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DisplayStatus"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldError"];
                 };
             };
         };

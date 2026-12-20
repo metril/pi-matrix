@@ -70,11 +70,6 @@ pub enum LwControl {
     TriggerEvent {
         id: String,
     },
-    PauseEvents {
-        on: bool,
-        /// Resume by itself after this many minutes.
-        minutes: Option<u32>,
-    },
     TestCard {
         id: String,
         hold_s: u32,
@@ -91,6 +86,10 @@ pub struct LwInputs {
     pub rev: u64,
     pub time: TimeStatus,
     pub control: Option<(u64, LwControl)>,
+    /// The user paused the display: scene dwell and events hold.
+    pub paused: bool,
+    /// Unix seconds a timed pause ends (reported as `events_paused_until`).
+    pub paused_until: Option<i64>,
 }
 
 /// Wall clock for one frame.
@@ -146,8 +145,8 @@ pub struct LwStatus {
     /// The rotation has an earlier world to go back to.
     #[serde(default)]
     pub world_back: bool,
-    /// End of a timed event pause, unix seconds; null when events are not paused (or paused
-    /// without an end).
+    /// Deprecated: use `paused_until` in `DisplayStatus`. End of a timed display pause, unix
+    /// seconds; null when not paused (or paused without an end).
     #[serde(default)]
     pub events_paused_until: Option<i64>,
 }

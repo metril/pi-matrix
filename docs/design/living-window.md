@@ -240,7 +240,8 @@ Rules:
 | `GET /lw/time` | Sync status (§7), also mirrored in `/state.time`. |
 | `GET/PUT /lw/settings` | `LwSettings`. Persisted in `settings.json`; the only SD write. |
 | `GET /lw/catalog` | Worlds, scenes, events, test cards, playlists. |
-| `POST /lw/control` | `{action: next_scene \| show{scene, world?, state_override?, hold_s} \| trigger_event{id} \| pause_events{on} \| test_card{id, hold_s} \| release}`. |
+| `POST /lw/control` | `{action: next_scene \| show{scene, world?, state_override?, hold_s} \| trigger_event{id} \| pause_events{on, minutes?} (deprecated alias of `POST /display/pause`) \| test_card{id, hold_s} \| release}`. |
+| `POST /display/pause` | `{on, minutes?}` (1-1440; omit for no limit). Pauses the whole display: playlists hold their page, the Living Window holds its scene and world and starts no events. Notifications still show, then the held item returns, still paused. `POST /display/step` still moves one item and keeps the pause. `DisplayStatus` carries `paused` and `paused_until` (unix s, absent for an open pause, never in the past). `LwStatus.events_paused_until` is deprecated and mirrors `paused_until`. RAM only: a restart clears it. |
 
 `/state` adds `boot_id`, `lw:{rev, scene, world, playlist, render_us}` and `time`.
 
