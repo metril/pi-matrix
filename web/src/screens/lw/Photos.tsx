@@ -1,5 +1,5 @@
 import { useContext, useEffect, useState } from 'preact/hooks';
-import { Button, Fold, Group, Row, Select, SegField, Slider, TextField, Textarea, Toggle } from '../../components/controls';
+import { Button, Fold, Group, Row, Select, Slider, TextField, Textarea, Toggle } from '../../components/controls';
 import { ConfirmInline } from '../../components/ConfirmInline';
 import { Sheet } from '../../components/Sheet';
 import { client } from '../../lib/api';
@@ -141,7 +141,7 @@ export function Photos({ lw, setLw, unit, looks = [] }: P & { looks?: Looks }) {
   return (
     <>
       <Group title="Photos">
-        {looks.length > 0 && <div class="pad"><SegField name="look" label="Look" value={g.look ?? 'pixel_art'} options={looks.map((l) => [l.id, l.name])} onChange={(v) => setG({ look: v as Gallery['look'] })} /></div>}
+        {looks.length > 0 && <div class="pad"><Select label="Look" value={g.look ?? 'pixel_art'} onChange={(e) => setG({ look: e.currentTarget.value as Gallery['look'] })}>{looks.map((l) => <option value={l.id}>{l.name}</option>)}</Select></div>}
         <Row label="Photo source" secondary={m?.last_error ?? undefined}><span class="num">{lw.mosaic.base_url ? mosaicText(m) : 'Not set up'}</span></Row>
         <div class="pad">
           <Button onClick={() => setEdit(true)}>Edit connection</Button>
