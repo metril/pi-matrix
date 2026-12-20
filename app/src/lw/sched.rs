@@ -481,6 +481,9 @@ pub struct Sched {
     cur: Option<Cur>,
     loop_n: u64,
     skip: bool,
+    back: bool,
+    /// (index, length) of the loop slot showing, set by every pick.
+    pos: Option<(u8, u8)>,
     p3: Option<&'static str>,
     /// A player was playing at the last tick (music start raises P3).
     music: bool,
@@ -539,6 +542,8 @@ impl Sched {
             cur: None,
             loop_n: 0,
             skip: false,
+            back: false,
+            pos: None,
             p3: None,
             music: false,
             gal_rev: None,
@@ -589,6 +594,19 @@ impl Sched {
     /// Ends the current loop slot (`next_scene`); a loop of one scene ignores it.
     pub fn next(&mut self) {
         self.skip = true;
+        self.back = false;
+    }
+
+    /// Goes back one loop slot (wrapping); during a P3 insert it replays the slot it interrupted.
+    /// A loop of one scene ignores it.
+    pub fn prev(&mut self) {
+        self.back = true;
+        self.skip = false;
+    }
+
+    /// (index, length) of the loop slot showing.
+    pub fn pos(&self) -> Option<(u8, u8)> {
+        self.pos
     }
 
     /// Forgets the loop position (a hold or a card ended it); the next loop starts at its first scene.
@@ -596,6 +614,8 @@ impl Sched {
         self.kind = None;
         self.cur = None;
         self.skip = false;
+        self.back = false;
+        self.pos = None;
     }
 
     /// Whether `id` can be built from the current data (for `show` and the loops).
@@ -914,7 +934,10 @@ impl Sched {
             self.cur = None;
         }
         let first = &slots[0];
+        let len = u8::try_from(slots.len()).unwrap_or(u8::MAX);
+        self.pos = Some((0, len));
         let Some(mut cur) = self.cur.take() else {
+            self.back = false;
             self.loop_n += 1;
             self.cur = Some(Cur {
                 p3: false,
@@ -925,6 +948,23 @@ impl Sched {
             return (first.id, true);
         };
         let mut skip = std::mem::take(&mut self.skip) && slots.len() > 1;
+        if std::mem::take(&mut self.back) && slots.len() > 1 {
+            let t = if cur.p3 {
+                slots.iter().find(|x| x.ord == cur.ord)
+            } else {
+                None
+            };
+            let t = t
+                .or_else(|| slots.iter().rev().find(|x| x.ord < cur.ord))
+                .unwrap_or(&slots[slots.len() - 1]);
+            cur = Cur {
+                p3: false,
+                id: t.id,
+                ord: t.ord,
+                start: now,
+            };
+            skip = false;
+        }
         for _ in 0..64 {
             let dur = if cur.p3 {
                 Some(P3_S)
@@ -977,6 +1017,8 @@ impl Sched {
             };
         }
         let id = cur.id;
+        let idx = slots.iter().position(|x| x.ord == cur.ord).unwrap_or(0);
+        self.pos = Some((u8::try_from(idx).unwrap_or(u8::MAX), len));
         self.cur = Some(cur);
         (id, started)
     }
@@ -1733,6 +1775,32 @@ mod tests {
         s.insert_next("calendar");
         s.next();
         assert_eq!(s.tick(at(t0, 2.0), &w, &i, &AUTO).base.scene, "calendar");
+    }
+
+    #[test]
+    fn prev_goes_back_wraps_and_replays_after_p3() {
+        let t0 = Instant::now();
+        let w = wall(12);
+        let i = inp(&LwSnapshot::default(), t0);
+        let mut s = Sched::new();
+        s.alm_ok = true;
+        assert_eq!(s.tick(t0, &w, &i, &AUTO).base.scene, "weather");
+        assert_eq!(s.pos().map(|p| p.0), Some(0));
+        let n = s.pos().unwrap().1;
+        s.prev();
+        let last = s.tick(at(t0, 1.0), &w, &i, &AUTO).base.scene;
+        assert_ne!(last, "weather");
+        assert_eq!(s.pos(), Some((n - 1, n)));
+        s.next();
+        assert_eq!(s.tick(at(t0, 2.0), &w, &i, &AUTO).base.scene, "weather");
+        s.next();
+        assert_eq!(s.tick(at(t0, 3.0), &w, &i, &AUTO).base.scene, "almanac");
+        // P3 insert, then prev replays the slot it interrupted.
+        s.insert_next("calendar");
+        s.next();
+        assert_eq!(s.tick(at(t0, 4.0), &w, &i, &AUTO).base.scene, "calendar");
+        s.prev();
+        assert_eq!(s.tick(at(t0, 5.0), &w, &i, &AUTO).base.scene, "almanac");
     }
 
     fn media(state: &str) -> LwSnapshot {

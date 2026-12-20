@@ -91,6 +91,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/display/step": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["post_step"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/events": {
         parameters: {
             query?: never;
@@ -843,6 +859,13 @@ export interface components {
             /** Format: int64 */
             notification?: number | null;
             page?: string | null;
+            /** Format: int32 */
+            page_count?: number | null;
+            /**
+             * Format: int32
+             * @description Position among the playlist's present pages (0-based) and their count.
+             */
+            page_index?: number | null;
             playlist?: string | null;
             /** Format: int32 */
             queued: number;
@@ -913,6 +936,11 @@ export interface components {
             };
             /** @enum {string} */
             type: "lw_ride";
+        } | {
+            /** @description The Living Window scene, world, playlist or loop position changed. */
+            data: components["schemas"]["LwStatus"];
+            /** @enum {string} */
+            type: "lw";
         };
         FanMode: {
             /** @enum {string} */
@@ -1163,6 +1191,15 @@ export interface components {
         LwControlReq: {
             /** @enum {string} */
             action: "next_scene";
+        } | {
+            /** @enum {string} */
+            action: "prev_scene";
+        } | {
+            /** @enum {string} */
+            action: "next_world";
+        } | {
+            /** @enum {string} */
+            action: "prev_world";
         } | {
             /** @enum {string} */
             action: "show";
@@ -2289,6 +2326,13 @@ export interface components {
             est_ftp_w?: number | null;
             /** @description Running event of the world, if any. */
             event?: string | null;
+            /**
+             * Format: int32
+             * @description Position of the showing slot in the current loop and the loop length.
+             */
+            loop_index?: number | null;
+            /** Format: int32 */
+            loop_len?: number | null;
             /** @description Active P0 interrupts (`alarm|leak|battery`). */
             p0?: string[];
             /** @description Active P1 interrupts (`garage|window|event|laundry`). */
@@ -2302,6 +2346,8 @@ export interface components {
             /** @description Washer as the scheduler sees it: `idle|detecting|running|done`. */
             washer?: string | null;
             world?: string | null;
+            /** @description The rotation has an earlier world to go back to. */
+            world_back?: boolean;
         };
         /**
          * @description How the Gallery turns a photo into pixels.
@@ -3155,6 +3201,34 @@ export interface components {
              */
             temp_c_delta: number;
         };
+        /** @description Result of a manual step. */
+        StepAck: {
+            /**
+             * Format: int64
+             * @description Id of the notification that was dismissed.
+             */
+            notification?: number | null;
+            page?: string | null;
+            /** Format: int32 */
+            page_count?: number | null;
+            /** Format: int32 */
+            page_index?: number | null;
+            playlist?: string | null;
+            /** @description What moved: `notification|page|scene|world`. */
+            target: string;
+        };
+        /** @enum {string} */
+        StepDir: "next" | "prev";
+        StepReq: {
+            direction: components["schemas"]["StepDir"];
+            /** @description Default `auto`: a showing notification (next dismisses it), else the playlist page, else the Living Window scene. */
+            target?: components["schemas"]["StepTarget"];
+        };
+        /**
+         * @description What `POST /display/step` moves.
+         * @enum {string}
+         */
+        StepTarget: "auto" | "page" | "scene" | "world";
         /** @enum {string} */
         StripEffect: "solid" | "rainbow" | "breathe" | "scene";
         StripSettings: {
@@ -3475,6 +3549,54 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    post_step: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StepReq"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepAck"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Nothing to step */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldError"];
                 };
             };
         };
