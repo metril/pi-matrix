@@ -654,7 +654,9 @@ impl Director {
         self.status.loop_index = pos.map(|p| p.0);
         self.status.loop_len = pos.map(|p| p.1);
         self.status.world_back = self.rot.can_back();
-        self.status.events_paused_until = self.pause_until_utc.filter(|_| self.paused_ctl);
+        let utc = m::floor(wall.utc_s) as i64;
+        self.status.events_paused_until =
+            self.pause_until_utc.filter(|&u| self.paused_ctl && u > utc);
         (self.status.washer, self.status.p0, self.status.p1) = {
             let (w, p0, p1) = self.sched.status();
             (Some(w.to_string()), p0, p1)
@@ -1677,6 +1679,18 @@ mod tests {
         assert!(d.pause_until_utc.is_none(), "expiry clears the end time");
         step(&mut d, 10, None);
         assert_eq!(d.status().events_paused_until, None);
+        // A past end time is never reported, even if the pause flag lingers.
+        d.paused_ctl = true;
+        d.pause_until_utc = Some(1_799_999_000);
+        d.pause_until = None;
+        step(&mut d, 10, None);
+        assert_eq!(
+            d.status().events_paused_until,
+            None,
+            "past timestamp hidden"
+        );
+        d.paused_ctl = false;
+        d.pause_until_utc = None;
         step(
             &mut d,
             4,
