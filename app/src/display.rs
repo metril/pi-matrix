@@ -160,10 +160,15 @@ impl DisplayStatus {
 }
 
 /// A user pause: playlist and page clocks stand still until it ends.
+/// Jitter or slewing below this many seconds does not change the reported end.
+const SHOWN_SLACK_S: i64 = 2;
+
 struct Hold {
     /// The last time the clocks were carried forward.
     last: Instant,
     until: Option<Instant>,
+    /// The end last reported; kept while the new one is within `SHOWN_SLACK_S` of it.
+    shown: Option<i64>,
 }
 
 struct Showing {
@@ -312,6 +317,7 @@ impl Display {
         let until = minutes.map(|m| now + Duration::from_secs(u64::from(m) * 60));
         if let Some(h) = &mut self.hold {
             h.until = until;
+            h.shown = None;
             return;
         }
         // Settle the notification freeze first, so the hold neither double-counts nor drops it.
@@ -327,14 +333,18 @@ impl Display {
                 pl.start += to.saturating_duration_since(from);
             }
         }
-        self.hold = Some(Hold { last: now, until });
+        self.hold = Some(Hold {
+            last: now,
+            until,
+            shown: None,
+        });
     }
 
     /// Whether the display is paused, and the wall-clock end of a timed pause still ahead.
     /// The end is the time left on the monotonic clock added to the wall clock now, so it
     /// corrects itself once the clock syncs; a time not in the future is never reported.
-    pub fn held(&self, now: Instant, utc: f64) -> (bool, Option<i64>) {
-        let Some(h) = &self.hold else {
+    pub fn held(&mut self, now: Instant, utc: f64) -> (bool, Option<i64>) {
+        let Some(h) = &mut self.hold else {
             return (false, None);
         };
         let end = h.until.and_then(|t| {
@@ -342,7 +352,12 @@ impl Display {
             let at = (utc + left.as_secs_f64()).round() as i64;
             (at > utc as i64).then_some(at)
         });
-        (true, end)
+        // Keep the last reported end unless the clock really moved, so frames do not flip it.
+        h.shown = match (end, h.shown) {
+            (Some(e), Some(p)) if (e - p).abs() <= SHOWN_SLACK_S && p > utc as i64 => Some(p),
+            _ => end,
+        };
+        (true, h.shown)
     }
 
     /// Notifications waiting (not the one showing).
@@ -571,6 +586,7 @@ impl Display {
         let total: u64 = (0..n).filter_map(dur).sum();
         if total == 0 {
             pl.start = now;
+            pl.skew = Duration::ZERO;
             return (Drawable::Content(Content::Blank), now, status(None, None));
         }
         let mut elapsed = now.saturating_duration_since(pl.start).as_secs_f64();
@@ -1161,5 +1177,19 @@ mod tests {
         // a was 2 s in: 8 s remain from the resume.
         assert_eq!(shown_text(&d.resolve(at(t0, 57), &pl(), &l, false).0), "a");
         assert_eq!(shown_text(&d.resolve(at(t0, 58), &pl(), &l, false).0), "b");
+    }
+
+    #[test]
+    fn paused_until_is_stable_across_jitter_and_follows_a_step() {
+        let l = lib(&[("a", None)], &[("a", 10)]);
+        let (mut d, t0) = (Display::new(), Instant::now());
+        d.resolve(t0, &pl(), &l, false);
+        d.set_hold(t0, true, Some(10));
+        assert_eq!(d.held(t0, 1000.0), (true, Some(1600)));
+        for (t, utc) in [(1, 1001.4), (2, 1001.6), (3, 1003.4), (4, 1003.6)] {
+            assert_eq!(d.held(at(t0, t), utc), (true, Some(1600)), "jitter at {t}");
+        }
+        // A late NTP sync steps the clock by a lot: the end follows.
+        assert_eq!(d.held(at(t0, 5), 9005.0), (true, Some(9600)));
     }
 }
