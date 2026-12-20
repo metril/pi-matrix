@@ -9,6 +9,14 @@ mkdir -p "$state"
 mkdir -p "$state/ssh"
 chmod 0700 "$state/ssh"
 
+# Only the root helper installs apps: the unprivileged app must not be able to replace what
+# app-exec runs as root.
+if [ -d "$PIM_ROOT/data/app" ]; then
+  chown -R root:root "$PIM_ROOT/data/app" 2>/dev/null || echo "os-init: chown /data/app failed" >&2
+  chmod -R go-w "$PIM_ROOT/data/app" 2>/dev/null || echo "os-init: chmod /data/app failed" >&2
+  chmod 0755 "$PIM_ROOT/data/app" 2>/dev/null || true
+fi
+
 name=
 [ -r "$state/hostname" ] && name=$(tr -d '[:space:]' <"$state/hostname")
 [ -n "$name" ] || name=$(default_hostname)

@@ -35,3 +35,6 @@ rm -f "$target"/etc/systemd/system/getty.target.wants/getty@tty1.service \
 # Root is read-only EROFS: every fstab mount point must already exist.
 mkdir -p "$target/data"
 "$here/check-fstab-mounts.sh" "$target"
+
+# Every command the overlay scripts run must exist in the image (busybox applets, e2fsprogs, ...).
+"$here/../scripts/check-target-cmds.sh" "$target"

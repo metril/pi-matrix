@@ -3,13 +3,14 @@
 use pi_matrix::api::{router_and_watcher, ApiConfig};
 use pi_matrix::engine::Engine;
 use pi_matrix::fanlink::FanClient;
+use pi_matrix::helper::HelperOps;
 use pi_matrix::hw::{Panel, Strip};
 use pi_matrix::library::LibraryStore;
 use pi_matrix::media::MediaStore;
 use pi_matrix::settings::SettingsStore;
 use pi_matrix::state::AppState;
 use pi_matrix::stats::StatsReader;
-use pi_matrix::system::{CommandOps, OsPaths};
+use pi_matrix::system::OsPaths;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
@@ -120,8 +121,44 @@ fn outputs(_data: &std::path::Path) -> Result<Outputs, String> {
     ))
 }
 
+/// `--verify-app <dir>`: exit 0 and print `min_os=<ver>` iff `<dir>` is exactly its signed bundle.
+fn verify_app(dir: &str) -> i32 {
+    let os = OsPaths::from_env();
+    let key = match std::fs::read_to_string(&os.app_pub)
+        .map_err(|e| format!("{}: {e}", os.app_pub.display()))
+        .and_then(|p| pi_matrix::appbundle::parse_pubkey(&p))
+    {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("pi-matrix: verify-app: {e}");
+            return 1;
+        }
+    };
+    match pi_matrix::appbundle::verify_dir(std::path::Path::new(dir), &key) {
+        Ok(m) => {
+            println!("min_os={}", m.min_os.unwrap_or_default());
+            0
+        }
+        Err(e) => {
+            eprintln!("pi-matrix: verify-app: {e}");
+            1
+        }
+    }
+}
+
+/// Listener bound before privileges are dropped (port 80 needs root).
+fn bind_std(addr: (&str, u16)) -> std::io::Result<std::net::TcpListener> {
+    let l = std::net::TcpListener::bind(addr)?;
+    l.set_nonblocking(true)?;
+    Ok(l)
+}
+
 fn main() {
-    if std::env::args().any(|a| a == "--panels-off") {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--verify-app") {
+        std::process::exit(args.get(i + 1).map_or(2, |d| verify_app(d)));
+    }
+    if args.iter().any(|a| a == "--panels-off") {
         panels_off();
         return;
     }
@@ -157,34 +194,57 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // Everything that needs root is open now: bind the ports, then become `pi-matrix`.
+    let captive_port = std::env::var("PI_MATRIX_CAPTIVE_PORT")
+        .ok()
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(80);
+    let captive = bind_std(("0.0.0.0", captive_port));
+    let main_l = match bind_std((
+        "0.0.0.0",
+        listen_port(std::env::var("PI_MATRIX_PORT").ok().as_deref()),
+    )) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("pi-matrix: listen: {e}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(e) = pi_matrix::privs::drop_to("pi-matrix") {
+        eprintln!("pi-matrix: {e}");
+        std::process::exit(1);
+    }
     let engine = Engine::spawn(state.clone(), panel, strip);
-    let ops: Arc<dyn pi_matrix::system::SystemOps> = Arc::new(CommandOps);
-    pi_matrix::lw::ptp::spawn(&state, ops.clone());
+    // Root operations go to the helper; without it the endpoints that need them answer 503.
+    let ops: Arc<dyn pi_matrix::system::SystemOps> = Arc::new(HelperOps::from_env());
     let os = OsPaths::from_env();
+    pi_matrix::lw::chrony::use_ops(ops.clone(), os.clone());
+    pi_matrix::lw::ptp::spawn(&state, ops.clone());
     let app_dir = os.app.clone();
+    let (confirm_ops, confirm_paths) = (ops.clone(), os.clone());
     let updater = pi_matrix::update::Updater::spawn(state.clone(), ops.clone(), os.clone());
     let cfg = ApiConfig {
         data_dir: data,
         unit_id,
-        reboot: Arc::new(|| {
-            let _ = std::process::Command::new("systemctl")
-                .arg("reboot")
-                .status();
-        }),
-        shutdown: Arc::new(|| {
-            let _ = std::process::Command::new("systemctl")
-                .arg("poweroff")
-                .status();
-        }),
+        reboot: {
+            let (ops, st) = (ops.clone(), state.clone());
+            Arc::new(move || {
+                st.flush();
+                let _ = ops.run(&["systemctl", "reboot"]);
+            })
+        },
+        shutdown: {
+            let (ops, st) = (ops.clone(), state.clone());
+            Arc::new(move || {
+                st.flush();
+                let _ = ops.run(&["systemctl", "poweroff"]);
+            })
+        },
         os,
         ops,
         updater,
     };
     let (app, watcher) = router_and_watcher(state.clone(), cfg);
-    let captive_port = std::env::var("PI_MATRIX_CAPTIVE_PORT")
-        .ok()
-        .and_then(|v| v.parse::<u16>().ok())
-        .unwrap_or(80);
     // Idempotent: runs from the signal path, an early server exit or a bind failure.
     let blank = {
         let st = state.clone();
@@ -201,8 +261,8 @@ fn main() {
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let res = rt.block_on(async {
         watcher.spawn();
-        // Captive portal port; failing to bind (e.g. not root) is not fatal.
-        match tokio::net::TcpListener::bind(("0.0.0.0", captive_port)).await {
+        // Captive portal port; failing to bind is not fatal.
+        match captive.and_then(tokio::net::TcpListener::from_std) {
             Ok(l) => {
                 let app = app.clone();
                 tokio::spawn(async move {
@@ -218,15 +278,26 @@ fn main() {
             }
             Err(e) => eprintln!("pi-matrix: captive port {captive_port}: {e}"),
         }
-        let l = tokio::net::TcpListener::bind((
-            "0.0.0.0",
-            listen_port(std::env::var("PI_MATRIX_PORT").ok().as_deref()),
-        ))
-        .await?;
+        let l = tokio::net::TcpListener::from_std(main_l)?;
+        tokio::spawn(async {
+            loop {
+                pi_matrix::watchdog::http_tick();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        });
+        pi_matrix::watchdog::http_tick();
+        pi_matrix::watchdog::spawn_monitor();
+        pi_matrix::watchdog::notify("READY=1");
         // A new app version stays on probation until it has kept serving for a while.
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(15)).await;
-            pi_matrix::appbundle::confirm(&app_dir, env!("CARGO_PKG_VERSION"));
+            let v = env!("CARGO_PKG_VERSION");
+            if pi_matrix::appbundle::pending(&app_dir).as_deref() == Some(v) {
+                let r = pi_matrix::helper::Req::AppConfirm { version: v.into() };
+                if let Err(e) = confirm_ops.privileged(&r, &confirm_paths) {
+                    eprintln!("pi-matrix: cannot confirm app version: {e}");
+                }
+            }
         });
         let bl = blank.clone();
         run_until_drained(

@@ -36,10 +36,10 @@ ENV PIM_LIB_DIR=/libs
 RUN rustup component add clippy \
     && cargo clippy --locked --features hw --release --target aarch64-unknown-linux-gnu -- -D warnings
 RUN cargo build --release --locked --features hw --target aarch64-unknown-linux-gnu \
-    && mkdir /out && for b in pi-matrix pi-matrix-fans pi-matrix-panel-test; do cp target/aarch64-unknown-linux-gnu/release/$b /out/; done \
+    && mkdir /out && for b in pi-matrix pi-matrix-fans pi-matrix-helper pi-matrix-panel-test; do cp target/aarch64-unknown-linux-gnu/release/$b /out/; done \
     && cp -r install.sh systemd /out/ \
     && sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1 > /out/VERSION \
-    && aarch64-linux-gnu-objdump -T /out/pi-matrix /out/pi-matrix-fans /out/pi-matrix-panel-test | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 | tee /out/MAX_GLIBC
+    && aarch64-linux-gnu-objdump -T /out/pi-matrix /out/pi-matrix-fans /out/pi-matrix-helper /out/pi-matrix-panel-test | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 | tee /out/MAX_GLIBC
 
 FROM scratch AS out
 COPY --from=build /out/ /

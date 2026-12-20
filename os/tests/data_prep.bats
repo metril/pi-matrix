@@ -200,3 +200,16 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
   [ "$(head -c6 "$PIM_ROOT/dev/mmcblk0")" = HYBRID ]
   ! grep -q 'MBR changed' <<<"$output"
 }
+
+@test "boot_mounted_ro_and_never_remounted_without_flag" {
+  prep
+  grep -q '^mount -o ro .* '"$PIM_ROOT"'/run/pi-matrix-os/boot' "$STUB_LOG"
+  [ "$(logged 'mount -o rw')" -eq 0 ]
+  [ "$(logged 'mount -o remount,rw')" -eq 0 ]
+}
+
+@test "boot_remounted_rw_only_for_factory_reset" {
+  touch "$PIM_ROOT/run/pi-matrix-os/boot/factory-reset"
+  prep
+  grep -q '^mount -o remount,rw' "$STUB_LOG"
+}

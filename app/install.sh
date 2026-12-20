@@ -5,7 +5,8 @@ set -euo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "install.sh: run as root" >&2; exit 1; }
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-for b in pi-matrix pi-matrix-fans; do
+# The helper (root) always comes from here, never from /data/app.
+for b in pi-matrix pi-matrix-fans pi-matrix-helper; do
     [ -f "$here/$b" ] || { echo "install.sh: missing $here/$b" >&2; exit 1; }
     install -m 0755 "$here/$b" "/usr/local/bin/$b"
 done
@@ -21,15 +22,20 @@ exec "/usr/local/bin/$bin" "$@"
 EOF
     chmod 0755 /usr/libexec/pi-matrix/app-exec
 fi
-for u in pi-matrix-fans pi-matrix; do
+getent group pi-matrix >/dev/null || groupadd --system pi-matrix
+id pi-matrix >/dev/null 2>&1 || useradd --system -g pi-matrix -G video,gpio -s /usr/sbin/nologin pi-matrix 2>/dev/null \
+    || useradd --system -g pi-matrix -G video -s /usr/sbin/nologin pi-matrix
+for u in pi-matrix-helper pi-matrix-fans pi-matrix; do
     src="$here/systemd/$u.service"
     [ -f "$src" ] || src="$here/$u.service"
     install -m 0644 "$src" "/etc/systemd/system/$u.service"
 done
-install -d -m 0700 /var/lib/pi-matrix
-chmod 0700 /var/lib/pi-matrix
+install -d -m 0770 -o pi-matrix -g pi-matrix /var/lib/pi-matrix
+tf="$here/systemd/pi-matrix.tmpfiles.conf"
+[ -f "$tf" ] || tf="$here/pi-matrix.tmpfiles.conf"
+install -m 0644 "$tf" /etc/tmpfiles.d/pi-matrix.conf
 
 systemctl daemon-reload
-systemctl enable pi-matrix-fans.service pi-matrix.service
+systemctl enable pi-matrix-helper.service pi-matrix-fans.service pi-matrix.service
 # Fans first; also picks up replaced binaries on re-install.
-systemctl restart pi-matrix-fans.service pi-matrix.service
+systemctl restart pi-matrix-helper.service pi-matrix-fans.service pi-matrix.service

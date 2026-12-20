@@ -21,6 +21,10 @@ const RELEASES_URL: &str = "https://api.github.com/repos/metril/pi-matrix/releas
 const DOWNLOAD_URL: &str = "https://github.com/metril/pi-matrix/releases/download";
 const APP_ASSET: &str = "pi-matrix-app-aarch64.tar.gz";
 const OS_ASSET: &str = "pi-matrix-rpi4.raucb";
+/// Largest app bundle download (bytes).
+const MAX_DOWNLOAD: &str = "134217728";
+/// Prefix of the error for an app bundle whose `min_os` is above the running OS.
+pub const OS_REQUIRED: &str = "OS update required";
 const CHECK_EVERY: Duration = Duration::from_secs(3600);
 /// First retry delay after a failed check (no clock or network yet at boot); doubles up to `CHECK_EVERY`.
 const RETRY_BASE: Duration = Duration::from_secs(60);
@@ -67,7 +71,7 @@ pub struct ChannelStatus {
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq, Default)]
 pub struct UpdateStatus {
-    /// Install updates nightly (app first, then OS).
+    /// Install updates nightly (OS first, then app).
     pub auto: bool,
     pub app: ChannelStatus,
     pub os: ChannelStatus,
@@ -95,6 +99,8 @@ pub enum UpdateError {
     Unconfirmed,
     Unsupported,
     NothingNewer,
+    /// An OS update is available; it goes first.
+    OsFirst,
 }
 
 fn version_id(os_release: &str) -> Option<String> {
@@ -219,11 +225,11 @@ struct Inner {
     state: Arc<AppState>,
     ops: Arc<dyn SystemOps>,
     os_supported: bool,
-    os_version: Option<String>,
     /// Exists while the booted OS slot is not yet confirmed good.
     os_pending: PathBuf,
     /// Base of the app versions (`/data/app`); `pending` inside it marks an unconfirmed app.
     app_dir: PathBuf,
+    paths: OsPaths,
     /// `None` disables app updates.
     app_key: Option<VerifyingKey>,
     /// One install at a time, either channel.
@@ -240,6 +246,8 @@ struct Book {
     /// Consecutive failed release checks.
     failures: u32,
     last_attempt_day: Option<i32>,
+    /// App release that needs a newer OS than the running one; skipped by the nightly run.
+    app_needs_os: Option<String>,
 }
 
 /// How long to wait after the last check before the next one.
@@ -304,9 +312,9 @@ impl Updater {
             state,
             ops,
             os_supported,
-            os_version,
             os_pending: paths.state.join("update-pending"),
-            app_dir: paths.app,
+            app_dir: paths.app.clone(),
+            paths,
             app_key,
             installing: AtomicBool::new(false),
             book: Mutex::default(),
@@ -362,6 +370,8 @@ impl Inner {
             && self.newer(t)
             && c.failed.as_deref() != c.latest.as_deref()
             && !self.unconfirmed(t)
+            && !(t == UpdateTarget::App
+                && lock(&self.book).app_needs_os.as_deref() == c.latest.as_deref())
     }
 
     fn step(&self) {
@@ -385,8 +395,8 @@ impl Inner {
                 return;
             }
             lock(&self.book).last_attempt_day = Some(today);
-            // App first: it restarts only the app, the OS install reboots the unit.
-            for t in [UpdateTarget::App, UpdateTarget::Os] {
+            // OS first: a newer app may need it (`min_os`), and the reboot ends the run anyway.
+            for t in [UpdateTarget::Os, UpdateTarget::App] {
                 if self.wanted(t) && !self.installing.swap(true, SeqCst) && self.start_install(t) {
                     return;
                 }
@@ -402,6 +412,10 @@ impl Inner {
             .output(&[
                 "curl",
                 "-fsS",
+                "--proto",
+                "=https",
+                "--max-filesize",
+                "4194304",
                 "--max-time",
                 "20",
                 "-H",
@@ -449,6 +463,9 @@ impl Inner {
         };
         let ok = r.is_ok();
         if let Err(e) = r {
+            if t == UpdateTarget::App && e.starts_with(OS_REQUIRED) {
+                lock(&self.book).app_needs_os = self.state.update_status().app.latest.clone();
+            }
             self.installing.store(false, SeqCst);
             self.state.modify_update(|u| {
                 let c = u.chan_mut(t);
@@ -461,18 +478,19 @@ impl Inner {
 
     fn install_os(&self, latest: &str) -> Result<(), String> {
         let url = format!("{DOWNLOAD_URL}/os-v{latest}/{OS_ASSET}");
+        // The install reboots the unit: settings still in the debounce window go to disk first.
+        self.state.flush();
         self.ops
             .run_deadline(&["pi-matrix-update", &url], INSTALL_DEADLINE)
     }
 
     /// Download, verify and activate the app bundle, then restart the services onto it.
     fn install_app(&self, latest: &str) -> Result<(), String> {
-        let key = self.app_key.as_ref().ok_or("app updates are disabled")?;
-        let stage = self.app_dir.join(".staging");
+        self.app_key.as_ref().ok_or("app updates are disabled")?;
+        let stage = self.paths.staging.clone();
         let _ = std::fs::remove_dir_all(&stage);
         std::fs::create_dir_all(&stage).map_err(|e| format!("{}: {e}", stage.display()))?;
         let res = (|| {
-            let mut got = Vec::new();
             for (name, url) in [
                 ("bundle", format!("{DOWNLOAD_URL}/v{latest}/{APP_ASSET}")),
                 ("sig", format!("{DOWNLOAD_URL}/v{latest}/{APP_ASSET}.sig")),
@@ -481,24 +499,32 @@ impl Inner {
                 let p = path.to_string_lossy();
                 self.ops
                     .run_deadline(
-                        &["curl", "-fsSL", "--max-time", "600", "-o", &p, &url],
+                        &[
+                            "curl",
+                            "-fsSL",
+                            "--proto",
+                            "=https",
+                            "--max-filesize",
+                            MAX_DOWNLOAD,
+                            "--max-time",
+                            "600",
+                            "-o",
+                            &p,
+                            &url,
+                        ],
                         DOWNLOAD_DEADLINE,
                     )
                     .map_err(|e| format!("download failed: {e}"))?;
-                got.push(std::fs::read(&path).map_err(|e| format!("download failed: {e}"))?);
             }
-            appbundle::install(
-                &self.app_dir,
-                &got[0],
-                &got[1],
-                key,
-                self.os_version.as_deref(),
-                appbundle::system_glibc().as_deref(),
-                Some(latest),
-            )
+            // Verified and unpacked by the root helper, not by this process.
+            let req = crate::helper::Req::AppInstall {
+                version: latest.trim_start_matches('v').to_string(),
+            };
+            self.ops.privileged(&req, &self.paths).map(|_| ())
         })();
         let _ = std::fs::remove_dir_all(&stage);
         res?;
+        self.state.flush();
         // Fans first; the restart also stops this process.
         self.ops.run(&[
             "systemctl",
@@ -520,6 +546,9 @@ impl UpdaterHandle {
         // The previous version is the only known-good fallback until this one is confirmed.
         if i.unconfirmed(t) {
             return Err(UpdateError::Unconfirmed);
+        }
+        if t == UpdateTarget::App && i.wanted(UpdateTarget::Os) {
+            return Err(UpdateError::OsFirst);
         }
         if i.installing.swap(true, SeqCst) {
             return Err(UpdateError::Busy);

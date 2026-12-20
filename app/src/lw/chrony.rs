@@ -52,17 +52,44 @@ pub fn write_if_changed(dir: &Path, content: &str) -> std::io::Result<bool> {
     Ok(true)
 }
 
+type Backend = (
+    std::sync::Arc<dyn crate::system::SystemOps>,
+    crate::system::OsPaths,
+);
+static BACKEND: std::sync::OnceLock<Backend> = std::sync::OnceLock::new();
+
+/// Route the root-owned parts (sources file, reload) through `ops` (the helper). Without
+/// this (tools, tests) they run in this process.
+pub fn use_ops(ops: std::sync::Arc<dyn crate::system::SystemOps>, paths: crate::system::OsPaths) {
+    let _ = BACKEND.set((ops, paths));
+}
+
+fn via_helper(content: Option<String>) -> bool {
+    let Some((ops, p)) = BACKEND.get() else {
+        return false;
+    };
+    if let Err(e) = ops.privileged(&crate::helper::Req::ChronySources { content }, p) {
+        eprintln!("chrony sources: {e}");
+    }
+    true
+}
+
 /// Background: refresh the sources file and reload chrony when it changed.
 pub fn apply(t: &LwTime) {
     let content = render(t);
     let _ = std::thread::Builder::new()
         .name("lw-chrony".into())
-        .spawn(move || match write_if_changed(Path::new(DIR), &content) {
-            Ok(true) => {
-                super::time::run_timeout("chronyc", &["reload", "sources"]);
+        .spawn(move || {
+            if via_helper(Some(content.clone())) {
+                return;
             }
-            Ok(false) => {}
-            Err(e) => eprintln!("chrony sources: {e}"),
+            match write_if_changed(Path::new(DIR), &content) {
+                Ok(true) => {
+                    super::time::run_timeout("chronyc", &["reload", "sources"]);
+                }
+                Ok(false) => {}
+                Err(e) => eprintln!("chrony sources: {e}"),
+            }
         });
 }
 
@@ -91,6 +118,9 @@ pub fn dhcp_backups_off() {
     let _ = std::thread::Builder::new()
         .name("lw-chrony-dhcp".into())
         .spawn(|| {
+            if via_helper(None) {
+                return;
+            }
             if remove_dhcp_sources(Path::new(DIR)) {
                 super::time::run_timeout("chronyc", &["reload", "sources"]);
             }

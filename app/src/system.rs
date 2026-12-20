@@ -15,12 +15,16 @@ use utoipa::ToSchema;
 pub struct OsPaths {
     pub state: PathBuf,
     pub run: PathBuf,
+    /// The app's runtime dir (`/run/pi-matrix`): ptp and chrony settings the helper writes.
+    pub run_pim: PathBuf,
     pub zoneinfo: PathBuf,
     pub os_release: PathBuf,
     /// Base of the app versions (`current`, `previous`, `pending` live here).
     pub app: PathBuf,
     /// Ed25519 key app bundles must be signed with; absent means app updates are off.
     pub app_pub: PathBuf,
+    /// Where the app downloads a bundle (`bundle`, `sig`) for the helper to verify and install.
+    pub staging: PathBuf,
 }
 
 impl OsPaths {
@@ -29,10 +33,12 @@ impl OsPaths {
         Self {
             state: var("PI_MATRIX_OS_STATE", "/var/lib/pi-matrix-os"),
             run: var("PI_MATRIX_OS_RUN", "/run/pi-matrix-os"),
+            run_pim: var("PI_MATRIX_RUN", "/run/pi-matrix"),
             zoneinfo: PathBuf::from("/usr/share/zoneinfo"),
             os_release: var("PI_MATRIX_OS_RELEASE", "/etc/os-release"),
             app: var("PI_MATRIX_APP_DIR", "/data/app"),
             app_pub: var("PI_MATRIX_APP_PUB", "/etc/pi-matrix/app-signing.pub"),
+            staging: var("PI_MATRIX_APP_STAGING", "/var/lib/pi-matrix/app-staging"),
         }
     }
 }
@@ -57,6 +63,23 @@ pub trait SystemOps: Send + Sync {
         _deadline: std::time::Duration,
     ) -> Result<String, String> {
         self.output(argv)
+    }
+
+    /// A privileged file operation. Default: do it in this process (the helper itself, tests).
+    fn privileged(&self, r: &crate::helper::Req, p: &OsPaths) -> Result<String, String> {
+        crate::helper::run_local(r, p, std::time::Duration::from_secs(30))
+    }
+
+    /// Write a run-dir file for the OS units. Default: write `dir/name` here.
+    fn run_file(&self, dir: &Path, name: &str, content: &str) -> Result<(), String> {
+        let f = |e: io::Error| format!("{name}: {e}");
+        fs::create_dir_all(dir).map_err(f)?;
+        fs::write(dir.join(name), content).map_err(f)
+    }
+
+    /// Whether privileged operations can be done (the root helper is reachable).
+    fn available(&self) -> bool {
+        true
     }
 }
 
@@ -251,7 +274,7 @@ pub fn current_hostname(p: &OsPaths) -> String {
         .unwrap_or_else(|| "pi-matrix".into())
 }
 
-fn valid_hostname(h: &str) -> bool {
+pub(crate) fn valid_hostname(h: &str) -> bool {
     let b = h.as_bytes();
     let ok = |c: &u8| c.is_ascii_lowercase() || c.is_ascii_digit();
     (1..=63).contains(&b.len())
@@ -260,7 +283,7 @@ fn valid_hostname(h: &str) -> bool {
         && b.iter().all(|c| ok(c) || *c == b'-')
 }
 
-fn valid_tz_name(t: &str) -> bool {
+pub(crate) fn valid_tz_name(t: &str) -> bool {
     !t.is_empty()
         && t.split('/').all(|seg| {
             !seg.is_empty()
@@ -308,7 +331,7 @@ impl SetupRequest {
 }
 
 /// Create `file` in `dir` atomically (temp, fsync, rename) with permission bits `mode`.
-fn write_atomic(dir: &Path, file: &str, data: &[u8], mode: u32) -> io::Result<()> {
+pub(crate) fn write_atomic(dir: &Path, file: &str, data: &[u8], mode: u32) -> io::Result<()> {
     let tmp = tmp_path(dir, file);
     let r = (|| {
         let mut f = fs::OpenOptions::new()
@@ -348,26 +371,23 @@ const NEW2: &str = "wifi-new2";
 pub fn apply_setup(r: &SetupRequest, p: &OsPaths, ops: &dyn SystemOps) -> Result<(), String> {
     r.validate(p)
         .map_err(|e| format!("{}: {}", e.field, e.message))?;
-    if r.country.is_some() || r.hostname.is_some() || r.timezone.is_some() {
-        fs::create_dir_all(&p.state).map_err(|e| io_err("state dir", e))?;
-    }
+    let state = |file: &str, v: &str| {
+        let req = crate::helper::Req::State {
+            file: file.into(),
+            content: format!("{v}\n"),
+        };
+        ops.privileged(&req, p).map(|_| ())
+    };
     if let Some(c) = &r.country {
-        write_atomic(&p.state, "country", format!("{c}\n").as_bytes(), 0o644)
-            .map_err(|e| io_err("country", e))?;
+        state("country", c)?;
         ops.run(&["iw", "reg", "set", c])?;
     }
     if let Some(h) = &r.hostname {
-        write_atomic(&p.state, "hostname", format!("{h}\n").as_bytes(), 0o644)
-            .map_err(|e| io_err("hostname", e))?;
+        state("hostname", h)?;
         ops.run(&["hostnamectl", "set-hostname", "--transient", h])?;
     }
     if let Some(t) = &r.timezone {
-        let tmp = tmp_path(&p.state, "localtime");
-        symlink(p.zoneinfo.join(t), &tmp).map_err(|e| io_err("timezone", e))?;
-        fs::rename(&tmp, p.state.join("localtime")).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            io_err("timezone", e)
-        })?;
+        ops.privileged(&crate::helper::Req::Timezone { name: t.clone() }, p)?;
     }
     if let Some(w) = &r.wifi {
         // Build the new profile beside the old one; only replace it once it works.
@@ -473,10 +493,30 @@ pub fn validate_ssh_keys(text: &str) -> Result<String, FieldError> {
 
 /// Install (`Some`) or remove (`None`) the authorized keys, then restart the SSH unit.
 pub fn set_ssh_keys(keys: Option<&str>, p: &OsPaths, ops: &dyn SystemOps) -> Result<(), String> {
+    if let Some(k) = keys {
+        validate_ssh_keys(k).map_err(|e| format!("{}: {}", e.field, e.message))?;
+    }
+    let keys = keys.map(|k| validate_ssh_keys(k).unwrap_or_default());
+    ops.privileged(&crate::helper::Req::SshKeys { keys }, p)?;
+    ops.run(&["systemctl", "restart", "pi-matrix-ssh.service"])
+}
+
+/// Root side of the timezone verb: point `state/localtime` at the zone file.
+pub(crate) fn set_localtime(p: &OsPaths, t: &str) -> Result<(), String> {
+    fs::create_dir_all(&p.state).map_err(|e| io_err("state dir", e))?;
+    let tmp = tmp_path(&p.state, "localtime");
+    symlink(p.zoneinfo.join(t), &tmp).map_err(|e| io_err("timezone", e))?;
+    fs::rename(&tmp, p.state.join("localtime")).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        io_err("timezone", e)
+    })
+}
+
+/// Root side of the SSH key verb.
+pub(crate) fn write_ssh_keys(keys: Option<&str>, p: &OsPaths) -> Result<(), String> {
     let dir = p.state.join("ssh");
     match keys {
         Some(k) => {
-            let k = validate_ssh_keys(k).map_err(|e| format!("{}: {}", e.field, e.message))?;
             fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
@@ -485,15 +525,14 @@ pub fn set_ssh_keys(keys: Option<&str>, p: &OsPaths, ops: &dyn SystemOps) -> Res
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
                 .map_err(|e| io_err("ssh dir", e))?;
             write_atomic(&dir, "authorized_keys", k.as_bytes(), 0o600)
-                .map_err(|e| io_err("authorized_keys", e))?;
+                .map_err(|e| io_err("authorized_keys", e))
         }
         None => match fs::remove_file(dir.join("authorized_keys")) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_err("authorized_keys", e)),
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io_err("authorized_keys", e)),
         },
     }
-    ops.run(&["systemctl", "restart", "pi-matrix-ssh.service"])
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq)]

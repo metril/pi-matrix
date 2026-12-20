@@ -17,6 +17,8 @@ const MAX_UNPACKED: u64 = 128 << 20;
 const SPKI_PREFIX: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ];
+const BUNDLE_FILE: &str = ".bundle.tar.gz";
+const SIG_FILE: &str = ".bundle.sig";
 const BINARIES: [&str; 2] = ["pi-matrix", "pi-matrix-fans"];
 
 #[derive(Deserialize, Debug, Clone, PartialEq)]
@@ -75,10 +77,18 @@ pub fn check_manifest(
     os_version: Option<&str>,
     glibc: Option<&str>,
 ) -> Result<(), String> {
-    if let (Some(min), Some(os)) = (m.min_os.as_deref(), os_version) {
+    let Some(min) = m.min_os.as_deref() else {
+        return Err("manifest lacks min_os".into());
+    };
+    if parts(min).is_none() {
+        return Err(format!("bad min_os {min:?}"));
+    }
+    if let Some(os) = os_version {
         match at_least(os, min) {
             Some(true) => {}
-            Some(false) => return Err(format!("needs OS {min} or newer, this is {os}")),
+            Some(false) => {
+                return Err(format!("OS update required (needs os {min}, this is {os})"))
+            }
             None if parts(min).is_none() => return Err(format!("bad min_os {min:?}")),
             None => {} // dev OS build without a version number
         }
@@ -122,7 +132,7 @@ fn clean_path(p: &Path) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-fn safe_version(v: &str) -> bool {
+pub(crate) fn safe_version(v: &str) -> bool {
     !v.is_empty()
         && v.len() <= 64
         && !v.starts_with('.')
@@ -184,6 +194,99 @@ pub fn unpack(data: &[u8], dest: &Path) -> Result<Manifest, String> {
             return Err(format!("bundle lacks {b}"));
         }
     }
+    Ok(m)
+}
+
+/// Path -> (sha256, executable) of every file in the bundle; same rules as `unpack`.
+fn bundle_files(
+    data: &[u8],
+) -> Result<std::collections::BTreeMap<PathBuf, (Vec<u8>, bool)>, String> {
+    use sha2::{Digest, Sha256};
+    let gz = flate2::read::GzDecoder::new(data).take(MAX_UNPACKED);
+    let mut ar = tar::Archive::new(gz);
+    let io = |e: io::Error| format!("bundle: {e}");
+    let mut out = std::collections::BTreeMap::new();
+    for e in ar.entries().map_err(io)? {
+        let mut e = e.map_err(io)?;
+        let rel = clean_path(&e.path().map_err(io)?)?;
+        let ty = e.header().entry_type();
+        if rel.as_os_str().is_empty() || ty.is_dir() {
+            continue;
+        }
+        if !ty.is_file() {
+            return Err(format!("unsupported entry in bundle: {}", rel.display()));
+        }
+        let exec = e.header().mode().map_err(io)? & 0o111 != 0;
+        let mut h = Sha256::new();
+        let mut buf = [0u8; 16384];
+        loop {
+            let n = e.read(&mut buf).map_err(io)?;
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+        }
+        out.insert(rel, (h.finalize().to_vec(), exec));
+    }
+    Ok(out)
+}
+
+fn walk(dir: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    for e in fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .flatten()
+    {
+        let r = rel.join(e.file_name());
+        let t = e.file_type().map_err(|e| e.to_string())?;
+        if t.is_dir() {
+            walk(&e.path(), &r, out)?;
+        } else if t.is_file() {
+            out.push(r);
+        } else {
+            return Err(format!("unexpected entry {}", r.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Check that `dir` (an installed version) holds exactly the files of its signed bundle:
+/// the stored bundle must carry a valid signature, and every file must match its entry
+/// (content and executable bit) with nothing added. Returns the signed manifest.
+pub fn verify_dir(dir: &Path, key: &VerifyingKey) -> Result<Manifest, String> {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+    let rd = |n: &str| fs::read(dir.join(n)).map_err(|e| format!("{}: {e}", dir.join(n).display()));
+    let (bundle, sig) = (rd(BUNDLE_FILE)?, rd(SIG_FILE)?);
+    verify(key, &bundle, &sig)?;
+    let want = bundle_files(&bundle)?;
+    let mut have = Vec::new();
+    walk(dir, Path::new(""), &mut have)?;
+    have.retain(|p| p != Path::new(BUNDLE_FILE) && p != Path::new(SIG_FILE));
+    if have.len() != want.len() {
+        return Err("file set differs from the signed bundle".into());
+    }
+    for p in have {
+        let Some((hash, exec)) = want.get(&p) else {
+            return Err(format!("{} is not in the signed bundle", p.display()));
+        };
+        let path = dir.join(&p);
+        let mut f = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut h = Sha256::new();
+        io::copy(&mut f, &mut h).map_err(|e| format!("{}: {e}", path.display()))?;
+        let is_exec = f
+            .metadata()
+            .map_err(|e| e.to_string())?
+            .permissions()
+            .mode()
+            & 0o111
+            != 0;
+        if h.finalize().as_slice() != hash.as_slice() || is_exec != *exec {
+            return Err(format!("{} differs from the signed bundle", p.display()));
+        }
+    }
+    let m: Manifest =
+        serde_json::from_slice(&rd("manifest.json")?).map_err(|e| format!("manifest.json: {e}"))?;
+    check_manifest(&m, None, None)?;
     Ok(m)
 }
 
@@ -252,6 +355,10 @@ pub fn install(
     let res = (|| {
         let m = unpack(bundle, &tmp)?;
         check_manifest(&m, os_version, glibc)?;
+        // Kept so `verify_dir` can prove at every start that the files are the signed ones.
+        for (n, d) in [(BUNDLE_FILE, bundle), (SIG_FILE, sig)] {
+            fs::write(tmp.join(n), d).map_err(|e| format!("{n}: {e}"))?;
+        }
         if expect.is_some_and(|x| x.trim_start_matches('v') != m.version) {
             return Err(format!(
                 "bundle is {}, expected {}",
@@ -505,11 +612,68 @@ mod tests {
         ]);
         let s2 = k.sign(&b2).to_bytes();
         let e = install(&base, &b2, &s2, &vk, Some("0.2.0"), None, None).unwrap_err();
-        assert!(e.contains("needs OS"));
+        assert!(e.contains("OS update required"));
         assert_eq!(
             fs::read_link(base.join("current")).unwrap(),
             Path::new("1.0.0")
         );
         assert!(!base.join("2.0.0").exists());
+    }
+
+    #[test]
+    fn verify_dir_accepts_install_and_rejects_tampering() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().join("app");
+        let k = key();
+        let vk = k.verifying_key();
+        let b = good("1.0.0", "");
+        install(
+            &base,
+            &b,
+            &k.sign(&b).to_bytes(),
+            &vk,
+            Some("0.2.0"),
+            None,
+            None,
+        )
+        .unwrap();
+        let dir = base.join("1.0.0");
+        assert_eq!(
+            verify_dir(&dir, &vk).unwrap().min_os.as_deref(),
+            Some("0.2.0")
+        );
+        // other key
+        let other = SigningKey::from_bytes(&[9u8; 32]).verifying_key();
+        assert!(verify_dir(&dir, &other).is_err());
+        // extra file
+        fs::write(dir.join("evil"), "x").unwrap();
+        assert!(verify_dir(&dir, &vk).is_err());
+        fs::remove_file(dir.join("evil")).unwrap();
+        assert!(verify_dir(&dir, &vk).is_ok());
+        // modified binary
+        fs::write(dir.join("pi-matrix"), "bin2").unwrap();
+        assert!(verify_dir(&dir, &vk).is_err());
+        fs::write(dir.join("pi-matrix"), "bin").unwrap();
+        assert!(verify_dir(&dir, &vk).is_ok());
+        // swapped stored bundle (valid signature, different content)
+        let b2 = good("2.0.0", "");
+        fs::write(dir.join(BUNDLE_FILE), &b2).unwrap();
+        assert!(verify_dir(&dir, &vk).is_err());
+    }
+
+    #[test]
+    fn min_os_is_required() {
+        let m = Manifest {
+            version: "1".into(),
+            min_os: None,
+            max_glibc: None,
+        };
+        assert!(check_manifest(&m, Some("0.5.0"), None).is_err());
+        let m = Manifest {
+            min_os: Some("0.5.0".into()),
+            ..m
+        };
+        let e = check_manifest(&m, Some("0.4.0"), None).unwrap_err();
+        assert!(e.starts_with("OS update required (needs os 0.5.0"), "{e}");
     }
 }
