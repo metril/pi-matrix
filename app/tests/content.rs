@@ -379,6 +379,7 @@ async fn library_routes_need_token() {
         ("GET", "/media/a"),
         ("DELETE", "/media/a"),
         ("POST", "/display/step"),
+        ("POST", "/display/pause"),
         ("GET", "/notifications"),
         ("POST", "/notifications"),
         ("DELETE", "/notifications"),
@@ -1100,4 +1101,78 @@ async fn display_step_walks_the_playlist_and_dismisses_notifications() {
         get_json(&s, &t, "/state").await["display"]["source"],
         "playlist"
     );
+}
+
+async fn pause(s: &Srv, t: &str, body: &Value) -> (u16, Value) {
+    let r = s
+        .http
+        .post(s.url("/display/pause"))
+        .bearer_auth(t)
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    let c = r.status().as_u16();
+    (c, r.json().await.unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn display_pause_holds_reports_and_still_steps() {
+    let s = start().await;
+    let t = s.token().await;
+    put(&s, &t, "/pages/a", &page("a")).await;
+    put(&s, &t, "/pages/b", &page("b")).await;
+    put(&s, &t, "/playlists/l", &playlist("l", &["a", "b"])).await;
+    let panel = json!({"on": true, "brightness": 100, "content": {"type": "playlist", "id": "l"}});
+    put(&s, &t, "/panel", &panel).await;
+    s.state.frame_inputs();
+    // Bad minutes.
+    assert_eq!(
+        pause(&s, &t, &json!({"on": true, "minutes": 0})).await.0,
+        422
+    );
+    assert_eq!(
+        pause(&s, &t, &json!({"on": true, "minutes": 1441})).await.0,
+        422
+    );
+    // An open pause is reported, with no end time.
+    let (c, d) = pause(&s, &t, &json!({"on": true})).await;
+    assert_eq!(
+        (c, d["paused"].clone(), d["paused_until"].clone()),
+        (200, json!(true), Value::Null)
+    );
+    s.state.frame_inputs();
+    let st = get_json(&s, &t, "/state").await;
+    assert_eq!(st["display"]["paused"], true);
+    // Previous/Next still move one page and keep the pause.
+    let (c, a) = step(&s, &t, &json!({"direction": "next"})).await;
+    assert_eq!((c, a["page"].as_str()), (200, Some("b")));
+    s.state.frame_inputs();
+    let st = get_json(&s, &t, "/state").await;
+    assert_eq!(
+        (
+            st["display"]["paused"].clone(),
+            st["display"]["page"].clone()
+        ),
+        (json!(true), json!("b"))
+    );
+    // A timed pause reports its end; resume clears both.
+    let (_, d) = pause(&s, &t, &json!({"on": true, "minutes": 30})).await;
+    let until = d["paused_until"].as_i64().expect("timed pause has an end");
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap();
+    assert!((until - now - 1800).abs() < 5);
+    let (_, d) = pause(&s, &t, &json!({"on": false})).await;
+    assert_eq!(
+        (d["paused"].clone(), d["paused_until"].clone()),
+        (json!(false), Value::Null)
+    );
+    s.state.frame_inputs();
+    let st = get_json(&s, &t, "/state").await;
+    assert_eq!(st["display"]["paused"], false);
 }

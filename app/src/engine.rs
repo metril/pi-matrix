@@ -803,6 +803,8 @@ mod tests {
                 ..Default::default()
             },
             control: None,
+            paused: false,
+            paused_until: None,
         })
     }
 

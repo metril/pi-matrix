@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { render } from 'preact-render-to-string';
-import { Now } from '../src/screens/Now';
+import { Now, canStep, pauseBody, pauseText } from '../src/screens/Now';
 import { ContentSheet } from '../src/screens/ContentSheet';
 import { AppCtx, createStore } from '../src/lib/store';
 import { nameMaps } from '../src/lib/library';
@@ -80,4 +80,38 @@ test('content sheet segments and empty library', () => {
   const h = render(<AppCtx.Provider value={st}><ContentSheet open onClose={() => {}} /></AppCtx.Provider>);
   for (const l of ['Playlist', 'Page', 'Text', 'Colour', 'Test pattern', 'Blank']) expect(h).toContain(`>${l}<`);
   expect(nameMaps()).toEqual({ pages: {}, playlists: {} });
+});
+
+const disp = (o: Record<string, unknown>) => full({ display: { source: 'playlist', playlist: 'pl', page: 'p1', page_index: 0, page_count: 3, queued: 0, ...o } });
+
+test('pause controls: buttons and the three status texts', () => {
+  const run = html(disp({}));
+  expect(run).toContain('>Previous<');
+  expect(run).toContain('>Pause<');
+  expect(run).toContain('>Next<');
+  expect(run).toContain('No limit');
+  expect(run).not.toContain('Paused');
+  const open = html(disp({ paused: true }));
+  expect(open).toContain('>Resume<');
+  expect(open).toContain('>Paused<');
+  expect(open).not.toContain('Pause for');
+  const timed = html(disp({ paused: true, paused_until: 1_800_000_060 }));
+  expect(timed).toMatch(/Paused until \d{1,2}:\d{2}/);
+  expect(pauseText({ source: 'page', queued: 0 })).toBe('');
+});
+
+test('previous and next hide when there is nothing to step', () => {
+  const one = html(full());
+  expect(one).toContain('>Pause<');
+  expect(one).not.toContain('>Next<');
+  expect(one).not.toContain('>Previous<');
+  expect(canStep({ source: 'notification', queued: 0 })).toBe(true);
+  expect(canStep({ source: 'playlist', playlist: 'lw-auto', queued: 0 })).toBe(true);
+  expect(canStep({ source: 'override', page_count: 3, queued: 0 })).toBe(false);
+});
+
+test('no limit sends no minutes', () => {
+  expect(pauseBody(true, 0)).toEqual({ on: true });
+  expect(pauseBody(true, 30)).toEqual({ on: true, minutes: 30 });
+  expect(pauseBody(false, 30)).toEqual({ on: false });
 });

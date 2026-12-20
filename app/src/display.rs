@@ -135,6 +135,12 @@ pub struct DisplayStatus {
     pub page_index: Option<u32>,
     #[serde(default)]
     pub page_count: Option<u32>,
+    /// The user paused the display (playlists and the Living Window hold; notifications still show).
+    #[serde(default)]
+    pub paused: bool,
+    /// Unix seconds when a timed pause ends; absent for an open pause. A past time is never reported.
+    #[serde(default)]
+    pub paused_until: Option<i64>,
 }
 
 impl DisplayStatus {
@@ -147,8 +153,18 @@ impl DisplayStatus {
             queued: 0,
             page_index: None,
             page_count: None,
+            paused: false,
+            paused_until: None,
         }
     }
+}
+
+/// A user pause: playlist and page clocks stand still until it ends.
+struct Hold {
+    /// The last time the clocks were carried forward.
+    last: Instant,
+    until: Option<Instant>,
+    until_utc: Option<i64>,
 }
 
 struct Showing {
@@ -171,6 +187,7 @@ pub struct Display {
     showing: Option<Showing>,
     /// Start of the first notification of the current run, and end of the latest one.
     pause: Option<(Instant, Instant)>,
+    hold: Option<Hold>,
     base: Option<(Content, Instant)>,
     pl: Option<PlState>,
 }
@@ -189,6 +206,7 @@ impl Display {
             queue: VecDeque::new(),
             showing: None,
             pause: None,
+            hold: None,
             base: None,
             pl: None,
         }
@@ -260,6 +278,70 @@ impl Display {
         }
     }
 
+    /// Carries the playlist and page clocks forward while paused, and ends a timed pause that is due.
+    /// The one place a pause expires.
+    pub fn hold_tick(&mut self, now: Instant) {
+        let Some(h) = &mut self.hold else { return };
+        let d = now.saturating_duration_since(h.last);
+        h.last = h.last.max(now);
+        let due = h.until.is_some_and(|t| now >= t);
+        if let Some(p) = &mut self.pl {
+            p.start += d;
+        }
+        if let Some((_, t)) = &mut self.base {
+            *t += d;
+        }
+        if due {
+            self.hold = None;
+            if let Some(p) = &mut self.pause {
+                p.0 = now;
+            }
+        }
+    }
+
+    /// Starts or ends the user pause. `minutes` (already validated) bounds it; `utc` is the wall clock.
+    pub fn set_hold(&mut self, now: Instant, on: bool, minutes: Option<u32>, utc: i64) {
+        self.hold_tick(now);
+        if !on {
+            if self.hold.take().is_some() {
+                if let Some(p) = &mut self.pause {
+                    p.0 = now;
+                }
+            }
+            return;
+        }
+        let secs = minutes.map(|m| u64::from(m) * 60);
+        let until = secs.map(|s| now + Duration::from_secs(s));
+        let until_utc = secs.map(|s| utc + s as i64);
+        if let Some(h) = &mut self.hold {
+            h.until = until;
+            h.until_utc = until_utc;
+            return;
+        }
+        // A notification already up froze the playlist up to now.
+        if self.showing.is_some() {
+            if let Some(p) = &mut self.pause {
+                if let Some(pl) = &mut self.pl {
+                    pl.start += now.saturating_duration_since(p.0);
+                }
+                p.0 = now;
+            }
+        }
+        self.hold = Some(Hold {
+            last: now,
+            until,
+            until_utc,
+        });
+    }
+
+    /// Whether the display is paused, and the wall-clock end of a timed pause still ahead.
+    pub fn held(&self, utc: i64) -> (bool, Option<i64>) {
+        match &self.hold {
+            Some(h) => (true, h.until_utc.filter(|&u| u > utc)),
+            None => (false, None),
+        }
+    }
+
     /// Notifications waiting (not the one showing).
     pub fn pending(&self) -> u32 {
         self.queue.len() as u32
@@ -289,6 +371,7 @@ impl Display {
         lib: &Library,
         lw_enabled: bool,
     ) -> (Drawable, Instant, DisplayStatus) {
+        self.hold_tick(now);
         if let Some(s) = &self.showing {
             if now >= s.start + Duration::from_secs(u64::from(s.n.duration_s)) {
                 self.finish_showing(now);
@@ -299,8 +382,8 @@ impl Display {
                 self.pause.get_or_insert((now, now));
                 self.showing = Some(Showing { id, n, start: now });
             } else if let Some((from, to)) = self.pause.take() {
-                // Playlist time does not run while notifications are up.
-                if let Some(p) = &mut self.pl {
+                // Playlist time does not run while notifications are up (a user pause already holds it).
+                if let (Some(p), None) = (&mut self.pl, &self.hold) {
                     p.start += to.saturating_duration_since(from);
                 }
             }
@@ -333,6 +416,7 @@ impl Display {
         lib: &Library,
         lw_enabled: bool,
     ) -> StepResult {
+        self.hold_tick(now);
         if let Some(s) = &self.showing {
             let id = s.id;
             if dir == StepDir::Prev {
@@ -913,5 +997,86 @@ mod tests {
             d.step(Instant::now(), StepDir::Next, &c, &l, true),
             StepResult::Lw
         );
+    }
+
+    #[test]
+    fn paused_playlist_does_not_advance_and_resumes_where_it_was() {
+        let l = lib(&[("a", None), ("b", None)], &[("a", 10), ("b", 10)]);
+        let (mut d, t0) = (Display::new(), Instant::now());
+        d.resolve(t0, &pl(), &l, false);
+        d.set_hold(at(t0, 4), true, None, 1000);
+        assert_eq!(d.held(1000), (true, None), "an open pause is reported");
+        for t in [5, 20, 100] {
+            let r = d.resolve(at(t0, t), &pl(), &l, false);
+            assert_eq!(shown_text(&r.0), "a", "held at t={t}");
+        }
+        d.set_hold(at(t0, 100), false, None, 1100);
+        assert_eq!(d.held(1100), (false, None));
+        // 4 s into a when paused: 6 s of a remain.
+        assert_eq!(shown_text(&d.resolve(at(t0, 105), &pl(), &l, false).0), "a");
+        assert_eq!(shown_text(&d.resolve(at(t0, 106), &pl(), &l, false).0), "b");
+    }
+
+    #[test]
+    fn timed_pause_expires_once_and_past_time_is_never_reported() {
+        let l = lib(&[("a", None), ("b", None)], &[("a", 10), ("b", 10)]);
+        let (mut d, t0) = (Display::new(), Instant::now());
+        d.resolve(t0, &pl(), &l, false);
+        d.set_hold(at(t0, 2), true, Some(1), 1000);
+        assert_eq!(d.held(1000), (true, Some(1060)));
+        assert_eq!(d.held(1060), (true, None), "past end time is hidden");
+        d.resolve(at(t0, 40), &pl(), &l, false);
+        assert!(d.held(1038).0);
+        // Expires at 2 + 60 = 62; 2 s were played, so a ends 8 s later.
+        assert_eq!(shown_text(&d.resolve(at(t0, 62), &pl(), &l, false).0), "a");
+        assert!(!d.held(1062).0);
+        assert_eq!(shown_text(&d.resolve(at(t0, 69), &pl(), &l, false).0), "a");
+        assert_eq!(shown_text(&d.resolve(at(t0, 70), &pl(), &l, false).0), "b");
+    }
+
+    #[test]
+    fn notification_shows_while_paused_and_the_held_item_returns() {
+        let l = lib(&[("a", None), ("b", None)], &[("a", 10), ("b", 10)]);
+        let (mut d, t0) = (Display::new(), Instant::now());
+        d.resolve(t0, &pl(), &l, false);
+        d.set_hold(at(t0, 3), true, None, 1000);
+        d.notify(note("hi", 5, false)).unwrap();
+        let r = d.resolve(at(t0, 20), &pl(), &l, false);
+        assert_eq!(shown_text(&r.0), "hi");
+        let r = d.resolve(at(t0, 25), &pl(), &l, false);
+        assert_eq!(r.2.source, Source::Playlist);
+        assert_eq!(shown_text(&r.0), "a", "back to the held item");
+        assert!(d.held(1000).0, "still paused");
+        assert_eq!(shown_text(&d.resolve(at(t0, 500), &pl(), &l, false).0), "a");
+        // A notification raised before the pause starts is not counted twice.
+        let (mut d, t0) = (Display::new(), Instant::now());
+        d.resolve(t0, &pl(), &l, false);
+        d.notify(note("hi", 60, false)).unwrap();
+        d.resolve(at(t0, 2), &pl(), &l, false);
+        d.set_hold(at(t0, 5), true, None, 1000);
+        d.resolve(at(t0, 30), &pl(), &l, false);
+        d.set_hold(at(t0, 30), false, None, 1030);
+        d.dismiss_at(at(t0, 31), 1);
+        // a was 2 s in; frozen throughout, so 8 s remain from the dismissal.
+        assert_eq!(shown_text(&d.resolve(at(t0, 32), &pl(), &l, false).0), "a");
+        assert_eq!(shown_text(&d.resolve(at(t0, 40), &pl(), &l, false).0), "b");
+    }
+
+    #[test]
+    fn step_while_paused_moves_one_page_and_stays_paused() {
+        let l = lib(
+            &[("a", None), ("b", None), ("c", None)],
+            &[("a", 10), ("b", 10), ("c", 10)],
+        );
+        let (mut d, t0) = (Display::new(), Instant::now());
+        d.resolve(t0, &pl(), &l, false);
+        d.set_hold(at(t0, 1), true, None, 1000);
+        let s = d.step(at(t0, 50), StepDir::Next, &pl(), &l, false);
+        assert!(matches!(s, StepResult::Page { idx: 1, .. }));
+        assert_eq!(shown_text(&d.resolve(at(t0, 300), &pl(), &l, false).0), "b");
+        let s = d.step(at(t0, 301), StepDir::Prev, &pl(), &l, false);
+        assert!(matches!(s, StepResult::Page { idx: 0, .. }));
+        assert_eq!(shown_text(&d.resolve(at(t0, 900), &pl(), &l, false).0), "a");
+        assert!(d.held(1000).0);
     }
 }

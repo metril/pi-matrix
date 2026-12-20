@@ -205,6 +205,7 @@ impl Modify for Security {
         library::list_playlists, library::put_playlist, library::delete_playlist,
         media::list_media, media::upload_media, media::get_media, media::delete_media,
         display::post_step,
+        display::post_pause,
         notify::list, notify::post, notify::dismiss, notify::clear,
         preview::get_preview, preview::post_preview,
         backup::get_backup, backup::restore,
@@ -219,7 +220,7 @@ impl Modify for Security {
         crate::library::Page, crate::library::PageKind, crate::library::PageData,
         crate::library::Playlist, crate::library::PlaylistItem, crate::media::MediaInfo,
         crate::display::Notification, crate::display::NotificationInfo, notify::Queued,
-        display::StepReq, crate::state::StepAck, crate::state::StepTarget, crate::display::StepDir,
+        display::StepReq, display::PauseReq, crate::state::StepAck, crate::state::StepTarget, crate::display::StepDir,
         crate::models::Settings,
         crate::models::UpdateSettings, crate::models::NetworkSettings, crate::update::UpdateStatus, crate::update::UpdateState,
         crate::update::ChannelStatus, crate::update::UpdateTarget, crate::update::InstallRequest,
@@ -336,6 +337,7 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         )
         .route("/notifications/{id}", delete(notify::dismiss))
         .route("/display/step", post(display::post_step))
+        .route("/display/pause", post(display::post_pause))
         .route(
             "/preview",
             get(preview::get_preview).post(preview::post_preview),
