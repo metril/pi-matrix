@@ -48,13 +48,8 @@ const P1_END_LEDS: usize = 6;
 
 const WEATHER_S: u64 = 20;
 const ALMANAC_S: u64 = 10;
-const CALENDAR_S: u64 = 12;
-const ENERGY_S: u64 = 12;
 const COND_S: u64 = 10;
 const NOWPLAYING_S: u64 = 15;
-const GALLERY_S: u64 = 20;
-const PRINTER_S: u64 = 12;
-const VACUUM_S: u64 = 12;
 const LAUNDRY_S: u64 = 30;
 const LAUNDRY_WEATHER_S: u64 = 10;
 const P3_S: u64 = 10;
@@ -851,38 +846,47 @@ impl Sched {
         let s = |id, secs, ord| Slot { id, secs, ord };
         match kind {
             LoopKind::Home => {
-                // Now playing follows Weather and Energy while a player is playing.
-                let np = self.available("nowplaying", now, wall, inp);
-                let mut v = vec![s("weather", WEATHER_S, 0)];
-                if np {
-                    v.push(s("nowplaying", NOWPLAYING_S, 1));
-                }
-                if self.alm_ok {
-                    v.push(s("almanac", ALMANAC_S, 2));
-                }
-                for (id, secs, ord) in [
-                    ("calendar", CALENDAR_S, 3),
-                    ("energy", ENERGY_S, 4),
-                    ("gallery", GALLERY_S, 5),
-                    ("nowplaying", NOWPLAYING_S, 6),
-                    ("printer", PRINTER_S, 7),
-                    ("vacuum", VACUUM_S, 8),
-                    ("air", COND_S, 9),
-                    ("digest", COND_S, 10),
-                ] {
-                    // The second now-playing slot exists only behind an Energy slot.
-                    let ok = if id == "nowplaying" {
-                        np && v.iter().any(|x| x.id == "energy")
-                    } else {
-                        self.available(id, now, wall, inp)
+                // Order, on/off and seconds come from the Home loop settings. Now playing follows
+                // Weather and Energy (wherever they sit) while a player is playing.
+                let cfg = &inp.settings.home_loop;
+                let np_cfg = cfg.iter().find(|e| e.scene == "now_playing" && e.enabled);
+                let np = np_cfg.is_some() && self.available("nowplaying", now, wall, inp);
+                let np_secs = np_cfg.map_or(NOWPLAYING_S, |e| u64::from(e.duration_s));
+                let mut v: Vec<Slot> = Vec::new();
+                for (i, e) in cfg.iter().enumerate() {
+                    if !e.enabled {
+                        continue;
+                    }
+                    let (id, ok) = match e.scene.as_str() {
+                        "weather" => ("weather", true),
+                        "almanac" => ("almanac", self.alm_ok),
+                        "now_playing" => continue,
+                        "calendar" => ("calendar", self.available("calendar", now, wall, inp)),
+                        "energy" => ("energy", self.available("energy", now, wall, inp)),
+                        "gallery" => ("gallery", self.available("gallery", now, wall, inp)),
+                        "printer" => ("printer", self.available("printer", now, wall, inp)),
+                        "vacuum" => ("vacuum", self.available("vacuum", now, wall, inp)),
+                        "air" => ("air", self.available("air", now, wall, inp)),
+                        _ => continue,
                     };
-                    if ok {
-                        v.push(s(id, secs, ord));
+                    if !ok {
+                        continue;
+                    }
+                    let ord = u8::try_from(i * 2).unwrap_or(u8::MAX - 1);
+                    v.push(s(id, u64::from(e.duration_s), ord));
+                    if np && (id == "weather" || id == "energy") {
+                        v.push(s("nowplaying", np_secs, ord + 1));
                     }
                 }
-                if v.len() == 1 {
+                if self.available("digest", now, wall, inp) {
+                    v.push(s("digest", COND_S, u8::MAX));
+                }
+                if v.is_empty() {
+                    v.push(s("weather", WEATHER_S, 0));
+                }
+                if v.len() == 1 && v[0].id == "weather" {
                     // Weather alone loops every 30 s (the old Weather + Almanac cycle).
-                    v[0].secs = WEATHER_S + ALMANAC_S;
+                    v[0].secs = v[0].secs.max(WEATHER_S) + ALMANAC_S;
                 }
                 v
             }
@@ -1971,6 +1975,42 @@ mod tests {
             false,
         );
         assert!(d.vacuum(t0).is_none());
+    }
+
+    #[test]
+    fn home_loop_follows_order_enabled_and_seconds() {
+        let t0 = Instant::now();
+        let w = wall(12);
+        let mut snap = LwSnapshot::default();
+        snap.energy = Some(Some(LwEnergy {
+            house_w: Some(900.0),
+            ..LwEnergy::default()
+        }));
+        let mut i = inp(&snap, t0);
+        let hl = &mut i.settings.home_loop;
+        // Energy first at 8 s, weather second at 6 s, almanac off.
+        let pos = |hl: &Vec<crate::models::LwHomeScene>, n: &str| {
+            hl.iter().position(|e| e.scene == n).unwrap()
+        };
+        let e = hl.remove(pos(hl, "energy"));
+        hl.insert(0, e);
+        let k = pos(hl, "energy");
+        hl[k].duration_s = 8;
+        let k = pos(hl, "weather");
+        hl[k].duration_s = 6;
+        let k = pos(hl, "almanac");
+        hl[k].enabled = false;
+        let mut s = Sched::new();
+        s.alm_ok = true;
+        let mut seen: Vec<(&str, u32)> = Vec::new();
+        for k in 0..40 {
+            let id = s.tick(at(t0, f64::from(k)), &w, &i, &AUTO).base.scene;
+            match seen.last_mut() {
+                Some((x, n)) if *x == id => *n += 1,
+                _ => seen.push((id, 1)),
+            }
+        }
+        assert_eq!(&seen[..3], [("energy", 8), ("weather", 6), ("energy", 8)]);
     }
 
     #[test]
