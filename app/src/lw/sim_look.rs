@@ -716,6 +716,8 @@ pub fn bench(scene: &str, state: &str, frames: usize) -> Result<(u32, u32), Stri
             rev: 1,
             time: Default::default(),
             control: None,
+            paused: false,
+            paused_until: None,
         };
         let hour = if mode == "night" { 23 } else { 12 };
         let mut d = Director::new();

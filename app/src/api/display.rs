@@ -1,5 +1,5 @@
 use super::{ApiError, Body, ErrorBody, Shared};
-use crate::display::StepDir;
+use crate::display::{DisplayStatus, StepDir};
 use crate::models::FieldError;
 use crate::state::{StepAck, StepTarget};
 use axum::extract::State;
@@ -14,6 +14,30 @@ pub struct StepReq {
     /// Default `auto`: a showing notification (next dismisses it), else the playlist page, else the Living Window scene.
     #[serde(default)]
     pub target: StepTarget,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, Debug)]
+pub struct PauseReq {
+    pub on: bool,
+    /// 1-1440; a pause ends by itself after this long. Omit for no limit. Ignored when `on` is false.
+    #[serde(default)]
+    pub minutes: Option<u32>,
+}
+
+/// Pause (or resume) the whole display: playlists and the Living Window hold what is on screen.
+/// Notifications still show; the held item returns afterwards, still paused. Previous/Next keep working.
+#[utoipa::path(post, path = "/display/pause", tag = "display", security(("bearer" = [])),
+    request_body = PauseReq,
+    responses((status = 200, body = DisplayStatus), (status = 401, body = ErrorBody),
+        (status = 422, body = FieldError)))]
+pub async fn post_pause(
+    State(c): State<Shared>,
+    Body(r): Body<PauseReq>,
+) -> Result<Json<DisplayStatus>, ApiError> {
+    c.state
+        .display_pause(r.on, r.minutes)
+        .map(Json)
+        .map_err(ApiError::Field)
 }
 
 #[utoipa::path(post, path = "/display/step", tag = "display", security(("bearer" = [])),

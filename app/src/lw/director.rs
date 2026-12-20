@@ -179,11 +179,6 @@ pub struct Director {
     seen_rev: Option<u64>,
     force: Option<&'static str>,
     trig_n: Option<u64>,
-    paused_ctl: bool,
-    /// When a timed pause ends.
-    pause_until: Option<Instant>,
-    /// Wall-clock end of the timed pause, unix seconds (shown in `LwStatus`).
-    pause_until_utc: Option<i64>,
     /// Scene time spent off the weather scene, handed to its scheduler as a pause.
     away: f64,
 }
@@ -452,9 +447,6 @@ impl Director {
             seen_rev: None,
             force: None,
             trig_n: None,
-            paused_ctl: false,
-            pause_until: None,
-            pause_until_utc: None,
             away: 0.0,
         }
     }
@@ -537,15 +529,6 @@ impl Director {
                     None => self.trig_n = Some(self.trig_n.map_or(1, |n| n + 1)),
                 }
             }
-            LwControl::PauseEvents { on, minutes } => {
-                self.paused_ctl = *on;
-                self.pause_until = minutes
-                    .filter(|_| *on)
-                    .map(|m| now + std::time::Duration::from_secs(u64::from(m) * 60));
-                self.pause_until_utc = minutes
-                    .filter(|_| *on)
-                    .map(|mins| m::floor(wall.utc_s) as i64 + i64::from(mins) * 60);
-            }
             // Test cards arrive through `LwMode::TestCard`.
             LwControl::TestCard { .. } => {}
         }
@@ -599,6 +582,13 @@ impl Director {
             .last_now
             .map_or(0.033, |p| now.saturating_duration_since(p).as_secs_f64())
             .clamp(0.0, MAX_DT);
+        if inputs.paused {
+            // A user pause holds the scene on screen: its dwell does not run.
+            let gap = self
+                .last_now
+                .map_or(Duration::ZERO, |p| now.saturating_duration_since(p));
+            self.sched.hold(gap);
+        }
         self.last_now = Some(now);
         self.t += dt;
         if self.seen_rev != Some(inputs.rev) {
@@ -655,8 +645,7 @@ impl Director {
         self.status.loop_len = pos.map(|p| p.1);
         self.status.world_back = self.rot.can_back();
         let utc = m::floor(wall.utc_s) as i64;
-        self.status.events_paused_until =
-            self.pause_until_utc.filter(|&u| self.paused_ctl && u > utc);
+        self.status.events_paused_until = inputs.paused_until.filter(|&u| inputs.paused && u > utc);
         (self.status.washer, self.status.p0, self.status.p1) = {
             let (w, p0, p1) = self.sched.status();
             (Some(w.to_string()), p0, p1)
@@ -989,15 +978,10 @@ impl Director {
         } else {
             self.away += dt;
         }
-        if self.pause_until.is_some_and(|t| now >= t) {
-            self.paused_ctl = false;
-            self.pause_until = None;
-            self.pause_until_utc = None;
-        }
         self.weather.ctx = WeatherCtx {
             world_id: self.world,
             // Dissolves, a user pause and a takeover or banner freeze the scheduler.
-            paused: self.paused_ctl || self.trans.is_some() || plan.pause_events,
+            paused: inp.paused || self.trans.is_some() || plan.pause_events,
             force: self.force,
             trigger: self.trig_n,
             ..wctx
@@ -1157,6 +1141,8 @@ mod tests {
                 ..Default::default()
             },
             control: ctl,
+            paused: false,
+            paused_until: None,
         }
     }
 
@@ -1629,77 +1615,88 @@ mod tests {
     }
 
     #[test]
-    fn trigger_and_pause_reach_the_scheduler() {
+    fn trigger_and_display_pause_reach_the_scheduler() {
         let mut d = Director::new();
         let t0 = Instant::now();
         run(&mut d, t0, wall(12, 0), &ctl(1, LwControl::Release), &AUTO);
         let mut t = t0;
-        let mut step = |d: &mut Director, seq, c: Option<LwControl>| {
-            t += Duration::from_millis(100);
-            let i = inputs(1, true, c.map(|c| (seq, c)));
-            run(d, t, wall(12, 0), &i, &AUTO);
-        };
-        step(
-            &mut d,
-            2,
-            Some(LwControl::PauseEvents {
-                on: true,
-                minutes: None,
-            }),
-        );
-        assert!(d.paused_ctl);
-        step(
-            &mut d,
-            3,
-            Some(LwControl::PauseEvents {
-                on: false,
-                minutes: None,
-            }),
-        );
-        assert!(!d.paused_ctl);
-        step(
-            &mut d,
-            9,
-            Some(LwControl::PauseEvents {
-                on: true,
-                minutes: Some(1),
-            }),
-        );
-        assert!(d.paused_ctl && d.pause_until.is_some());
-        step(&mut d, 9, None);
-        let until = d
-            .status()
-            .events_paused_until
-            .expect("until set while paused");
-        assert_eq!(until, 1_800_000_060, "wall clock plus one minute");
-        for _ in 0..620 {
-            step(&mut d, 9, None);
-        }
-        assert!(!d.paused_ctl && d.pause_until.is_none(), "timed pause ends");
-        assert!(d.pause_until_utc.is_none(), "expiry clears the end time");
-        step(&mut d, 10, None);
+        let mut step =
+            |d: &mut Director, seq, paused: Option<Option<i64>>, c: Option<LwControl>| {
+                t += Duration::from_millis(100);
+                let mut i = inputs(1, true, c.map(|c| (seq, c)));
+                i.paused = paused.is_some();
+                i.paused_until = paused.flatten();
+                run(d, t, wall(12, 0), &i, &AUTO);
+            };
+        // An open pause reports no end; a timed one reports it; a past end is never reported.
+        step(&mut d, 2, Some(None), None);
         assert_eq!(d.status().events_paused_until, None);
-        // A past end time is never reported, even if the pause flag lingers.
-        d.paused_ctl = true;
-        d.pause_until_utc = Some(1_799_999_000);
-        d.pause_until = None;
-        step(&mut d, 10, None);
+        step(&mut d, 2, Some(Some(1_800_000_060)), None);
+        assert_eq!(d.status().events_paused_until, Some(1_800_000_060));
+        step(&mut d, 2, Some(Some(1_799_999_000)), None);
         assert_eq!(
             d.status().events_paused_until,
             None,
             "past timestamp hidden"
         );
-        d.paused_ctl = false;
-        d.pause_until_utc = None;
+        step(&mut d, 3, None, None);
+        assert_eq!(d.status().events_paused_until, None);
+        // Events fire while running, not while paused.
         step(
             &mut d,
             4,
+            Some(None),
             Some(LwControl::TriggerEvent { id: String::new() }),
         );
         for _ in 0..5 {
-            step(&mut d, 4, None);
+            step(&mut d, 4, Some(None), None);
+        }
+        assert!(d.status().event.is_none(), "no event starts while paused");
+        step(
+            &mut d,
+            5,
+            None,
+            Some(LwControl::TriggerEvent { id: String::new() }),
+        );
+        for _ in 0..5 {
+            step(&mut d, 5, None, None);
         }
         assert!(d.status().event.is_some(), "random trigger starts an event");
+    }
+
+    #[test]
+    fn pause_holds_scene_loop_position_and_world() {
+        use crate::models::LwRotationMode;
+        let m = LwMode::Playlist(LwPlaylist::Home);
+        let trace = |paused_from: Option<u64>| {
+            let mut d = Director::new();
+            let t0 = Instant::now();
+            let mut i = inputs(1, true, None);
+            i.settings.rotation.mode = LwRotationMode::RandomLoop;
+            i.settings.rotation.pool = vec!["skyline".into(), "lakeside".into()];
+            let mut seen = Vec::new();
+            for k in 0..130u64 {
+                i.paused = paused_from.is_some_and(|p| k >= p);
+                run(&mut d, t0 + Duration::from_secs(k), wall(12, 0), &i, &m);
+                let st = d.status();
+                seen.push((st.scene, st.loop_index, d.world));
+            }
+            seen
+        };
+        let running = trace(None);
+        assert!(
+            running.windows(2).any(|w| w[0].1 != w[1].1),
+            "the loop moves on while running"
+        );
+        assert!(
+            running.windows(2).any(|w| w[0].2 != w[1].2),
+            "the world rotates while running"
+        );
+        let held = trace(Some(5));
+        assert!(
+            held[5..].iter().all(|x| *x == held[5]),
+            "scene, loop position and world stay put while paused"
+        );
     }
 
     #[test]

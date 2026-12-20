@@ -1344,9 +1344,46 @@ impl AppState {
         }
     }
 
+    /// `POST /display/pause`: hold the playlist and the Living Window, or let them go on.
+    /// `minutes` (1-1440) ends a pause by itself; ignored when `on` is false.
+    pub fn display_pause(
+        &self,
+        on: bool,
+        minutes: Option<u32>,
+    ) -> Result<DisplayStatus, FieldError> {
+        if minutes.is_some_and(|m| !(1..=1440).contains(&m)) {
+            return Err(FieldError::new("minutes", "must be 1-1440"));
+        }
+        let _o = lock(&self.order);
+        let held = {
+            let mut d = lock(&self.display);
+            let now = Instant::now();
+            d.set_hold(now, on, minutes.filter(|_| on));
+            d.held(now, utc_now_s())
+        };
+        let mut l = lock(&self.live);
+        if (l.display.paused, l.display.paused_until) != held {
+            l.display.paused = held.0;
+            l.display.paused_until = held.1;
+            self.publish(Event::Display(l.display.clone()));
+        }
+        Ok(l.display.clone())
+    }
+
     /// `POST /lw/control`.
     pub fn lw_control(&self, req: LwControlReq) -> Result<LwControlAck, LwCtlError> {
         let enabled = self.settings.get_arc().living_window.enabled;
+        if let LwControlReq::PauseEvents { on, minutes } = &req {
+            // Old alias of `POST /display/pause`.
+            if !enabled {
+                return Err(LwCtlError::Disabled);
+            }
+            self.display_pause(*on, *minutes)
+                .map_err(LwCtlError::Invalid)?;
+            return Ok(LwControlAck {
+                seq: lock(&self.lw).seq,
+            });
+        }
         let hold = |h: Option<u32>, d: u32| -> Result<u32, LwCtlError> {
             let h = h.unwrap_or(d);
             if (1..=3600).contains(&h) {
@@ -1394,12 +1431,8 @@ impl AppState {
                     None,
                 )
             }
-            LwControlReq::PauseEvents { on, minutes } => {
-                if minutes.is_some_and(|m| !(1..=1440).contains(&m)) {
-                    return Err(unknown("minutes", "must be 1-1440"));
-                }
-                (Some(LwControl::PauseEvents { on, minutes }), None)
-            }
+            // Handled above as an alias of the display pause.
+            LwControlReq::PauseEvents { .. } => return Err(LwCtlError::Disabled),
             LwControlReq::Show {
                 scene,
                 hold_s,
@@ -1443,7 +1476,13 @@ impl AppState {
     }
 
     /// The Director inputs for this frame; cached until something changes.
-    fn lw_inputs(&self, rt: &mut LwRt, srev: u64, settings: &LwSettings) -> Arc<LwInputs> {
+    fn lw_inputs(
+        &self,
+        rt: &mut LwRt,
+        srev: u64,
+        settings: &LwSettings,
+        held: (bool, Option<i64>),
+    ) -> Arc<LwInputs> {
         let live = lock(&self.live);
         if let Some(c) = &rt.cached {
             // Revisions stand in for a deep compare of the settings.
@@ -1451,6 +1490,7 @@ impl AppState {
                 && rt.cached_srev == srev
                 && c.time == live.time
                 && c.control == rt.control
+                && (c.paused, c.paused_until) == held
             {
                 return c.clone();
             }
@@ -1461,6 +1501,8 @@ impl AppState {
             rev: rt.rev,
             time: live.time.clone(),
             control: rt.control.clone(),
+            paused: held.0,
+            paused_until: held.1,
         });
         rt.cached = Some(i.clone());
         rt.cached_srev = srev;
@@ -1595,6 +1637,12 @@ impl EngineInputs for AppState {
             })
         };
         let card = lw_ovr.as_ref().is_some_and(|o| o.2);
+        let held = {
+            let mut d = lock(&self.display);
+            let now = Instant::now();
+            d.hold_tick(now);
+            d.held(now, utc_now_s())
+        };
         // While an override is up, notifications are not resolved: a showing one keeps its wall-clock timer.
         let (shown, t0, status) = if let Some((c, since)) = over {
             panel.on = true;
@@ -1622,9 +1670,14 @@ impl EngineInputs for AppState {
             );
             (d, t0, st)
         };
+        let status = DisplayStatus {
+            paused: held.0,
+            paused_until: held.1,
+            ..status
+        };
         self.set_display_status(status);
         let lw = (s.living_window.enabled || card)
-            .then(|| self.lw_inputs(&mut lock(&self.lw), srev, &s.living_window));
+            .then(|| self.lw_inputs(&mut lock(&self.lw), srev, &s.living_window, held));
         if lw.is_none() {
             let mut l = lock(&self.live);
             if l.lw.take().is_some() {
