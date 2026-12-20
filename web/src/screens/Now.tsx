@@ -93,7 +93,7 @@ export function Now() {
             </Select>
           </div>
           <div class="pad">
-            {strip.effect === 'rainbow' ? <p class="help">Rainbow sets its own colours.</p> : <ColourPicker value={strip.color} onChange={(color) => void putStrip(st, { color })} />}
+            {strip.effect === 'rainbow' ? <p class="help">Rainbow sets its own colours.</p> : strip.effect === 'scene' ? <p class="help">Scene takes its colours from the display.</p> : <ColourPicker value={strip.color} onChange={(color) => void putStrip(st, { color })} />}
           </div>
           {strip.effect === 'scene' && (
             <FoldRow title="Colour sampling" summary={sampling}>

@@ -16,8 +16,24 @@ export function HomeLoop({ lw, setLw, unit }: P) {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const key = JSON.stringify(lw.home_loop);
   const [seen, setSeen] = useState(key);
-  if (seen !== key) { setSeen(key); setItems(lw.home_loop); cur.current = lw.home_loop; }
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const sending = useRef(0);
+  const dragging = useRef(false);
+  // The server's copy is adopted only when no local edit is waiting, being dragged or in flight.
+  if (seen !== key) {
+    setSeen(key);
+    if (timer.current === undefined && !dragging.current && sending.current === 0) { setItems(lw.home_loop); cur.current = lw.home_loop; }
+  }
+  const send = () => {
+    timer.current = undefined;
+    sending.current++;
+    void put({ home_loop: cur.current }).finally(() => { sending.current--; });
+  };
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  // Leaving the screen with a change still waiting writes it now.
+  useEffect(() => () => {
+    if (timer.current !== undefined) { clearTimeout(timer.current); sendRef.current(); }
+  }, []);
 
   // Local edits show at once; one write follows once the changes pause (stepper taps coalesce).
   const edit = (next: HomeScene[], now = false) => {
@@ -25,7 +41,7 @@ export function HomeLoop({ lw, setLw, unit }: P) {
     setItems(next);
     setBad(false);
     clearTimeout(timer.current);
-    const send = () => void put({ home_loop: cur.current });
+    timer.current = undefined;
     if (now) send(); else timer.current = setTimeout(send, 400);
   };
   const flip = (scene: string, on: boolean) => {
@@ -43,12 +59,14 @@ export function HomeLoop({ lw, setLw, unit }: P) {
     const el = e.currentTarget as HTMLElement;
     el.setPointerCapture(e.pointerId);
     setDrag(scene);
+    dragging.current = true;
     const move = (ev: PointerEvent) => onMove(ev, scene);
     const end = () => {
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', end);
       el.removeEventListener('pointercancel', end);
       setDrag(null);
+      dragging.current = false;
       if (JSON.stringify(cur.current) !== JSON.stringify(lw.home_loop)) edit(cur.current, true);
     };
     el.addEventListener('pointermove', move);

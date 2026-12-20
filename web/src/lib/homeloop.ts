@@ -46,7 +46,7 @@ export function setSeconds(l: HomeScene[], scene: string, delta: number): HomeSc
 
 /** Toggles a scene; `error` is set (and nothing changes) when it would turn off the last regular one. */
 export function toggle(l: HomeScene[], scene: string, enabled: boolean): { list: HomeScene[]; error: boolean } {
-  const regular = (x: HomeScene) => !SCENE_INFO[x.scene]?.cond;
+  const regular = (x: HomeScene) => !SCENE_INFO[x.scene]?.cond && !SCENE_INFO[x.scene]?.fixed;
   const cur = l.find((x) => x.scene === scene);
   if (!cur) return { list: l, error: false };
   if (!enabled && regular(cur) && l.filter((x) => x.enabled && regular(x)).length === 1) return { list: l, error: true };

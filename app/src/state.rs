@@ -1118,6 +1118,12 @@ impl AppState {
         let _o = lock(&self.order);
         let mut cur = self.settings.get_arc().living_window.clone();
         cur.mosaic = cur.mosaic.redacted();
+        if let Some(arr) = patch.get("home_loop").filter(|v| v.is_array()) {
+            if let Ok(list) = serde_json::from_value::<Vec<crate::models::LwHomeScene>>(arr.clone())
+            {
+                crate::models::check_home_loop_input(&list).map_err(SettingsError::Invalid)?;
+            }
+        }
         let new = apply_patch(&cur, patch)?;
         self.set_lw_settings_locked(new)
     }
