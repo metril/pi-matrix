@@ -1665,25 +1665,38 @@ mod tests {
     }
 
     #[test]
-    fn pause_holds_the_scene() {
+    fn pause_holds_scene_loop_position_and_world() {
+        use crate::models::LwRotationMode;
         let m = LwMode::Playlist(LwPlaylist::Home);
-        let scene_after = |paused: bool| {
+        let trace = |paused_from: Option<u64>| {
             let mut d = Director::new();
             let t0 = Instant::now();
             let mut i = inputs(1, true, None);
-            i.paused = paused;
-            run(&mut d, t0, wall(23, 0), &i, &m);
-            for k in [5, 10, 15, 20, 25] {
-                run(&mut d, t0 + Duration::from_secs(k), wall(23, 0), &i, &m);
+            i.settings.rotation.mode = LwRotationMode::RandomLoop;
+            i.settings.rotation.pool = vec!["skyline".into(), "lakeside".into()];
+            let mut seen = Vec::new();
+            for k in 0..130u64 {
+                i.paused = paused_from.is_some_and(|p| k >= p);
+                run(&mut d, t0 + Duration::from_secs(k), wall(12, 0), &i, &m);
+                let st = d.status();
+                seen.push((st.scene, st.loop_index, d.world));
             }
-            (d.alm_supported, d.status().scene)
+            seen
         };
-        let (alm, running) = scene_after(false);
-        let (_, paused) = scene_after(true);
-        assert_eq!(paused, "weather", "scene dwell does not run while paused");
-        if alm {
-            assert_eq!(running, "almanac", "the loop moves on while running");
-        }
+        let running = trace(None);
+        assert!(
+            running.windows(2).any(|w| w[0].1 != w[1].1),
+            "the loop moves on while running"
+        );
+        assert!(
+            running.windows(2).any(|w| w[0].2 != w[1].2),
+            "the world rotates while running"
+        );
+        let held = trace(Some(5));
+        assert!(
+            held[5..].iter().all(|x| *x == held[5]),
+            "scene, loop position and world stay put while paused"
+        );
     }
 
     #[test]

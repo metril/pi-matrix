@@ -1802,6 +1802,32 @@ mod tests {
     }
 
     #[test]
+    fn hold_keeps_the_scene_and_position_past_its_dwell() {
+        let t0 = Instant::now();
+        let w = wall(12);
+        let i = inp(&LwSnapshot::default(), t0);
+        let run = |held: bool| {
+            let mut s = Sched::new();
+            s.alm_ok = true;
+            assert_eq!(s.tick(t0, &w, &i, &AUTO).base.scene, "weather");
+            let first = s.pos();
+            if held {
+                s.hold(Duration::from_secs(25));
+            }
+            let scene = s.tick(at(t0, 25.0), &w, &i, &AUTO).base.scene;
+            (first, s.pos(), scene)
+        };
+        let (first, pos, scene) = run(true);
+        assert_eq!((pos, scene), (first, "weather"), "held: nothing moves");
+        let (_, pos, scene) = run(false);
+        assert_ne!(
+            (pos, scene),
+            (first, "weather"),
+            "not held: the loop moves on"
+        );
+    }
+
+    #[test]
     fn prev_goes_back_wraps_and_replays_after_p3() {
         let t0 = Instant::now();
         let w = wall(12);
@@ -2184,7 +2210,7 @@ mod tests {
         scene_at(&mut s, t0, &again, 34.0);
         assert_eq!(s.p3, Some("printer"));
         // The print ends before it is shown: the insert is dropped.
-        let end = inp(&snap, at(t0, 35.0));
+        let end = inp(&snap, at(t0, 25.0));
         scene_at(&mut s, t0, &end, 35.0);
         assert_eq!(s.p3, None);
     }
