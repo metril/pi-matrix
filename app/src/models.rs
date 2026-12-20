@@ -791,6 +791,12 @@ pub struct LwSettings {
     /// Typical dryer run in minutes (1-600, default 60). Omitted from settings.json while default.
     #[serde(skip_serializing_if = "is_default_dryer_min")]
     pub dryer_typical_min: u32,
+    /// Home loop scenes in order, with on/off and seconds each. Omitted from settings.json while default.
+    #[serde(
+        skip_serializing_if = "is_default_home_loop",
+        deserialize_with = "de_home_loop"
+    )]
+    pub home_loop: Vec<LwHomeScene>,
     /// Mosaic group the Gallery scene joins as a display. Omitted from settings.json while default.
     #[serde(skip_serializing_if = "LwMosaic::is_default")]
     pub mosaic: LwMosaic,
@@ -1485,6 +1491,116 @@ impl LwImages {
 /// Default typical dryer run, minutes.
 pub const DRYER_TYPICAL_MIN: u32 = 60;
 
+/// One Home loop scene: `scene` is one of `HOME_SCENES`, `duration_s` 5-60.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Eq, Debug)]
+pub struct LwHomeScene {
+    pub scene: String,
+    pub enabled: bool,
+    pub duration_s: u32,
+}
+
+/// Home loop scenes with their default seconds and whether they only show while they have something to say.
+pub const HOME_SCENES: [(&str, u32, bool); 9] = [
+    ("weather", 20, false),
+    ("almanac", 10, false),
+    ("calendar", 12, false),
+    ("energy", 12, false),
+    ("gallery", 20, false),
+    ("now_playing", 15, false),
+    ("printer", 12, true),
+    ("vacuum", 12, true),
+    ("air", 10, true),
+];
+
+pub fn default_home_loop() -> Vec<LwHomeScene> {
+    HOME_SCENES
+        .iter()
+        .map(|(s, d, _)| LwHomeScene {
+            scene: (*s).into(),
+            enabled: true,
+            duration_s: *d,
+        })
+        .collect()
+}
+
+/// Drops unknown and repeated scenes and puts missing ones back at their default place, so settings
+/// written by another release (more or fewer scenes) still load.
+pub fn normalize_home_loop(v: Vec<LwHomeScene>) -> Vec<LwHomeScene> {
+    let mut out: Vec<LwHomeScene> = Vec::new();
+    for e in v {
+        if HOME_SCENES.iter().any(|(s, _, _)| *s == e.scene)
+            && !out.iter().any(|x| x.scene == e.scene)
+        {
+            out.push(e);
+        }
+    }
+    for (i, d) in default_home_loop().into_iter().enumerate() {
+        if !out.iter().any(|x| x.scene == d.scene) {
+            out.insert(i.min(out.len()), d);
+        }
+    }
+    out
+}
+
+fn de_home_loop<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<LwHomeScene>, D::Error> {
+    Vec::<LwHomeScene>::deserialize(d).map(normalize_home_loop)
+}
+
+/// API input is stricter than stored settings: unknown or repeated scenes are errors.
+pub fn check_home_loop_input(v: &[LwHomeScene]) -> Result<(), FieldError> {
+    for (i, e) in v.iter().enumerate() {
+        if !HOME_SCENES.iter().any(|(s, _, _)| *s == e.scene) {
+            return Err(FieldError::new(
+                &format!("home_loop.{i}.scene"),
+                "unknown scene",
+            ));
+        }
+        if v[..i].iter().any(|x| x.scene == e.scene) {
+            return Err(FieldError::new(
+                &format!("home_loop.{i}.scene"),
+                "listed twice",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn is_default_home_loop(v: &[LwHomeScene]) -> bool {
+    v == default_home_loop()
+}
+
+pub(crate) fn validate_home_loop(v: &[LwHomeScene]) -> Result<(), FieldError> {
+    if v.len() != HOME_SCENES.len() {
+        return Err(FieldError::new("home_loop", "must list every scene once"));
+    }
+    for (i, e) in v.iter().enumerate() {
+        let f = |k: &str| format!("home_loop.{i}.{k}");
+        if !HOME_SCENES.iter().any(|(s, _, _)| *s == e.scene) {
+            return Err(FieldError::new(&f("scene"), "unknown scene"));
+        }
+        if v[..i].iter().any(|x| x.scene == e.scene) {
+            return Err(FieldError::new(&f("scene"), "listed twice"));
+        }
+        if !(5..=60).contains(&e.duration_s) {
+            return Err(FieldError::new(&f("duration_s"), "must be 5 to 60"));
+        }
+    }
+    let regular_on = v.iter().any(|e| {
+        e.enabled
+            && e.scene != "now_playing"
+            && HOME_SCENES
+                .iter()
+                .any(|(s, _, cond)| *s == e.scene && !cond)
+    });
+    if !regular_on {
+        return Err(FieldError::new(
+            "home_loop",
+            "at least one regular scene must stay on",
+        ));
+    }
+    Ok(())
+}
+
 fn is_default_dryer_min(v: &u32) -> bool {
     *v == DRYER_TYPICAL_MIN
 }
@@ -1792,6 +1908,7 @@ impl Default for LwSettings {
             time: LwTime::default(),
             rotation: LwRotation::default(),
             dryer_typical_min: DRYER_TYPICAL_MIN,
+            home_loop: default_home_loop(),
             floor: LwFloor::default(),
             mosaic: LwMosaic::default(),
             gallery: LwGallery::default(),
@@ -1831,6 +1948,7 @@ impl Validate for LwSettings {
         if !(1..=100).contains(&self.night.brightness_pct) {
             return Err(FieldError::new("night.brightness_pct", "must be 1-100"));
         }
+        validate_home_loop(&self.home_loop)?;
         self.time.validate().map_err(|e| e.under("time"))?;
         self.rotation.validate().map_err(|e| e.under("rotation"))?;
         self.floor.validate().map_err(|e| e.under("floor"))?;
@@ -2098,6 +2216,67 @@ mod tests {
         assert!(s.validate().is_err());
         s.rotation.pool = vec!["tide".into()];
         assert!(s.validate().is_ok());
+    }
+
+    #[test]
+    fn lw_home_loop_validation_and_default_omitted() {
+        let mut s = LwSettings::default();
+        assert!(!serde_json::to_string(&s).unwrap().contains("home_loop"));
+        assert!(s.validate().is_ok());
+        s.home_loop.swap(0, 3);
+        assert!(s.validate().is_ok());
+        assert!(serde_json::to_string(&s).unwrap().contains("home_loop"));
+        let ok = s.home_loop.clone();
+        s.home_loop[0].scene = "nope".into();
+        assert!(s
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("home_loop.0.scene"));
+        s.home_loop = ok.clone();
+        s.home_loop[1].scene = s.home_loop[0].scene.clone();
+        assert!(s.validate().is_err());
+        s.home_loop = ok.clone();
+        s.home_loop[0].duration_s = 4;
+        assert!(s.validate().is_err());
+        s.home_loop[0].duration_s = 61;
+        assert!(s.validate().is_err());
+        s.home_loop = ok.clone();
+        s.home_loop.pop();
+        assert!(s.validate().is_err());
+        s.home_loop = ok;
+        for e in &mut s.home_loop {
+            e.enabled = ["printer", "vacuum", "air"].contains(&e.scene.as_str());
+        }
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn lw_home_loop_loads_leniently_and_input_is_strict() {
+        let j = r#"{"home_loop":[{"scene":"gallery","enabled":false,"duration_s":9},{"scene":"bogus","enabled":true,"duration_s":9},{"scene":"gallery","enabled":true,"duration_s":9},{"scene":"weather","enabled":true,"duration_s":20}]}"#;
+        let s: LwSettings = serde_json::from_str(j).unwrap();
+        assert!(s.validate().is_ok());
+        let ids: Vec<&str> = s.home_loop.iter().map(|e| e.scene.as_str()).collect();
+        assert_eq!(ids.len(), HOME_SCENES.len());
+        assert_eq!(ids[0], "gallery");
+        assert!(ids.contains(&"weather") && ids.contains(&"air"));
+        assert!(!s.home_loop[0].enabled);
+        assert!(check_home_loop_input(&[LwHomeScene {
+            scene: "bogus".into(),
+            enabled: true,
+            duration_s: 9
+        }])
+        .is_err());
+        let mut d = default_home_loop();
+        assert!(check_home_loop_input(&d).is_ok());
+        d[1] = d[0].clone();
+        assert!(check_home_loop_input(&d).is_err());
+        // Now playing alone does not satisfy "one regular scene".
+        let mut l = default_home_loop();
+        for e in &mut l {
+            e.enabled = e.scene == "now_playing";
+        }
+        assert!(validate_home_loop(&l).is_err());
     }
 
     #[test]

@@ -33,8 +33,9 @@ const hasNot = (h: string, xs: string[]) => xs.forEach((x) => expect(h).not.toCo
 
 test('each setting renders in its section', () => {
   has(r(<Worlds {...p()} worlds={[]} />), ['>Worlds<', 'World rotation']);
-  has(r(<Light {...p()} />), ['>Light and night<', 'Night time', 'Dark-scene lift, day', 'Dark-scene lift, night', 'Colour boost', 'Layer separation', 'Reset section']);
-  has(r(<Display {...p()} />), ['Display options', 'Temperature unit']);
+  has(r(<Light {...p()} />), ['>Night mode<', 'Night time']);
+  hasNot(r(<Light {...p()} />), ['Dark-scene lift']);
+  has(r(<Display {...p()} />), ['Display options', 'Temperature unit', 'Dark-scene lift (advanced)', 'Dark-scene lift, day', 'Dark-scene lift, night', 'Colour boost', 'Layer separation', 'Reset section']);
   const h = r(<Photos {...p()} />);
   has(h, ['>Photos<', 'Edit connection', 'lwprev', '>Adjust<', '>Framing<', '>Motion<', '>Advanced<', 'Photo brightness', 'Photo contrast', 'Photo saturation', 'Photo warmth', 'Photo tint', 'Photo sharpening', 'Photo highlight roll-off', 'Photo auto contrast', 'Auto contrast strength', 'Portrait photos', 'Portrait crop shape', 'Landscape photos', 'Crop focus', 'Photo motion', 'Minimum hold (seconds)', 'Photo style', 'Photo palette', 'Photo dither', 'Photo downscale', 'Photo shadow lift', 'Photo black level, day', 'Photo black level, night', 'Landscape threshold', 'Reset all photo settings']);
   hasNot(h, ['Gallery', 'Floor', 'Photo floor']);
@@ -112,7 +113,7 @@ test('look presets, night window, clock and tools render', () => {
   const looks = [{ id: 'natural', name: 'Natural' }, { id: 'vivid', name: 'Vivid' }, { id: 'pixel_art', name: 'Pixel art' }, { id: 'custom', name: 'Custom' }] as never;
   const h = r(<Photos {...p(mk({}, { look: 'vivid' }))} looks={looks} />);
   has(h, ['Natural', 'Vivid', 'Pixel art', 'Custom']);
-  expect(h).toMatch(/value="vivid"\s*checked|checked[^>]*value="vivid"|name="look"/);
+  expect(h).toMatch(/selected value="vivid"/);
   hasNot(r(<Photos {...p()} />), ['>Natural<']);
   const l = mk({ night: { start: '22:00', end: '06:30', brightness_pct: 20 } });
   has(r(<Light {...p(l)} />), ['Night starts', 'Night ends', 'value="22:00"', 'Night brightness']);
@@ -127,4 +128,15 @@ test('look presets, night window, clock and tools render', () => {
   has(r(<Ride {...p(mk({ ride: { ftp_w: 250 } }))} />), ['>Ride<', 'FTP (watts)', 'value="250"']);
   has(r(<Ride {...p()} />), ['value="200"']);
   has(r(<Tools cards={[{ id: 'seam', title: 'Panel seam' }]} />), ['>Tools<', 'Panel seam', 'Show test card', 'Pause events', 'Resume events']);
+});
+
+test('home loop rows, world picker and fold rows render', async () => {
+  const { HomeLoop } = await import('../src/screens/lw/HomeLoop');
+  const hl = ['weather', 'almanac', 'calendar', 'energy', 'gallery', 'now_playing', 'printer', 'vacuum', 'air'].map((scene) => ({ scene, enabled: true, duration_s: 10 }));
+  const h = r(<HomeLoop {...p(mk({ home_loop: hl }))} />);
+  has(h, ['>Home loop<', 'Reorder Weather', 'when active', 'Weather duration', 'Ride, laundry and night take over automatically. Regular loop: 50 s.']);
+  hasNot(h, ['Reorder Now Playing']);
+  const w = r(<Worlds {...p(mk({ rotation: { mode: 'random_loop', fixed_world: 'a', pool: ['a'], seasons: {} } }))} worlds={[{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Beta' }] as never} />);
+  has(w, ['1</b> of 2 selected', 'Select all', 'None', 'type="checkbox"', 'Save', 'Reset to defaults']);
+  hasNot(w, ['>default<']);
 });
