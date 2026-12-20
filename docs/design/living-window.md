@@ -407,7 +407,7 @@ GET /lw/time -> {"synced": true, "source": "ntp|ptp|none", "state": "ok|unsynced
 - **switch:** enabled, night mode, 12h, seconds, leading zero.
 - **binary_sensor:** `time_synced`.
 - **sensor:** `clock_offset_ms`, `time_source`, `lw_scene`, `lw_world`, ride estimated FTP.
-- **button:** next scene.
+- **button:** pause/resume events (scene stepping is the main device's previous/next buttons).
 - **service:** `lw_control`.
 - **No HA entities for `output_curve` or `gamma`;** they are set once on the unit.
 
