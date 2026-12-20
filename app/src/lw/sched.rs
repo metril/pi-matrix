@@ -385,6 +385,8 @@ struct Slot {
 struct Cur {
     /// A P3 insert: lasts `P3_S` whatever the loop has.
     p3: bool,
+    /// Reached by stepping back past the first slot: its end is not a loop boundary.
+    wrapped: bool,
     id: &'static str,
     ord: u8,
     start: Instant,
@@ -941,6 +943,7 @@ impl Sched {
             self.loop_n += 1;
             self.cur = Some(Cur {
                 p3: false,
+                wrapped: false,
                 id: first.id,
                 ord: first.ord,
                 start: now,
@@ -954,11 +957,14 @@ impl Sched {
             } else {
                 None
             };
-            let t = t
-                .or_else(|| slots.iter().rev().find(|x| x.ord < cur.ord))
-                .unwrap_or(&slots[slots.len() - 1]);
+            let lower = t
+                .is_none()
+                .then(|| slots.iter().rev().find(|x| x.ord < cur.ord));
+            let wrapped = matches!(lower, Some(None));
+            let t = t.or(lower.flatten()).unwrap_or(&slots[slots.len() - 1]);
             cur = Cur {
                 p3: false,
+                wrapped,
                 id: t.id,
                 ord: t.ord,
                 start: now,
@@ -992,6 +998,7 @@ impl Sched {
             cur = match p3 {
                 Some(id) => Cur {
                     p3: true,
+                    wrapped: false,
                     id,
                     ord: cur.ord,
                     start,
@@ -999,15 +1006,19 @@ impl Sched {
                 None => match slots.iter().find(|x| x.ord > cur.ord) {
                     Some(x) => Cur {
                         p3: false,
+                        wrapped: false,
                         id: x.id,
                         ord: x.ord,
                         start,
                     },
                     None => {
-                        self.loop_n += 1;
-                        started = true;
+                        if !cur.wrapped {
+                            self.loop_n += 1;
+                            started = true;
+                        }
                         Cur {
                             p3: false,
+                            wrapped: false,
                             id: first.id,
                             ord: first.ord,
                             start,
@@ -1125,7 +1136,11 @@ impl Sched {
                     "ridesum"
                 }
             }
-            P2::Home | P2::Laundry if card => "weather",
+            P2::Home | P2::Laundry if card => {
+                self.skip = false;
+                self.back = false;
+                "weather"
+            }
             P2::Home | P2::Laundry => {
                 let kind = if matches!(p2, P2::Home) {
                     LoopKind::Home
@@ -1801,6 +1816,31 @@ mod tests {
         assert_eq!(s.tick(at(t0, 4.0), &w, &i, &AUTO).base.scene, "calendar");
         s.prev();
         assert_eq!(s.tick(at(t0, 5.0), &w, &i, &AUTO).base.scene, "almanac");
+    }
+
+    #[test]
+    fn prev_wrap_does_not_start_a_loop_and_cards_drop_stale_presses() {
+        let t0 = Instant::now();
+        let w = wall(12);
+        let i = inp(&LwSnapshot::default(), t0);
+        let mut s = Sched::new();
+        s.alm_ok = true;
+        s.tick(t0, &w, &i, &AUTO);
+        s.prev();
+        let p = s.tick(at(t0, 1.0), &w, &i, &AUTO);
+        assert_ne!(p.base.scene, "weather");
+        // The wrapped slot ends: back to the first scene, but no loop boundary.
+        let p = s.tick(at(t0, 30.0), &w, &i, &AUTO);
+        assert_eq!(p.base.scene, "weather");
+        assert!(!p.loop_start);
+        // A press made while a test card shows is dropped.
+        let card = LwMode::TestCard {
+            id: "seam".into(),
+            until: at(t0, 1000.0),
+        };
+        s.next();
+        s.tick(at(t0, 31.0), &w, &i, &card);
+        assert!(!s.skip && !s.back);
     }
 
     fn media(state: &str) -> LwSnapshot {
