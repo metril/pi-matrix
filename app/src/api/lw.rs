@@ -306,6 +306,10 @@ pub(crate) fn with_defaults(s: &LwSettings) -> serde_json::Value {
             serde_json::to_value(&s.rotation).unwrap_or_default(),
         );
         o.insert(
+            "home_loop".into(),
+            serde_json::to_value(&s.home_loop).unwrap_or_default(),
+        );
+        o.insert(
             "floor".into(),
             serde_json::to_value(s.floor).unwrap_or_default(),
         );

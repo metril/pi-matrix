@@ -31,7 +31,7 @@ function html(f = full(), conn: unknown = { kind: 'live' }) {
 
 test('offline disables every input and says waiting', () => {
   const h = html(full(), { kind: 'down' });
-  const inputs = h.match(/<input[^>]*>/g)!;
+  const inputs = h.match(/<(?:input|select)[^>]*>/g)!;
   expect(inputs.length).toBeGreaterThan(5);
   for (const i of inputs) expect(i).toContain('disabled');
   expect(h).toContain('Waiting for unit');

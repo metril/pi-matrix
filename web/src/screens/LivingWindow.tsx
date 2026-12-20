@@ -5,6 +5,7 @@ import { useLw, type Cards, type Looks, type LwSettings, type Worlds } from '../
 import { Skeleton } from '../components/misc';
 import { Group, Row, Toggle } from '../components/controls';
 import { Display } from './lw/Display';
+import { HomeLoop } from './lw/HomeLoop';
 import { Light } from './lw/Light';
 import { Photos } from './lw/Photos';
 import { Ride } from './lw/Ride';
@@ -48,6 +49,7 @@ export function LivingWindow() {
               <Light {...p} />
               <Photos {...p} looks={looks} />
               <Display {...p} />
+              <HomeLoop {...p} />
               <Ride {...p} />
               <Tools cards={cards} />
             </>

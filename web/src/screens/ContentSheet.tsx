@@ -1,5 +1,5 @@
 import { useContext, useState } from 'preact/hooks';
-import { Button, Segmented, Select, TextField } from '../components/controls';
+import { Button, Select, TextField } from '../components/controls';
 import { ColourPicker } from '../components/ColourPicker';
 import { Sheet } from '../components/Sheet';
 import { Skeleton } from '../components/misc';
@@ -37,7 +37,7 @@ function Body({ onClose }: { onClose: () => void }) {
 
   return (
     <div>
-      <Segmented name="content-kind" label="Content" scroll options={KINDS} value={kind} onChange={setKind} />
+      <div class="pad"><Select label="Content" value={kind} onChange={(e) => setKind(e.currentTarget.value as Content['type'])}>{KINDS.map(([v, t]) => <option value={v}>{t}</option>)}</Select></div>
       <div class="pad">
         {picking && !list && !lib.error && <Skeleton rows={1} />}
         {picking && lib.error && <p class="help">Couldn't load the library. <button type="button" class="btn ghost" onClick={lib.reload}>Retry</button></p>}

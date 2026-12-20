@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState } from 'preact/hooks';
 import { client } from '../lib/api';
-import { Button, Group, Row, Segmented, TextField, Toggle } from '../components/controls';
+import { Button, Group, Row, Select, TextField, Toggle } from '../components/controls';
 import { ColourPicker } from '../components/ColourPicker';
 import { ConfirmInline } from '../components/ConfirmInline';
 import { MediaPicker } from '../components/MediaPicker';
@@ -113,7 +113,7 @@ function Form() {
         <p class="fl">Colour</p>
         <ColourPicker value={color} onChange={setColor} />
         <p class="fl">Show for</p>
-        <Segmented label="Show for" name="ndur" value={dur} options={DURATIONS.map((n) => [n, durLabel(n)] as [number, string])} onChange={setDur} />
+        <Select label="Show for" value={String(dur)} onChange={(e) => setDur(Number(e.currentTarget.value))}>{DURATIONS.map((n) => <option value={n}>{durLabel(n)}</option>)}</Select>
         <div class="flush">
           <Row label="Urgent" secondary="Shows now instead of waiting its turn.">
             <Toggle label="Urgent" checked={urgent} onChange={setUrgent} />
