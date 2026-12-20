@@ -91,7 +91,7 @@ Adapter board (Seengreat RGB Matrix Adapter Board V3.8) schematic: each panel ou
 
 These are the default `panel_curve` points (settings `power`, editable on the web Health page). For content with mean pixel level m (0..1) at brightness b a panel draws `curve(0) + (curve(b) - curve(0)) * m` for the linear output curve (other curves use the mean light output of the lookup table, relative to the curve's full-white output, and the current at the equivalent linear brightness, so they never estimate higher) (piecewise-linear, clamped at the ends); a panel at brightness 0 is off. The limiter picks the largest brightness b' <= b for which every budget holds: J1 total (both panels + strip - Pi reserve) and each lead (panel A alone; panel B + strip). The brightness scale is b'/b; if even brightness 0 does not fit, the minimum is used. The curve needs 2-16 points with rising brightness (0-100) and non-decreasing amps. Example: with the default curve, two panels full white at 100 with no strip draw about 3.4 A, inside the 5.5 A J1 allowance, so nothing is limited.
 
-`limiter_enabled` (default true; HA switch "Power limiter", web Health page) turns dimming off: the scale is then 1.0, the estimate is still shown, and the engine logs a warning. J1 is rated 8 A and full-bright content can exceed it.
+`limiter_enabled` (default true; web Health page) turns dimming off: the scale is then 1.0, the estimate is still shown, and the engine logs a warning. J1 is rated 8 A and full-bright content can exceed it.
 
 ## Safety
 
