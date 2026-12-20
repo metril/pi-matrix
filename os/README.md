@@ -14,9 +14,7 @@ os/build.sh --app app/dist [--keys <dir>] [--release] [--broken]
   `os/ccache` make rebuilds much faster.
 - `--keys <dir>` holds `key.pem` and `cert.pem` (RAUC signing). Without it a throwaway key and
   self-signed cert are created in `os/keys/dev` (git-ignored). Never commit keys. The image keyring is
-  that cert (+ `board/rauc/release-cert.pem` if present). `--release` needs `--keys` or `RAUC_KEY`/`RAUC_CERT`,
-  trusts only that cert, and fails unless that cert is byte-identical to the committed
-  `board/rauc/release-cert.pem` (so a dev key can never ship as release). `scripts/gen-key.sh <dir> <cn>` makes a RSA 4096 key and cert (100 years).
+  that cert (+ `board/rauc/release-cert.pem` if present). `--release` trusts only the committed `board/rauc/release-cert.pem` and signs with a throwaway key (the CI `sign` job re-signs with `rauc resign`); with `--keys` the cert must be byte-identical to it. `scripts/gen-key.sh <dir> <cn>` makes a RSA 4096 key and cert (100 years).
 - `--broken` makes `pi-matrix.service` run `/bin/false`, to test the A/B rollback.
 - `PIM_MAKE_TARGETS="linux-configure"` builds only some Buildroot targets.
 - App changes are picked up on every run (the `pi-matrix` package is cleaned first).

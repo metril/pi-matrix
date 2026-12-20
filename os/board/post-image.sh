@@ -38,5 +38,5 @@ cp "$images/rootfs.erofs" "$work/bundle/rootfs.img"
 sed "s/@VERSION@/$PIM_VERSION/" "$here/rauc/manifest.raucm.in" >"$work/bundle/manifest.raucm"
 rm -f "$images/pi-matrix-rpi4.raucb"
 rauc bundle --cert "$RAUC_CERT" --key "$RAUC_KEY" "$work/bundle" "$images/pi-matrix-rpi4.raucb"
-rauc info --keyring "$RAUC_KEYRING" "$images/pi-matrix-rpi4.raucb" >/dev/null
+rauc info --keyring "${RAUC_VERIFY_KEYRING:-$RAUC_KEYRING}" "$images/pi-matrix-rpi4.raucb" >/dev/null
 echo "post-image: wrote $images/pi-matrix-rpi4.raucb"
