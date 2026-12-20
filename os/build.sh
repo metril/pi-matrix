@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the Pi 4 card image in a Docker builder, as the calling user.
 #   os/build.sh --app <dir> [--keys <dir>] [--release] [--broken]
+# --release: image trusts only the release cert; bundle is throwaway-signed unless --keys is the release key.
 set -euo pipefail
 
 usage() { echo "usage: $0 --app <dir> [--keys <dir>] [--release] [--broken]" >&2; exit 2; }
@@ -24,26 +25,30 @@ for f in pi-matrix pi-matrix-fans pi-matrix-helper MAX_GLIBC VERSION systemd/pi-
 done
 
 # Signing: without --keys a throwaway dev key is created once in os/keys/dev (git-ignored, never committed).
-# --release signs with --keys <dir> or RAUC_KEY/RAUC_CERT (host paths) and trusts only that cert.
+# --release trusts only the committed release cert (the unit keyring) and never needs the release private key:
+# without --keys the bundle is signed with a throwaway key and the CI sign job re-signs it (rauc resign).
+# --release --keys <dir> signs directly with the release key (cert must equal the committed one).
 rel_cert=$os/board/rauc/release-cert.pem
 tmp_keys=''
 trap 'rm -rf "$tmp_keys" "${keyring:-}"' EXIT
+if [ "$release" = 1 ] && { [ ! -s "$rel_cert" ]; }; then
+  echo "build: --release needs the release cert $rel_cert (commit it first)" >&2
+  exit 1
+fi
 if [ -z "$keys" ]; then
   if [ "$release" = 1 ]; then
-    [ -n "${RAUC_KEY:-}" ] && [ -n "${RAUC_CERT:-}" ] || { echo "build: --release needs --keys or RAUC_KEY and RAUC_CERT" >&2; exit 1; }
-    keys=$(mktemp -d) && tmp_keys=$keys
-    cp "$RAUC_KEY" "$keys/key.pem" && cp "$RAUC_CERT" "$keys/cert.pem"
+    keys=$(mktemp -d) && tmp_keys=$keys && rm -rf "$keys"
+    "$os/scripts/gen-key.sh" "$keys" "pi-matrix throwaway"
   else
     keys=$os/keys/dev
     [ -s "$keys/key.pem" ] && [ -s "$keys/cert.pem" ] || { rm -f "$keys/key.pem"; "$os/scripts/gen-key.sh" "$keys" "pi-matrix dev"; }
   fi
+elif [ "$release" = 1 ] && ! cmp -s "$keys/cert.pem" "$rel_cert"; then
+  echo "build: --release --keys needs the signing cert to equal $rel_cert" >&2
+  exit 1
 fi
 keys=$(cd "$keys" && pwd)
 [ -s "$keys/key.pem" ] && [ -s "$keys/cert.pem" ] || { echo "build: $keys needs key.pem and cert.pem" >&2; exit 1; }
-if [ "$release" = 1 ] && { [ ! -s "$rel_cert" ] || ! cmp -s "$keys/cert.pem" "$rel_cert"; }; then
-  echo "build: --release needs the signing cert to equal $rel_cert (commit the release cert first)" >&2
-  exit 1
-fi
 # App bundle signing: the committed public key is the real one; without it a dev build gets a
 # throwaway key pair (os/keys/dev/app-key.pem signs bundles for local testing). Releases need the real one.
 app_pub=$os/board/rootfs-overlay/etc/pi-matrix/app-signing.pub
@@ -57,12 +62,14 @@ if [ ! -s "$app_pub" ]; then
 fi
 keyring=$(mktemp -d)
 chmod 755 "$keyring"
+# keyring.pem is baked into the image; verify.pem only checks the freshly signed bundle.
 if [ "$release" = 1 ]; then
-  cp "$keys/cert.pem" "$keyring/keyring.pem"
+  cp "$rel_cert" "$keyring/keyring.pem"
 else
   cat "$keys/cert.pem" >"$keyring/keyring.pem"
   [ ! -s "$rel_cert" ] || cat "$rel_cert" >>"$keyring/keyring.pem"
 fi
+cat "$keyring/keyring.pem" "$keys/cert.pem" >"$keyring/verify.pem"
 
 # OS releases are tagged os-vX.Y.Z (plain vX.Y.Z tags are app releases).
 version=$(git -C "$root" describe --tags --match 'os-v*' --always --dirty)
@@ -79,7 +86,7 @@ docker run --rm --init \
   -v "$app:/app:ro" -v "$app_pub:/app-signing.pub:ro" -v "$keys:/keys:ro" -v "$keyring:/keyring:ro" \
   -e HOME=/tmp -e BR2_DL_DIR=/work/dl \
   -e PIM_APP_DIR=/app -e "PIM_VERSION=$version" -e PIM_BROKEN="$broken" -e PIM_TARGETS="$targets" \
-  -e PIM_APP_PUB=/app-signing.pub -e RAUC_KEY=/keys/key.pem -e RAUC_CERT=/keys/cert.pem -e RAUC_KEYRING=/keyring/keyring.pem \
+  -e PIM_APP_PUB=/app-signing.pub -e RAUC_KEY=/keys/key.pem -e RAUC_CERT=/keys/cert.pem -e RAUC_KEYRING=/keyring/keyring.pem -e RAUC_VERIFY_KEYRING=/keyring/verify.pem \
   "$image" bash -ec '
     export BR2_EXTERNAL=/src/os
     make O=/work/output pi_matrix_rpi4_defconfig
