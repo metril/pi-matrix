@@ -9,7 +9,7 @@ use super::gfx::font::{ClockCfg, Colon};
 use super::image::Slot;
 use super::m;
 use super::rng::OsPool;
-use super::rotation::Rotation;
+use super::rotation::{Dir, Rotation};
 use super::scenes::almanac::AlmanacView;
 use super::scenes::banner::{self, BannerView};
 use super::scenes::calendar::CalendarView;
@@ -485,6 +485,19 @@ impl Director {
         self.seq_seen = Some(*seq);
         match ctl {
             LwControl::NextScene => self.sched.next(),
+            LwControl::PrevScene => self.sched.prev(),
+            LwControl::NextWorld | LwControl::PrevWorld => {
+                let dir = if *ctl == LwControl::NextWorld {
+                    Dir::Next
+                } else {
+                    Dir::Prev
+                };
+                let cfg = inp.settings.rotation.clone();
+                if let Some(w) = self.rot.step(&cfg, dir, &mut self.amb) {
+                    self.rot_world = static_world(&w).unwrap_or("skyline");
+                    self.over_world = None;
+                }
+            }
             LwControl::Show {
                 scene,
                 hold_s,
@@ -626,6 +639,10 @@ impl Director {
         };
         self.status.brightness_scale = lw.brightness_scale;
         self.status.est_ftp_w = self.sched.est_ftp_w();
+        let pos = self.sched.pos();
+        self.status.loop_index = pos.map(|p| p.0);
+        self.status.loop_len = pos.map(|p| p.1);
+        self.status.world_back = self.rot.can_back();
         (self.status.washer, self.status.p0, self.status.p1) = {
             let (w, p0, p1) = self.sched.status();
             (Some(w.to_string()), p0, p1)
@@ -1546,6 +1563,30 @@ mod tests {
             .collect();
         assert!(changes.len() >= 3, "{changes:?}");
         assert!(changes.iter().all(|k| k % 30 == 0), "{changes:?}");
+    }
+
+    #[test]
+    fn next_and_prev_world_step_the_rotation() {
+        use crate::models::LwRotationMode;
+        let mut d = Director::new();
+        let t0 = Instant::now();
+        let m = LwMode::Playlist(LwPlaylist::Home);
+        let mut i = inputs(1, true, None);
+        i.settings.rotation.mode = LwRotationMode::RandomLoop;
+        i.settings.rotation.pool = vec!["skyline".into(), "lakeside".into()];
+        run(&mut d, t0, wall(12, 0), &i, &m);
+        let w0 = d.world;
+        assert!(!d.status().world_back);
+        let mut j = i.clone();
+        j.control = Some((5, LwControl::NextWorld));
+        run(&mut d, t0 + Duration::from_millis(100), wall(12, 0), &j, &m);
+        let w1 = d.world;
+        assert_ne!(w0, w1);
+        assert!(d.status().world_back);
+        let mut j = i.clone();
+        j.control = Some((6, LwControl::PrevWorld));
+        run(&mut d, t0 + Duration::from_millis(200), wall(12, 0), &j, &m);
+        assert_eq!(d.world, w0);
     }
 
     #[test]

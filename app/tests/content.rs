@@ -1,4 +1,5 @@
 use futures_util::StreamExt;
+use pi_matrix::engine::EngineInputs;
 mod common;
 use common::{start, Srv};
 use reqwest::StatusCode;
@@ -377,6 +378,7 @@ async fn library_routes_need_token() {
         ("POST", "/media"),
         ("GET", "/media/a"),
         ("DELETE", "/media/a"),
+        ("POST", "/display/step"),
         ("GET", "/notifications"),
         ("POST", "/notifications"),
         ("DELETE", "/notifications"),
@@ -1009,4 +1011,93 @@ async fn restore_rejects_oversize_garbage_and_truncated_uploads() {
     assert!(!b._dir.path().join("data/restore-tmp/upload").exists());
     // And the intact one still restores afterwards.
     assert_eq!(post_raw(&b, &tb, tar).await.status(), 204);
+}
+
+async fn step(s: &Srv, t: &str, body: &Value) -> (u16, Value) {
+    let r = s
+        .http
+        .post(s.url("/display/step"))
+        .bearer_auth(t)
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    let c = r.status().as_u16();
+    (c, r.json().await.unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn display_step_walks_the_playlist_and_dismisses_notifications() {
+    let s = start().await;
+    let t = s.token().await;
+    // Static page: nothing to step.
+    put(&s, &t, "/pages/a", &page("a")).await;
+    put(&s, &t, "/pages/b", &page("b")).await;
+    let panel = |c: Value| json!({"on": true, "brightness": 100, "content": c});
+    put(&s, &t, "/panel", &panel(json!({"type": "page", "id": "a"}))).await;
+    s.state.frame_inputs();
+    assert_eq!(step(&s, &t, &json!({"direction": "next"})).await.0, 409);
+    // Bad direction.
+    assert_eq!(step(&s, &t, &json!({"direction": "up"})).await.0, 422);
+
+    put(&s, &t, "/playlists/l", &playlist("l", &["a", "b"])).await;
+    put(
+        &s,
+        &t,
+        "/panel",
+        &panel(json!({"type": "playlist", "id": "l"})),
+    )
+    .await;
+    s.state.frame_inputs();
+    let st = get_json(&s, &t, "/state").await;
+    assert_eq!(st["display"]["page_index"], 0);
+    assert_eq!(st["display"]["page_count"], 2);
+    let (c, a) = step(&s, &t, &json!({"direction": "next", "target": "page"})).await;
+    assert_eq!((c, a["page"].as_str()), (200, Some("b")));
+    assert_eq!(a["page_index"], 1);
+    s.state.frame_inputs();
+    let st = get_json(&s, &t, "/state").await;
+    assert_eq!(st["display"]["page"], "b");
+    let (c, a) = step(&s, &t, &json!({"direction": "prev"})).await;
+    assert_eq!((c, a["page"].as_str()), (200, Some("a")));
+    // Scene and world need the Living Window.
+    assert_eq!(
+        step(&s, &t, &json!({"direction": "next", "target": "scene"}))
+            .await
+            .0,
+        409
+    );
+    assert_eq!(
+        step(&s, &t, &json!({"direction": "next", "target": "world"}))
+            .await
+            .0,
+        409
+    );
+
+    // A notification: next dismisses it, prev and page-target are refused.
+    let n = json!({"text": "hi", "color": {"r": 1, "g": 2, "b": 3}, "duration_s": 60});
+    let r = s
+        .http
+        .post(s.url("/notifications"))
+        .bearer_auth(&t)
+        .json(&n)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    s.state.frame_inputs();
+    assert_eq!(step(&s, &t, &json!({"direction": "prev"})).await.0, 409);
+    assert_eq!(
+        step(&s, &t, &json!({"direction": "next", "target": "page"}))
+            .await
+            .0,
+        409
+    );
+    let (c, a) = step(&s, &t, &json!({"direction": "next"})).await;
+    assert_eq!((c, a["target"].as_str()), (200, Some("notification")));
+    s.state.frame_inputs();
+    assert_eq!(
+        get_json(&s, &t, "/state").await["display"]["source"],
+        "playlist"
+    );
 }

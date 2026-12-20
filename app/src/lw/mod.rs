@@ -56,6 +56,10 @@ pub enum LwMode {
 #[derive(Clone, PartialEq, Debug)]
 pub enum LwControl {
     NextScene,
+    PrevScene,
+    /// Step the rotation to a new world / back to the previous one.
+    NextWorld,
+    PrevWorld,
     Show {
         scene: String,
         hold_s: u32,
@@ -134,4 +138,12 @@ pub struct LwStatus {
     /// Null until a ride has lasted 20 minutes.
     #[serde(default)]
     pub est_ftp_w: Option<u32>,
+    /// Position of the showing slot in the current loop and the loop length.
+    #[serde(default)]
+    pub loop_index: Option<u8>,
+    #[serde(default)]
+    pub loop_len: Option<u8>,
+    /// The rotation has an earlier world to go back to.
+    #[serde(default)]
+    pub world_back: bool,
 }

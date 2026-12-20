@@ -1058,3 +1058,57 @@ fn concurrent_lw_patches_lose_no_updates() {
         );
     }
 }
+
+#[tokio::test]
+async fn display_step_drives_lw_scene_and_world() {
+    let s = start().await;
+    let t = s.token().await;
+    let step = |b: Value| call(&s, &t, Method::POST, "/display/step", Some(b));
+    let (c, _) = call(
+        &s,
+        &t,
+        Method::PUT,
+        "/lw/settings",
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(c, 200);
+    let panel =
+        json!({"on": true, "brightness": 40, "content": {"type": "playlist", "id": "lw-home"}});
+    let (c, _) = call(&s, &t, Method::PUT, "/panel", Some(panel)).await;
+    assert_eq!(c, 200);
+    s.state.frame_inputs();
+    let (c, a) = step(json!({"direction": "next"})).await;
+    assert_eq!((c, a["target"].as_str()), (200, Some("scene")));
+    let (c, _) = step(json!({"direction": "prev", "target": "scene"})).await;
+    assert_eq!(c, 200);
+    assert_eq!(
+        step(json!({"direction": "next", "target": "page"})).await.0,
+        409
+    );
+    // Fixed rotation: no world to step to.
+    assert_eq!(
+        step(json!({"direction": "next", "target": "world"}))
+            .await
+            .0,
+        409
+    );
+    let rot = json!({"mode": "random_loop", "pool": ["skyline", "lakeside"]});
+    call(
+        &s,
+        &t,
+        Method::PUT,
+        "/lw/settings",
+        Some(json!({"enabled": true, "rotation": rot})),
+    )
+    .await;
+    let (c, a) = step(json!({"direction": "next", "target": "world"})).await;
+    assert_eq!((c, a["target"].as_str()), (200, Some("world")));
+    // No earlier world is known before the Director has run.
+    assert_eq!(
+        step(json!({"direction": "prev", "target": "world"}))
+            .await
+            .0,
+        409
+    );
+}

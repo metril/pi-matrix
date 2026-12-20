@@ -2,6 +2,16 @@
 
 use super::rng::Rand;
 use crate::models::{LwRotation, LwRotationMode};
+use std::collections::VecDeque;
+
+/// Worlds remembered for stepping back.
+const HISTORY: usize = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dir {
+    Next,
+    Prev,
+}
 
 /// Local calendar date (year, month, day).
 pub type Date = (i32, u8, u8);
@@ -66,11 +76,70 @@ pub struct Rotation {
     /// Day and season the current daily pick belongs to.
     day: Option<(Date, Option<Season>)>,
     cur: Option<String>,
+    /// Worlds shown before `cur`, newest last.
+    history: VecDeque<String>,
 }
 
 impl Rotation {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether `step(Prev)` has a world to go back to.
+    pub fn can_back(&self) -> bool {
+        !self.history.is_empty()
+    }
+
+    fn set_cur(&mut self, next: String) {
+        if let Some(old) = self.cur.take() {
+            if old != next {
+                self.history.push_back(old);
+                if self.history.len() > HISTORY {
+                    self.history.pop_front();
+                }
+            }
+        }
+        self.cur = Some(next);
+    }
+
+    /// Manual world change. Next forces a fresh draw (the rest of the day stays on it); Prev
+    /// returns to the previous world. `None` when fixed, empty or without history.
+    pub fn step(&mut self, cfg: &LwRotation, dir: Dir, rng: &mut dyn Rand) -> Option<String> {
+        if cfg.mode == LwRotationMode::Fixed {
+            return None;
+        }
+        if dir == Dir::Prev {
+            let w = self.history.pop_back()?;
+            self.cur = Some(w.clone());
+            return Some(w);
+        }
+        let list = match (cfg.mode, self.day.and_then(|d| d.1)) {
+            (LwRotationMode::Season, Some(s)) => match s {
+                Season::Winter => &cfg.seasons.winter,
+                Season::Spring => &cfg.seasons.spring,
+                Season::Summer => &cfg.seasons.summer,
+                Season::Autumn => &cfg.seasons.autumn,
+            },
+            _ => &cfg.pool,
+        };
+        let next = if cfg.mode == LwRotationMode::RandomLoop {
+            let others: Vec<String> = list
+                .iter()
+                .filter(|w| Some(*w) != self.cur.as_ref())
+                .cloned()
+                .collect();
+            if others.is_empty() {
+                return None;
+            }
+            others[pick_idx(rng, others.len())].clone()
+        } else {
+            if list.is_empty() || (list.len() == 1 && self.cur.as_ref() == list.first()) {
+                return None;
+            }
+            self.bag.draw(list, self.cur.as_deref(), rng)
+        };
+        self.set_cur(next.clone());
+        Some(next)
     }
 
     /// World for the loop starting now. `loop_boundary` marks a new Home loop; daily and seasonal
@@ -131,7 +200,7 @@ impl Rotation {
                 }
             }
         };
-        self.cur = Some(next.clone());
+        self.set_cur(next.clone());
         next
     }
 }
@@ -148,6 +217,55 @@ mod tests {
             mode,
             ..LwRotation::default()
         }
+    }
+
+    #[test]
+    fn step_next_changes_world_and_prev_returns() {
+        let mut r = Rotation::new();
+        let mut rng = Seq::new(3);
+        let c = cfg(LwRotationMode::DailyShuffle);
+        let date = (2026, 5, 5);
+        let w0 = r.pick(&c, date, None, false, &mut rng);
+        assert!(!r.can_back());
+        let w1 = r.step(&c, Dir::Next, &mut rng).unwrap();
+        assert_ne!(w0, w1);
+        // The rest of the day stays on the stepped world.
+        assert_eq!(r.pick(&c, date, None, true, &mut rng), w1);
+        assert_eq!(
+            r.step(&c, Dir::Prev, &mut rng).as_deref(),
+            Some(w0.as_str())
+        );
+        assert_eq!(r.pick(&c, date, None, true, &mut rng), w0);
+        assert_eq!(r.step(&c, Dir::Prev, &mut rng), None);
+    }
+
+    #[test]
+    fn step_random_loop_picks_another_and_history_is_capped() {
+        let mut r = Rotation::new();
+        let mut rng = Seq::new(5);
+        let c = cfg(LwRotationMode::RandomLoop);
+        let mut w = r.pick(&c, (2026, 1, 1), None, true, &mut rng);
+        for _ in 0..20 {
+            let n = r.step(&c, Dir::Next, &mut rng).unwrap();
+            assert_ne!(n, w);
+            w = n;
+        }
+        let mut back = 0;
+        while r.step(&c, Dir::Prev, &mut rng).is_some() {
+            back += 1;
+        }
+        assert_eq!(back, HISTORY);
+    }
+
+    #[test]
+    fn step_fixed_is_none() {
+        let mut r = Rotation::new();
+        let mut rng = Seq::new(1);
+        let mut c = cfg(LwRotationMode::Fixed);
+        c.fixed_world = "tide".into();
+        r.pick(&c, (2026, 1, 1), None, true, &mut rng);
+        assert_eq!(r.step(&c, Dir::Next, &mut rng), None);
+        assert_eq!(r.step(&c, Dir::Prev, &mut rng), None);
     }
 
     #[test]
