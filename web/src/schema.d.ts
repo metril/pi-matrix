@@ -2327,6 +2327,12 @@ export interface components {
             /** @description Running event of the world, if any. */
             event?: string | null;
             /**
+             * Format: int64
+             * @description End of a timed event pause, unix seconds; null when events are not paused (or paused
+             *     without an end).
+             */
+            events_paused_until?: number | null;
+            /**
              * Format: int32
              * @description Position of the showing slot in the current loop and the loop length.
              */

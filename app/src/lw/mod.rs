@@ -146,4 +146,8 @@ pub struct LwStatus {
     /// The rotation has an earlier world to go back to.
     #[serde(default)]
     pub world_back: bool,
+    /// End of a timed event pause, unix seconds; null when events are not paused (or paused
+    /// without an end).
+    #[serde(default)]
+    pub events_paused_until: Option<i64>,
 }

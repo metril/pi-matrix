@@ -1668,6 +1668,7 @@ impl EngineInputs for AppState {
                 s.playlist.clone(),
                 s.loop_index,
                 s.loop_len,
+                s.events_paused_until,
             )
         };
         let moved = key(st) != l.lw.as_ref().map(key).unwrap_or_default();
@@ -2740,5 +2741,12 @@ mod tests {
         st.render_us_p50 = 5;
         s.publish_lw(&st);
         assert!(sub.try_iter().next().is_none());
+        st.events_paused_until = Some(1_800_000_060);
+        s.publish_lw(&st);
+        s.publish_lw(&st);
+        assert_eq!(sub.try_iter().count(), 1);
+        st.events_paused_until = None;
+        s.publish_lw(&st);
+        assert_eq!(sub.try_iter().count(), 1);
     }
 }
