@@ -90,9 +90,9 @@ textarea.inp.mono{font-size:13px}
 .wc .chip{height:20px;padding:0 6px}
 .step{display:inline-flex;align-items:center;flex:none;background:var(--surface-2);border-radius:var(--r-input);border:1px solid var(--line)}
 .step button{width:36px;height:44px;border:0;background:transparent;color:var(--text);font-size:20px;cursor:pointer}.step button:disabled{opacity:.35;cursor:not-allowed}
-.step output{min-width:44px;text-align:center;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+.loopr{gap:8px;padding:8px 12px 8px 4px}.loopr .step button{width:32px}.step output{min-width:40px;text-align:center;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
 .row.off .lbl>span:first-child{color:var(--text-2)}.row.dragging{background:var(--surface-2);box-shadow:var(--shadow-pop)}
-.hl{display:flex;align-items:center;gap:8px}.hl .chip{height:20px;padding:0 7px}
+.hl{display:flex;align-items:center;flex-wrap:wrap;gap:2px 8px}.dsc .pad>.help:first-child{margin:0 0 12px}.hl .chip{height:20px;padding:0 7px}
 .grip{width:28px;min-height:44px;padding:0;border:0;background:transparent;color:var(--text-2);flex:none;display:grid;place-items:center;cursor:grab;touch-action:none}.grip:focus-visible{outline:2px solid var(--focus);outline-offset:-2px;border-radius:8px}
 .vwarn{margin:0;padding:8px 16px 12px}.foot .bad{color:var(--danger)}
 .dsc{border-top:1px solid var(--line)}.dsc summary{list-style:none;display:flex;align-items:center;gap:12px;min-height:52px;padding:8px 16px;cursor:pointer}.dsc summary::-webkit-details-marker{display:none}
