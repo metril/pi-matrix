@@ -68,7 +68,7 @@ jobs:
           cat pkg/manifest.json
           tar --owner=0 --group=0 --numeric-owner -czf out/pi-matrix-app-aarch64.tar.gz -C pkg pi-matrix pi-matrix-fans THIRD_PARTY.md manifest.json
           echo "sha256=$(sha256sum out/pi-matrix-app-aarch64.tar.gz | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-tarball
           if-no-files-found: error
