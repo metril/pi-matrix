@@ -26,3 +26,7 @@ test('the last regular scene cannot be turned off; conditional ones can', () => 
   expect(r.list[1]!.enabled).toBe(false);
   expect(regularSeconds(r.list)).toBe(10);
 });
+
+test('now playing does not count as a regular scene', () => {
+  expect(toggle(d('weather', 'now_playing'), 'weather', false).error).toBe(true);
+});

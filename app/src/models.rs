@@ -792,7 +792,10 @@ pub struct LwSettings {
     #[serde(skip_serializing_if = "is_default_dryer_min")]
     pub dryer_typical_min: u32,
     /// Home loop scenes in order, with on/off and seconds each. Omitted from settings.json while default.
-    #[serde(skip_serializing_if = "is_default_home_loop")]
+    #[serde(
+        skip_serializing_if = "is_default_home_loop",
+        deserialize_with = "de_home_loop"
+    )]
     pub home_loop: Vec<LwHomeScene>,
     /// Mosaic group the Gallery scene joins as a display. Omitted from settings.json while default.
     #[serde(skip_serializing_if = "LwMosaic::is_default")]
@@ -1520,6 +1523,48 @@ pub fn default_home_loop() -> Vec<LwHomeScene> {
         .collect()
 }
 
+/// Drops unknown and repeated scenes and puts missing ones back at their default place, so settings
+/// written by another release (more or fewer scenes) still load.
+pub fn normalize_home_loop(v: Vec<LwHomeScene>) -> Vec<LwHomeScene> {
+    let mut out: Vec<LwHomeScene> = Vec::new();
+    for e in v {
+        if HOME_SCENES.iter().any(|(s, _, _)| *s == e.scene)
+            && !out.iter().any(|x| x.scene == e.scene)
+        {
+            out.push(e);
+        }
+    }
+    for (i, d) in default_home_loop().into_iter().enumerate() {
+        if !out.iter().any(|x| x.scene == d.scene) {
+            out.insert(i.min(out.len()), d);
+        }
+    }
+    out
+}
+
+fn de_home_loop<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<LwHomeScene>, D::Error> {
+    Vec::<LwHomeScene>::deserialize(d).map(normalize_home_loop)
+}
+
+/// API input is stricter than stored settings: unknown or repeated scenes are errors.
+pub fn check_home_loop_input(v: &[LwHomeScene]) -> Result<(), FieldError> {
+    for (i, e) in v.iter().enumerate() {
+        if !HOME_SCENES.iter().any(|(s, _, _)| *s == e.scene) {
+            return Err(FieldError::new(
+                &format!("home_loop.{i}.scene"),
+                "unknown scene",
+            ));
+        }
+        if v[..i].iter().any(|x| x.scene == e.scene) {
+            return Err(FieldError::new(
+                &format!("home_loop.{i}.scene"),
+                "listed twice",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn is_default_home_loop(v: &[LwHomeScene]) -> bool {
     v == default_home_loop()
 }
@@ -1542,6 +1587,7 @@ pub(crate) fn validate_home_loop(v: &[LwHomeScene]) -> Result<(), FieldError> {
     }
     let regular_on = v.iter().any(|e| {
         e.enabled
+            && e.scene != "now_playing"
             && HOME_SCENES
                 .iter()
                 .any(|(s, _, cond)| *s == e.scene && !cond)
@@ -2203,6 +2249,34 @@ mod tests {
             e.enabled = ["printer", "vacuum", "air"].contains(&e.scene.as_str());
         }
         assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn lw_home_loop_loads_leniently_and_input_is_strict() {
+        let j = r#"{"home_loop":[{"scene":"gallery","enabled":false,"duration_s":9},{"scene":"bogus","enabled":true,"duration_s":9},{"scene":"gallery","enabled":true,"duration_s":9},{"scene":"weather","enabled":true,"duration_s":20}]}"#;
+        let s: LwSettings = serde_json::from_str(j).unwrap();
+        assert!(s.validate().is_ok());
+        let ids: Vec<&str> = s.home_loop.iter().map(|e| e.scene.as_str()).collect();
+        assert_eq!(ids.len(), HOME_SCENES.len());
+        assert_eq!(ids[0], "gallery");
+        assert!(ids.contains(&"weather") && ids.contains(&"air"));
+        assert!(!s.home_loop[0].enabled);
+        assert!(check_home_loop_input(&[LwHomeScene {
+            scene: "bogus".into(),
+            enabled: true,
+            duration_s: 9
+        }])
+        .is_err());
+        let mut d = default_home_loop();
+        assert!(check_home_loop_input(&d).is_ok());
+        d[1] = d[0].clone();
+        assert!(check_home_loop_input(&d).is_err());
+        // Now playing alone does not satisfy "one regular scene".
+        let mut l = default_home_loop();
+        for e in &mut l {
+            e.enabled = e.scene == "now_playing";
+        }
+        assert!(validate_home_loop(&l).is_err());
     }
 
     #[test]

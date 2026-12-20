@@ -882,11 +882,8 @@ impl Sched {
                     v.push(s("digest", COND_S, u8::MAX));
                 }
                 if v.is_empty() {
-                    v.push(s("weather", WEATHER_S, 0));
-                }
-                if v.len() == 1 && v[0].id == "weather" {
-                    // Weather alone loops every 30 s (the old Weather + Almanac cycle).
-                    v[0].secs = v[0].secs.max(WEATHER_S) + ALMANAC_S;
+                    // Nothing configured is available: Weather always can be built.
+                    v.push(s("weather", WEATHER_S + ALMANAC_S, 0));
                 }
                 v
             }
