@@ -375,6 +375,10 @@ async fn enable_disable_restores_content_and_strip() {
         (json!({"action": "trigger_event", "id": "nope"}), 422),
         (json!({"action": "pause_events", "on": true}), 200),
         (
+            json!({"action": "pause_events", "on": true, "minutes": 0}),
+            422,
+        ),
+        (
             json!({"action": "show", "scene": "weather", "world": "lakeside"}),
             200,
         ),
@@ -386,6 +390,21 @@ async fn enable_disable_restores_content_and_strip() {
         let (c, _) = call(&s, &t, Method::POST, "/lw/control", Some(b.clone())).await;
         assert_eq!(c, want, "{b}");
     }
+    // The old pause_events action is an alias of the display pause.
+    s.state.frame_inputs();
+    let (_, st) = call(&s, &t, Method::GET, "/state", None).await;
+    assert_eq!(st["display"]["paused"], true);
+    call(
+        &s,
+        &t,
+        Method::POST,
+        "/lw/control",
+        Some(json!({"action": "pause_events", "on": false})),
+    )
+    .await;
+    s.state.frame_inputs();
+    let (_, st) = call(&s, &t, Method::GET, "/state", None).await;
+    assert_eq!(st["display"]["paused"], false);
     for (rot, want) in [
         (json!({"mode": "season"}), 200),
         (json!({"mode": "daily_shuffle", "pool": []}), 422),
