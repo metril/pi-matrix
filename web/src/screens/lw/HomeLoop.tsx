@@ -71,7 +71,7 @@ export function HomeLoop({ lw, setLw, unit }: P) {
         {items.map((x) => {
           const m = SCENE_INFO[x.scene] ?? { name: x.scene, desc: '' };
           return (
-            <div key={x.scene} data-scene={x.scene} class={`row${x.enabled ? '' : ' off'}${drag === x.scene ? ' dragging' : ''}`}>
+            <div key={x.scene} data-scene={x.scene} class={`row loopr${x.enabled ? '' : ' off'}${drag === x.scene ? ' dragging' : ''}`}>
               {m.fixed ? <span class="grip" aria-hidden="true" /> : (
                 <button type="button" class="grip" aria-label={`Reorder ${m.name}. Drag, or use the up and down arrow keys.`} onPointerDown={(e) => start(e, x.scene)} onKeyDown={(e) => key2(e, x.scene)}>
                   <IconGrip size={20} />
@@ -79,7 +79,7 @@ export function HomeLoop({ lw, setLw, unit }: P) {
               )}
               <span class="lbl">
                 <span class="hl">{m.name}{m.cond && <span class="chip">when active</span>}</span>
-                <span class="sec">{m.cond ? `Shown only when active. ${m.desc}` : m.desc}</span>
+                <span class="sec">{m.desc}</span>
               </span>
               <Stepper label={`${m.name} duration`} unit="s" value={x.duration_s} min={MIN_S} max={MAX_S} step={STEP_S} onChange={(v) => edit(setSeconds(cur.current, x.scene, v - x.duration_s))} />
               <Toggle label={m.name} checked={x.enabled} onChange={(on) => flip(x.scene, on)} />
