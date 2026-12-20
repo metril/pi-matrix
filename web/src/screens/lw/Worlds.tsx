@@ -1,5 +1,6 @@
 import { useContext, useState } from 'preact/hooks';
 import { Button, Group, Select } from '../../components/controls';
+import { IconCheck } from '../../icons';
 import { errorText } from '../../lib/copy';
 import { putLw, type LwSettings, type Worlds } from '../../lib/lw';
 import { AppCtx } from '../../lib/store';
@@ -12,7 +13,7 @@ const SEASON_DEFAULTS = {
 };
 const MAX_WORLDS = 20;
 
-function WorldList({ title, value, defaults, worlds, error, onSave }: { title: string; error?: string; value: string[]; defaults: string[]; worlds: Worlds; onSave: (v: string[]) => void }) {
+function WorldList({ title, value, defaults, worlds, error, onSave, first }: { title: string; error?: string; value: string[]; defaults: string[]; worlds: Worlds; onSave: (v: string[]) => void; first?: boolean }) {
   const [draft, setDraft] = useState(value);
   const key = value.join(',');
   const [seen, setSeen] = useState(key);
@@ -20,23 +21,35 @@ function WorldList({ title, value, defaults, worlds, error, onSave }: { title: s
   const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
   const toggle = (id: string, on: boolean) => setDraft(on ? [...draft, id] : draft.filter((x) => x !== id));
   const bad = draft.length < 1 ? 'Pick at least one world.' : draft.length > MAX_WORLDS ? `At most ${MAX_WORLDS} worlds.` : '';
+  const tag = defaults.length !== worlds.length;
   return (
-    <details class="wlist">
-      <summary>{title} <span class="chip">{value.length}</span></summary>
-      <div class="wgrid">
-        {worlds.map((w) => (
-          <label class="wopt">
-            <input type="checkbox" checked={draft.includes(w.id)} onChange={(e) => toggle(w.id, e.currentTarget.checked)} />
-            {w.name}{defaults.includes(w.id) && <span class="chip">default</span>}
-          </label>
-        ))}
+    <div class={`wlist${first ? ' first' : ''}`}>
+      <h3 class="wtitle">{title}</h3>
+      <div class="wp-head">
+        <span class="cnt"><b class="num">{draft.length}</b> of {worlds.length} selected</span>
+        <Button class="ghost sm" onClick={() => setDraft(worlds.map((w) => w.id))}>Select all</Button>
+        <Button class="ghost sm" onClick={() => setDraft([])}>None</Button>
       </div>
+      <ul class="wpool">
+        {worlds.map((w) => (
+          <li key={w.id}>
+            <label class="wc">
+              <input type="checkbox" checked={draft.includes(w.id)} onChange={(e) => toggle(w.id, e.currentTarget.checked)} />
+              <span class="card">
+                <span class="ck"><IconCheck size={12} /></span>
+                <span class="nm">{w.name}</span>
+                {tag && defaults.includes(w.id) && <span class="chip">default</span>}
+              </span>
+            </label>
+          </li>
+        ))}
+      </ul>
       {(bad || error) && <p class="errmsg" role="alert">{bad || error}</p>}
       <div class="acts">
         <Button kind="primary" disabled={!!bad || same(draft, value)} onClick={() => onSave(draft)}>Save</Button>
         <Button disabled={same(value, defaults)} onClick={() => onSave(defaults)}>Reset to defaults</Button>
       </div>
-    </details>
+    </div>
   );
 }
 
@@ -71,7 +84,7 @@ export function Worlds({ lw, setLw, worlds, unit }: { lw: LwSettings; setLw: (v:
           </Select>
         )}
         {(rot.mode === 'daily_shuffle' || rot.mode === 'random_loop') && (
-          <WorldList title="Worlds to rotate through" error={rotErr?.field === 'rotation.pool' ? rotErr.message : undefined} value={rot.pool} defaults={worlds.map((w) => w.id)} worlds={worlds} onSave={(v) => setRot({ pool: v })} />
+          <WorldList first title="Worlds to rotate through" error={rotErr?.field === 'rotation.pool' ? rotErr.message : undefined} value={rot.pool} defaults={worlds.map((w) => w.id)} worlds={worlds} onSave={(v) => setRot({ pool: v })} />
         )}
         {rot.mode === 'season' && (['winter', 'spring', 'summer', 'autumn'] as const).map((n) => (
           <WorldList title={n[0]!.toUpperCase() + n.slice(1)} error={rotErr?.field === `rotation.seasons.${n}` ? rotErr.message : undefined} value={rot.seasons[n] ?? []} defaults={SEASON_DEFAULTS[n]} worlds={worlds} onSave={(v) => setRot({ seasons: { ...rot.seasons, [n]: v } })} />

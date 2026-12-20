@@ -72,3 +72,4 @@ export const IconReboot = /* @__PURE__ */ mk('<path d="M3 12a9 9 0 1 0 3-6.7L3 8
 export const IconShield = /* @__PURE__ */ mk('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>');
 export const IconEthernet = /* @__PURE__ */ mk('<rect x="5" y="3" width="14" height="11" rx="2"/><path d="M9 14v3M12 14v3M15 14v3M9 7v3M12 7v3M15 7v3M5 17h14v4H5z"/>');
 export const IconMatrix = /* @__PURE__ */ mk('<circle cx="6" cy="6" r="2"/><circle cx="12" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="18" cy="12" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="12" cy="18" r="2"/><circle cx="18" cy="18" r="2"/>');
+export const IconGrip = /* @__PURE__ */ mk('<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>');

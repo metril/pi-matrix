@@ -1,6 +1,7 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useId, useMemo, useRef, useState } from 'preact/hooks';
 import { IconChevr, IconWarning } from '../icons';
+import { TS } from '../lib/format';
 import { useOffline, useUnitName } from '../lib/store';
 import { acceptRemote, createSender, ECHO_HOLD_MS } from '../lib/throttle';
 
@@ -194,12 +195,13 @@ export function TextField({ label, error, helper, ...rest }: FieldBase & preact.
     </Field>
   );
 }
-export function Select({ label, error, helper, children, ...rest }: FieldBase & preact.SelectHTMLAttributes<HTMLSelectElement>) {
+export function Select({ label, error, helper, children, disabled, ...rest }: FieldBase & preact.SelectHTMLAttributes<HTMLSelectElement>) {
   const id = useId();
+  const { dis, why } = useLock(!!disabled);
   return (
     <Field {...{ label, error, helper, id }}>
       <div class="selwrap">
-        <select {...rest} id={id} class="inp" aria-invalid={error ? true : undefined} aria-describedby={described(id, error, helper)}>{children}</select>
+        <select {...rest} id={id} class="inp" disabled={dis} title={why} aria-invalid={error ? true : undefined} aria-describedby={described(id, error, helper)}>{children}</select>
         <IconChevr class="ic" />
       </div>
     </Field>
@@ -232,4 +234,32 @@ export function Fold({ title, open, onReset, children }: { title: string; open?:
 /** A labelled segmented control in form-field layout. */
 export function SegField<T extends string | number>({ label, ...rest }: SegProps<T>) {
   return <div class="field"><span class="fl">{label}</span><Segmented label={label} {...rest} /></div>;
+}
+
+/** A disclosure row: label, live one-line summary, rotating chevron. Content stays in the DOM when closed. */
+export function FoldRow({ title, summary, open, onReset, children }: { title: string; summary?: string; open?: boolean; onReset?: () => void; children?: ComponentChildren }) {
+  return (
+    <details class="dsc" open={open}>
+      <summary>
+        <span class="lbl"><span>{title}</span>{summary && <span class="sec">{summary}</span>}</span>
+        <IconChevr />
+      </summary>
+      <div class="pad">
+        {children}
+        {onReset && <div class="acts"><Button onClick={onReset}>Reset section</Button></div>}
+      </div>
+    </details>
+  );
+}
+
+/** A compact -/+ stepper (no free typing); the buttons lock at the ends. */
+export function Stepper({ value, min, max, step, unit, label, onChange }: { value: number; min: number; max: number; step: number; unit: string; label: string; onChange: (v: number) => void }) {
+  const { dis } = useLock();
+  return (
+    <span class="step" role="group" aria-label={label}>
+      <button type="button" aria-label={`Shorter ${label}`} disabled={dis || value <= min} onClick={() => onChange(Math.max(min, value - step))}>{'\u2212'}</button>
+      <output aria-live="polite">{value}{TS}{unit}</output>
+      <button type="button" aria-label={`Longer ${label}`} disabled={dis || value >= max} onClick={() => onChange(Math.min(max, value + step))}>+</button>
+    </span>
+  );
 }
