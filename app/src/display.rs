@@ -89,6 +89,21 @@ fn lw_playlist(id: &str) -> Option<LwPlaylist> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StepDir {
+    Next,
+    Prev,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum StepResult {
+    Notification { id: u64 },
+    Page { idx: u32, count: u32, page: String },
+    Lw,
+    None,
+}
+
 /// What the engine draws.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Drawable {
@@ -115,6 +130,11 @@ pub struct DisplayStatus {
     pub playlist: Option<String>,
     pub notification: Option<u64>,
     pub queued: u32,
+    /// Position among the playlist's present pages (0-based) and their count.
+    #[serde(default)]
+    pub page_index: Option<u32>,
+    #[serde(default)]
+    pub page_count: Option<u32>,
 }
 
 impl DisplayStatus {
@@ -125,6 +145,8 @@ impl DisplayStatus {
             playlist: None,
             notification: None,
             queued: 0,
+            page_index: None,
+            page_count: None,
         }
     }
 }
@@ -301,6 +323,57 @@ impl Display {
         (d, t0, st)
     }
 
+    /// Manual step. Notifications: next dismisses, prev does nothing. Classic playlists move one
+    /// present page (wrapping) and restart the dwell. Living Window playlists are the scheduler's.
+    pub fn step(
+        &mut self,
+        now: Instant,
+        dir: StepDir,
+        base: &Content,
+        lib: &Library,
+        lw_enabled: bool,
+    ) -> StepResult {
+        if let Some(s) = &self.showing {
+            let id = s.id;
+            if dir == StepDir::Prev {
+                return StepResult::None;
+            }
+            self.finish_showing(now);
+            return StepResult::Notification { id };
+        }
+        let Content::Playlist { id } = base else {
+            return StepResult::None;
+        };
+        if lw_playlist(id).is_some() && lw_enabled {
+            return StepResult::Lw;
+        }
+        let (_, _, st) = self.resolve_playlist(now, id, lib);
+        let Some(pl) = &mut self.pl else {
+            return StepResult::None;
+        };
+        let count = st.page_count.unwrap_or(0);
+        if count < 2 {
+            return StepResult::None;
+        }
+        let n = pl.items.len();
+        let present = |i: usize| lib.pages.iter().any(|p| p.id == pl.items[i].page);
+        let mut i = pl.idx % n;
+        loop {
+            i = match dir {
+                StepDir::Next => (i + 1) % n,
+                StepDir::Prev => (i + n - 1) % n,
+            };
+            if present(i) {
+                break;
+            }
+        }
+        pl.idx = i;
+        pl.start = now;
+        let page = pl.items[i].page.clone();
+        let idx = (0..i).filter(|&j| present(j)).count() as u32;
+        StepResult::Page { idx, count, page }
+    }
+
     fn base_start(&mut self, now: Instant, base: &Content) -> Instant {
         match &self.base {
             Some((c, t)) if c == base => *t,
@@ -369,10 +442,12 @@ impl Display {
         id: &str,
         lib: &Library,
     ) -> (Drawable, Instant, DisplayStatus) {
-        let status = |page: Option<String>| DisplayStatus {
+        let status = |page: Option<String>, pos: Option<(u32, u32)>| DisplayStatus {
             source: Source::Playlist,
             page,
             playlist: Some(id.to_string()),
+            page_index: pos.map(|p| p.0),
+            page_count: pos.map(|p| p.1),
             ..DisplayStatus::idle()
         };
         let items: &[PlaylistItem] = lib
@@ -393,7 +468,7 @@ impl Display {
             });
         }
         let Some(pl) = &mut self.pl else {
-            return (Drawable::Content(Content::Blank), now, status(None));
+            return (Drawable::Content(Content::Blank), now, status(None, None));
         };
         // (index, page, seconds) of items whose page exists.
         let dur = |i: usize| -> Option<u64> {
@@ -407,7 +482,7 @@ impl Display {
         let total: u64 = (0..n).filter_map(dur).sum();
         if total == 0 {
             pl.start = now;
-            return (Drawable::Content(Content::Blank), now, status(None));
+            return (Drawable::Content(Content::Blank), now, status(None, None));
         }
         let mut elapsed = now.saturating_duration_since(pl.start).as_secs_f64();
         let cycles = (elapsed / total as f64).floor();
@@ -433,14 +508,16 @@ impl Display {
             }
         }
         pl.idx = i;
+        let pos = (0..i).filter(|&j| dur(j).is_some()).count() as u32;
+        let count = (0..n).filter(|&j| dur(j).is_some()).count() as u32;
         let page = lib.pages.iter().find(|p| p.id == pl.items[i].page);
         match page {
             Some(p) => (
                 Drawable::Page(p.kind.clone()),
                 pl.start,
-                status(Some(p.id.clone())),
+                status(Some(p.id.clone()), Some((pos, count))),
             ),
-            None => (Drawable::Content(Content::Blank), now, status(None)),
+            None => (Drawable::Content(Content::Blank), now, status(None, None)),
         }
     }
 }
@@ -761,5 +838,80 @@ mod tests {
         };
         let r = d.resolve(t0, &base, &l, true);
         assert!(matches!(r.0, Drawable::Notification(_)));
+    }
+
+    #[test]
+    fn step_wraps_skips_missing_and_resets_dwell() {
+        let l = lib(
+            &[("a", None), ("x", None), ("b", None), ("c", None)],
+            &[("a", 10), ("b", 10), ("c", 10)],
+        );
+        let (mut d, t0) = (Display::new(), Instant::now());
+        let r = d.resolve(t0, &pl(), &l, false);
+        assert_eq!((r.2.page_index, r.2.page_count), (Some(0), Some(3)));
+        let s = d.step(at(t0, 4), StepDir::Next, &pl(), &l, false);
+        assert_eq!(
+            s,
+            StepResult::Page {
+                idx: 1,
+                count: 3,
+                page: "b".into()
+            }
+        );
+        // Dwell restarted at the step, not at t0.
+        let r = d.resolve(at(t0, 13), &pl(), &l, false);
+        assert_eq!(shown_text(&r.0), "b");
+        let r = d.resolve(at(t0, 14), &pl(), &l, false);
+        assert_eq!(shown_text(&r.0), "c");
+        let s = d.step(at(t0, 14), StepDir::Next, &pl(), &l, false);
+        assert!(matches!(s, StepResult::Page { idx: 0, .. }));
+        let s = d.step(at(t0, 14), StepDir::Prev, &pl(), &l, false);
+        assert!(matches!(s, StepResult::Page { idx: 2, .. }));
+    }
+
+    #[test]
+    fn step_single_page_and_static_do_nothing() {
+        let l = lib(&[("a", None)], &[("a", 10)]);
+        let (mut d, t0) = (Display::new(), Instant::now());
+        d.resolve(t0, &pl(), &l, false);
+        assert_eq!(
+            d.step(t0, StepDir::Next, &pl(), &l, false),
+            StepResult::None
+        );
+        let page = Content::Page { id: "a".into() };
+        assert_eq!(
+            d.step(t0, StepDir::Next, &page, &l, false),
+            StepResult::None
+        );
+    }
+
+    #[test]
+    fn step_notification_next_dismisses_prev_ignored() {
+        let l = lib(&[("a", None), ("b", None)], &[("a", 10), ("b", 10)]);
+        let (mut d, t0) = (Display::new(), Instant::now());
+        d.notify(note("n", 30, false)).unwrap();
+        let r = d.resolve(t0, &pl(), &l, false);
+        assert_eq!(shown_text(&r.0), "n");
+        assert_eq!(
+            d.step(t0, StepDir::Prev, &pl(), &l, false),
+            StepResult::None
+        );
+        let s = d.step(at(t0, 1), StepDir::Next, &pl(), &l, false);
+        assert!(matches!(s, StepResult::Notification { .. }));
+        let r = d.resolve(at(t0, 1), &pl(), &l, false);
+        assert_eq!(shown_text(&r.0), "a");
+    }
+
+    #[test]
+    fn step_lw_playlist_is_lw() {
+        let l = lib(&[], &[]);
+        let mut d = Display::new();
+        let c = Content::Playlist {
+            id: "lw-auto".into(),
+        };
+        assert_eq!(
+            d.step(Instant::now(), StepDir::Next, &c, &l, true),
+            StepResult::Lw
+        );
     }
 }

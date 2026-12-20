@@ -2,7 +2,8 @@
 
 use crate::backup::BackupError;
 use crate::display::{
-    Display, DisplayStatus, Drawable, Notification, NotificationInfo, NotifyError, Source,
+    Display, DisplayStatus, Drawable, Notification, NotificationInfo, NotifyError, Source, StepDir,
+    StepResult,
 };
 use crate::engine::{EngineInputs, FrameInputs};
 use crate::fanlink::{FanClient, FanStatus};
@@ -125,11 +126,51 @@ pub enum LwCtlError {
     Invalid(FieldError),
 }
 
+/// What `POST /display/step` moves.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StepTarget {
+    /// Whatever is showing: a notification, a playlist page or a Living Window scene.
+    #[default]
+    Auto,
+    Page,
+    Scene,
+    World,
+}
+
+/// Result of a manual step.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
+pub struct StepAck {
+    /// What moved: `notification|page|scene|world`.
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playlist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<u32>,
+    /// Id of the notification that was dismissed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification: Option<u64>,
+}
+
+/// Nothing to step (HTTP 409).
+#[derive(Debug, PartialEq)]
+pub struct StepError;
+
 /// One-shot Living Window control.
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum LwControlReq {
     NextScene,
+    /// Previous scene of the Home loop (wraps).
+    PrevScene,
+    /// Next world of the rotation (a fresh draw; not in `fixed` mode).
+    NextWorld,
+    /// Back to the previously shown world (up to 8).
+    PrevWorld,
     Show {
         scene: String,
         /// 1-3600, default 20
@@ -216,6 +257,8 @@ pub enum Event {
     LwRide {
         est_ftp_w: Option<u32>,
     },
+    /// The Living Window scene, world, playlist or loop position changed.
+    Lw(LwStatus),
 }
 
 /// Why `AppState::delete_media` failed.
@@ -1218,6 +1261,88 @@ impl AppState {
         lock(&self.lw).mosaic.as_ref().map(Mosaic::status)
     }
 
+    /// `POST /display/step`: move to the next or previous page, scene or world.
+    pub fn display_step(&self, dir: StepDir, target: StepTarget) -> Result<StepAck, StepError> {
+        let cfg = self.settings.get_arc();
+        let enabled = cfg.living_window.enabled;
+        let (source, playlist) = {
+            let l = lock(&self.live);
+            (l.display.source, l.display.playlist.clone())
+        };
+        if source == Source::Override {
+            return Err(StepError);
+        }
+        let on_lw = enabled
+            && source == Source::Playlist
+            && playlist.as_deref().is_some_and(|p| p.starts_with("lw-"));
+        let lwc = |next, prev| {
+            let req = if dir == StepDir::Next { next } else { prev };
+            self.lw_control(req).map_err(|_| StepError)
+        };
+        let scene = || -> Result<StepAck, StepError> {
+            lwc(LwControlReq::NextScene, LwControlReq::PrevScene)?;
+            Ok(StepAck {
+                target: "scene".into(),
+                playlist: playlist.clone(),
+                ..StepAck::default()
+            })
+        };
+        match target {
+            StepTarget::Scene if on_lw => scene(),
+            StepTarget::World if on_lw => {
+                let fixed = cfg.living_window.rotation.mode == crate::models::LwRotationMode::Fixed;
+                // The Director ignores a previous-world request with no history.
+                if fixed {
+                    return Err(StepError);
+                }
+                lwc(LwControlReq::NextWorld, LwControlReq::PrevWorld)?;
+                Ok(StepAck {
+                    target: "world".into(),
+                    playlist,
+                    ..StepAck::default()
+                })
+            }
+            StepTarget::Scene | StepTarget::World => Err(StepError),
+            StepTarget::Page | StepTarget::Auto => {
+                if target == StepTarget::Page && source == Source::Notification {
+                    return Err(StepError);
+                }
+                let lib = self.library.get();
+                let r = lock(&self.display).step(
+                    Instant::now(),
+                    dir,
+                    &cfg.panel.content,
+                    &lib,
+                    enabled,
+                );
+                match r {
+                    StepResult::Notification { id } => Ok(StepAck {
+                        target: "notification".into(),
+                        notification: Some(id),
+                        ..StepAck::default()
+                    }),
+                    StepResult::Page { idx, count, page } => {
+                        let mut l = lock(&self.live);
+                        l.display.page = Some(page.clone());
+                        l.display.page_index = Some(idx);
+                        l.display.page_count = Some(count);
+                        self.publish(Event::Display(l.display.clone()));
+                        Ok(StepAck {
+                            target: "page".into(),
+                            playlist: l.display.playlist.clone(),
+                            page: Some(page),
+                            page_index: Some(idx),
+                            page_count: Some(count),
+                            ..StepAck::default()
+                        })
+                    }
+                    StepResult::Lw if target == StepTarget::Auto => scene(),
+                    _ => Err(StepError),
+                }
+            }
+        }
+    }
+
     /// `POST /lw/control`.
     pub fn lw_control(&self, req: LwControlReq) -> Result<LwControlAck, LwCtlError> {
         let enabled = self.settings.get_arc().living_window.enabled;
@@ -1252,6 +1377,9 @@ impl AppState {
             }
             _ if !enabled && req != LwControlReq::Release => return Err(LwCtlError::Disabled),
             LwControlReq::NextScene => (Some(LwControl::NextScene), None),
+            LwControlReq::PrevScene => (Some(LwControl::PrevScene), None),
+            LwControlReq::NextWorld => (Some(LwControl::NextWorld), None),
+            LwControlReq::PrevWorld => (Some(LwControl::PrevWorld), None),
             LwControlReq::TriggerEvent { id } => {
                 if let Some(id) = &id {
                     if !crate::lw::world::event_ids().contains(&id.as_str()) {
@@ -1533,7 +1661,20 @@ impl EngineInputs for AppState {
     fn publish_lw(&self, st: &LwStatus) {
         let mut l = lock(&self.live);
         let before = l.lw.as_ref().and_then(|s| s.est_ftp_w);
+        let key = |s: &LwStatus| {
+            (
+                s.scene.clone(),
+                s.world.clone(),
+                s.playlist.clone(),
+                s.loop_index,
+                s.loop_len,
+            )
+        };
+        let moved = key(st) != l.lw.as_ref().map(key).unwrap_or_default();
         l.lw = Some(st.clone());
+        if moved {
+            self.publish(Event::Lw(st.clone()));
+        }
         if st.est_ftp_w != before {
             self.publish(Event::LwRide {
                 est_ftp_w: st.est_ftp_w,
@@ -2575,5 +2716,29 @@ mod tests {
             sub.try_iter().collect::<Vec<_>>(),
             vec![Event::LwRide { est_ftp_w: None }]
         );
+    }
+
+    #[test]
+    fn lw_event_on_scene_or_loop_change_only() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let sub = s.subscribe();
+        sub.recv_timeout(T);
+        let mut st = LwStatus::default();
+        s.publish_lw(&st);
+        assert!(sub.try_iter().next().is_none());
+        st.scene = "weather".into();
+        s.publish_lw(&st);
+        s.publish_lw(&st);
+        assert_eq!(
+            sub.try_iter().collect::<Vec<_>>(),
+            vec![Event::Lw(st.clone())]
+        );
+        st.loop_index = Some(1);
+        s.publish_lw(&st);
+        assert_eq!(sub.try_iter().count(), 1);
+        st.render_us_p50 = 5;
+        s.publish_lw(&st);
+        assert!(sub.try_iter().next().is_none());
     }
 }
