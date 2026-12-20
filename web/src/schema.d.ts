@@ -937,8 +937,7 @@ export interface components {
             /** @enum {string} */
             type: "lw_ride";
         } | {
-            /** @description The Living Window scene, world, playlist or loop position changed. */
-            data: components["schemas"]["LwStatus"];
+            data: components["schemas"]["LwStatus"] | null;
             /** @enum {string} */
             type: "lw";
         };

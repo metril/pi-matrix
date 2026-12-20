@@ -257,8 +257,9 @@ pub enum Event {
     LwRide {
         est_ftp_w: Option<u32>,
     },
-    /// The Living Window scene, world, playlist or loop position changed.
-    Lw(LwStatus),
+    /// The Living Window scene, world, playlist or loop position changed; `None` once it
+    /// stops running (disabled), so a client drops the last status.
+    Lw(Option<LwStatus>),
 }
 
 /// Why `AppState::delete_media` failed.
@@ -1626,8 +1627,8 @@ impl EngineInputs for AppState {
             .then(|| self.lw_inputs(&mut lock(&self.lw), srev, &s.living_window));
         if lw.is_none() {
             let mut l = lock(&self.live);
-            if l.lw.is_some() {
-                l.lw = None;
+            if l.lw.take().is_some() {
+                self.publish(Event::Lw(None));
             }
         }
         FrameInputs {
@@ -1674,7 +1675,7 @@ impl EngineInputs for AppState {
         let moved = key(st) != l.lw.as_ref().map(key).unwrap_or_default();
         l.lw = Some(st.clone());
         if moved {
-            self.publish(Event::Lw(st.clone()));
+            self.publish(Event::Lw(Some(st.clone())));
         }
         if st.est_ftp_w != before {
             self.publish(Event::LwRide {
@@ -2720,6 +2721,26 @@ mod tests {
     }
 
     #[test]
+    fn lw_status_cleared_and_announced_when_not_running() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let sub = s.subscribe();
+        sub.recv_timeout(T);
+        let st = LwStatus {
+            events_paused_until: Some(1_800_000_060),
+            ..LwStatus::default()
+        };
+        s.publish_lw(&st);
+        assert_eq!(sub.try_iter().count(), 1);
+        // Living Window is off in the default settings: the frame clears the status.
+        s.frame_inputs();
+        assert_eq!(sub.try_iter().collect::<Vec<_>>(), vec![Event::Lw(None)]);
+        assert!(lock(&s.live).lw.is_none());
+        s.frame_inputs();
+        assert!(sub.try_iter().next().is_none(), "announced once");
+    }
+
+    #[test]
     fn lw_event_on_scene_or_loop_change_only() {
         let d = tempfile::tempdir().unwrap();
         let s = mk(d.path());
@@ -2733,7 +2754,7 @@ mod tests {
         s.publish_lw(&st);
         assert_eq!(
             sub.try_iter().collect::<Vec<_>>(),
-            vec![Event::Lw(st.clone())]
+            vec![Event::Lw(Some(st.clone()))]
         );
         st.loop_index = Some(1);
         s.publish_lw(&st);
