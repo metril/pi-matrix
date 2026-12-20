@@ -1355,11 +1355,11 @@ impl AppState {
             return Err(FieldError::new("minutes", "must be 1-1440"));
         }
         let _o = lock(&self.order);
-        let utc = utc_now_s() as i64;
         let held = {
             let mut d = lock(&self.display);
-            d.set_hold(Instant::now(), on, minutes.filter(|_| on), utc);
-            d.held(utc)
+            let now = Instant::now();
+            d.set_hold(now, on, minutes.filter(|_| on));
+            d.held(now, utc_now_s())
         };
         let mut l = lock(&self.live);
         if (l.display.paused, l.display.paused_until) != held {
@@ -1639,8 +1639,9 @@ impl EngineInputs for AppState {
         let card = lw_ovr.as_ref().is_some_and(|o| o.2);
         let held = {
             let mut d = lock(&self.display);
-            d.hold_tick(Instant::now());
-            d.held(utc_now_s() as i64)
+            let now = Instant::now();
+            d.hold_tick(now);
+            d.held(now, utc_now_s())
         };
         // While an override is up, notifications are not resolved: a showing one keeps its wall-clock timer.
         let (shown, t0, status) = if let Some((c, since)) = over {
