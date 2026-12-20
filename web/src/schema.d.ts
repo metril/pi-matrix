@@ -1480,6 +1480,13 @@ export interface components {
              */
             since: string | null;
         };
+        /** @description One Home loop scene: `scene` is one of `HOME_SCENES`, `duration_s` 5-60. */
+        LwHomeScene: {
+            /** Format: int32 */
+            duration_s: number;
+            enabled: boolean;
+            scene: string;
+        };
         LwHourly: {
             /** @default null */
             condition: string | null;
@@ -2027,6 +2034,57 @@ export interface components {
              *     }
              */
             gallery: components["schemas"]["LwGallery"];
+            /**
+             * @description Home loop scenes in order, with on/off and seconds each. Omitted from settings.json while default.
+             * @default [
+             *       {
+             *         "duration_s": 20,
+             *         "enabled": true,
+             *         "scene": "weather"
+             *       },
+             *       {
+             *         "duration_s": 10,
+             *         "enabled": true,
+             *         "scene": "almanac"
+             *       },
+             *       {
+             *         "duration_s": 12,
+             *         "enabled": true,
+             *         "scene": "calendar"
+             *       },
+             *       {
+             *         "duration_s": 12,
+             *         "enabled": true,
+             *         "scene": "energy"
+             *       },
+             *       {
+             *         "duration_s": 20,
+             *         "enabled": true,
+             *         "scene": "gallery"
+             *       },
+             *       {
+             *         "duration_s": 15,
+             *         "enabled": true,
+             *         "scene": "now_playing"
+             *       },
+             *       {
+             *         "duration_s": 12,
+             *         "enabled": true,
+             *         "scene": "printer"
+             *       },
+             *       {
+             *         "duration_s": 12,
+             *         "enabled": true,
+             *         "scene": "vacuum"
+             *       },
+             *       {
+             *         "duration_s": 10,
+             *         "enabled": true,
+             *         "scene": "air"
+             *       }
+             *     ]
+             */
+            home_loop: components["schemas"]["LwHomeScene"][];
             /**
              * @description Image fetch policy. Omitted from settings.json while default.
              * @default {
