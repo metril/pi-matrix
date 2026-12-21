@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { client } from '../lib/api';
+import { getToken, onUnauthorized } from '../lib/auth';
 import { netLimit } from '../lib/forms';
-import { createPoller, drawDots, H, pitchFor, W } from '../lib/led';
+import { createPoller, createStream, drawDots, H, pitchFor, W } from '../lib/led';
 import { useApp } from '../lib/store';
 import type { components } from '../schema.d.ts';
 import { Sheet } from './Sheet';
@@ -126,26 +127,54 @@ function Canvas({ src, size, names, label, paused }: { src: LedSource; size: 'he
         clearTimeout(t);
       };
     }
+    const onFrame = (b: Blob) => void guard(show(b));
     const poller = createPoller({
       fetch: async (signal) => {
         const r = await client.GET('/preview', { params: { query: { scale: 1 } }, parseAs: 'blob', signal });
         if (!r.data) throw new Error('preview');
         return r.data as Blob;
       },
-      onFrame: (b) => void guard(show(b)),
+      onFrame,
       onError: () => !dead && setStatus('error'),
       visible: () => !document.hidden,
     });
+    const stream = createStream({
+      open: async (signal) => {
+        const t = getToken();
+        const r = await fetch('/api/v1/preview/stream?format=png&scale=1', { signal, headers: t ? { Authorization: `Bearer ${t}` } : {} });
+        if (r.status === 401) onUnauthorized();
+        return r;
+      },
+      onFrame,
+      onError: () => !dead && setStatus('error'),
+      onUnsupported: () => {
+        if (dead) return;
+        fallback = true;
+        poller.start();
+        sync();
+      },
+      onResume: () => {
+        fallback = false;
+        poller.stop();
+      },
+      visible: () => !document.hidden,
+    });
+    let fallback = false;
     let onScreen = true;
-    const sync = () => poller.setVisible(onScreen && !document.hidden && !offRefs.current.offline && !offRefs.current.paused);
+    const sync = () => {
+      const v = onScreen && !document.hidden && !offRefs.current.offline && !offRefs.current.paused;
+      stream.setVisible(v);
+      poller.setVisible(v && fallback);
+    };
     syncRef.current = sync;
     const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver((es) => { onScreen = es[es.length - 1].isIntersecting; sync(); }) : null;
     if (cv.current) io?.observe(cv.current);
     document.addEventListener('visibilitychange', sync);
     sync();
-    poller.start();
+    stream.start();
     return () => {
       dead = true;
+      stream.stop();
       poller.stop();
       io?.disconnect();
       document.removeEventListener('visibilitychange', sync);
