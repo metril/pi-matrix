@@ -29,6 +29,8 @@ pub struct AlmanacView {
     pub len: i32,
     /// Day length minus yesterday's, minutes.
     pub len_delta: i32,
+    /// Show sunrise/sunset as 12-hour with AM/PM (the clock's setting).
+    pub h12: bool,
 }
 
 impl AlmanacView {
@@ -42,11 +44,12 @@ impl AlmanacView {
             set: 17 * 60 + 43,
             len: 11 * 60 + 2,
             len_delta: 1,
+            h12: false,
         }
     }
 
     /// Real view for `utc_s` at (`lat`, `lon`); `tz_off_s` is local minus UTC.
-    pub fn compute(utc_s: f64, tz_off_s: i64, lat: f64, lon: f64) -> Self {
+    pub fn compute(utc_s: f64, tz_off_s: i64, lat: f64, lon: f64, h12: bool) -> Self {
         let tz = tz_off_s as f64;
         let midnight = m::floor((utc_s + tz) / 86400.0) * 86400.0 - tz;
         let rf = midnight + 43200.0;
@@ -67,13 +70,18 @@ impl AlmanacView {
             set,
             len: m::round(day.len_s / 60.0) as i32,
             len_delta: m::round(ephem::day_length_delta_s(rf, lat, lon) / 60.0) as i32,
+            h12,
         }
     }
 }
 
-fn hm(min: i32) -> String {
+fn hm(min: i32, h12: bool) -> String {
     if min < 0 {
         "--:--".into()
+    } else if h12 {
+        let h = min / 60 % 12;
+        let ap = if min / 60 < 12 { "AM" } else { "PM" };
+        format!("{}:{:02} {}", if h == 0 { 12 } else { h }, min % 60, ap)
     } else {
         format!("{}:{:02}", min / 60, min % 60)
     }
@@ -165,7 +173,7 @@ impl Scene for Almanac {
         text(
             cv,
             FontId::Mote,
-            &hm(v.rise),
+            &hm(v.rise, v.h12),
             4.0,
             57.0,
             p::TEXT,
@@ -176,7 +184,7 @@ impl Scene for Almanac {
             cv,
             FontId::Mote,
             &len,
-            41.0,
+            if v.h12 { 64.0 } else { 41.0 },
             57.0,
             p::SUN,
             &o(Align::Center),
@@ -184,7 +192,7 @@ impl Scene for Almanac {
         text(
             cv,
             FontId::Mote,
-            &hm(v.set),
+            &hm(v.set, v.h12),
             124.0,
             57.0,
             p::TEXT,
@@ -203,7 +211,7 @@ mod tests {
     #[test]
     fn compute_new_york_equinox_noon() {
         // 2025-03-20 16:00Z = 12:00 EDT: sun up, 41% along the arc, rise about 6:58, set about 19:08.
-        let v = AlmanacView::compute(1742486400.0, -4 * 3600, 40.7128, -74.0060);
+        let v = AlmanacView::compute(1742486400.0, -4 * 3600, 40.7128, -74.0060, false);
         assert_eq!(v.tod, Tod::Day);
         assert!((0.38..0.45).contains(&v.u0), "{}", v.u0);
         assert!((v.rise - (6 * 60 + 58)).abs() <= 1, "{}", v.rise);
@@ -214,11 +222,33 @@ mod tests {
 
     #[test]
     fn compute_night_and_polar() {
-        let v = AlmanacView::compute(1742428800.0 - 3600.0 * 20.0, 0, 51.5, -0.1);
+        let v = AlmanacView::compute(1742428800.0 - 3600.0 * 20.0, 0, 51.5, -0.1, false);
         assert!(v.u0 < 0.0 || v.u0 > 1.0);
         assert_eq!(v.tod, Tod::Night);
-        let p = AlmanacView::compute(1766313851.0, 3600, 69.6492, 18.9553);
+        let p = AlmanacView::compute(1766313851.0, 3600, 69.6492, 18.9553, false);
         assert_eq!((p.rise, p.set, p.len), (-1, -1, 0));
-        assert_eq!(hm(p.rise), "--:--");
+        assert_eq!(hm(p.rise, false), "--:--");
+    }
+
+    #[test]
+    fn hm_12h() {
+        assert_eq!(hm(6 * 60 + 42, true), "6:42 AM");
+        assert_eq!(hm(17 * 60 + 17, true), "5:17 PM");
+        assert_eq!(hm(5, true), "12:05 AM");
+        assert_eq!(hm(12 * 60 + 30, true), "12:30 PM");
+        assert_eq!(hm(17 * 60 + 17, false), "17:17");
+        assert_eq!(hm(-1, true), "--:--");
+    }
+
+    #[test]
+    fn bottom_row_fits_12h() {
+        use crate::lw::gfx::font::measure;
+        let w = |s: &str| measure(FontId::Mote, s, 1) as i32;
+        let l = w("12:59 PM");
+        let mid = w("14H59 -12M");
+        // Left text spans 4..4+l, middle centred on 64, right text ends at 124.
+        let (mid_l, mid_r) = (64 - mid / 2, 64 + mid / 2);
+        assert!(mid_l - (4 + l) >= 2, "left gap {}", mid_l - (4 + l));
+        assert!((124 - l) - mid_r >= 2, "right gap {}", (124 - l) - mid_r);
     }
 }
