@@ -16,6 +16,8 @@ mod update;
 mod web;
 
 pub use auth::LocalAddr;
+#[doc(hidden)]
+pub use preview::set_stream_timing;
 pub use setup::SetupWatcher;
 
 /// The `GET /lw/settings` JSON (Mosaic key redacted); also carried by `lw_settings` events.
@@ -66,6 +68,7 @@ pub(crate) struct Ctx {
     /// Held by a running backup export or restore (one at a time).
     pub backup: Arc<tokio::sync::Mutex<()>>,
     pub ws_open: std::sync::atomic::AtomicUsize,
+    pub streams_open: std::sync::atomic::AtomicUsize,
     /// Pinged after a token is revoked so its event sockets can close.
     pub revoked: tokio::sync::broadcast::Sender<()>,
     /// Extra allowed `Host` names (`PI_MATRIX_ALLOWED_HOSTS`).
@@ -207,7 +210,7 @@ impl Modify for Security {
         display::post_step,
         display::post_pause,
         notify::list, notify::post, notify::dismiss, notify::clear,
-        preview::get_preview, preview::post_preview,
+        preview::get_preview, preview::post_preview, preview::get_stream,
         backup::get_backup, backup::restore,
         lw::get_state, lw::put_state, lw::patch_state, lw::get_settings, lw::put_settings,
         lw::get_catalog, lw::get_time, lw::post_control, lw::post_gallery_reset, lw::put_image
@@ -272,6 +275,7 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         apply: Default::default(),
         backup: Default::default(),
         ws_open: Default::default(),
+        streams_open: Default::default(),
         revoked: tokio::sync::broadcast::channel(16).0,
         extra_hosts: std::env::var("PI_MATRIX_ALLOWED_HOSTS")
             .unwrap_or_default()
@@ -342,6 +346,7 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
             "/preview",
             get(preview::get_preview).post(preview::post_preview),
         )
+        .route("/preview/stream", get(preview::get_stream))
         .route("/system/backup", get(backup::get_backup))
         .route(
             "/system/restore",

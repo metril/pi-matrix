@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { createPoller, isLit, pitchFor } from '../src/lib/led';
+import { afterEach, beforeEach, describe, expect, it, test, vi } from 'vitest';
+import { createPartParser, createPoller, createStream, isLit, pitchFor } from '../src/lib/led';
 import { previewLabel } from '../src/components/LedPreview';
 
 beforeEach(() => vi.useFakeTimers());
@@ -76,4 +76,73 @@ test('hung fetch is aborted and polling continues', async () => {
   await vi.advanceTimersByTimeAsync(1000);
   expect(f).toHaveBeenCalledTimes(2);
   p.stop();
+});
+
+describe('createStream', () => {
+  const enc = new TextEncoder();
+  const part = (body: string, type = 'image/png') => enc.encode(`--frame\r\nContent-Type: ${type}\r\nContent-Length: ${body.length}\r\n\r\n${body}\r\n`);
+  const resp = (chunks: Uint8Array[], status = 200, hold = false) => {
+    let ctl: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        ctl = c;
+        chunks.forEach((x) => c.enqueue(x));
+        if (!hold) c.close();
+      },
+    });
+    return { r: new Response(status === 200 ? body : null, { status }), push: (x: Uint8Array) => ctl.enqueue(x) };
+  };
+  const text = (b: Blob) => b.text();
+
+  it('parser handles parts split across headers, bodies and boundaries', () => {
+    const got: string[] = [];
+    const push = createPartParser((t, b) => got.push(`${t}:${new TextDecoder().decode(b)}`));
+    const all = new Uint8Array([...part('hello'), ...part('wor\r\n\r\nld', 'image/jpeg')]);
+    for (let i = 0; i < all.length; i += 3) push(all.subarray(i, i + 3));
+    expect(got).toEqual(['image/png:hello', 'image/jpeg:wor\r\n\r\nld']);
+  });
+
+  it('delivers frames and stops cleanly', async () => {
+    const frames: string[] = [];
+    const { r } = resp([part('a'), part('b')], 200, true);
+    const s = createStream({ open: async () => r, onFrame: async (b) => frames.push(await text(b)), onError: vi.fn(), onUnsupported: vi.fn(), visible: () => true });
+    s.start();
+    await vi.waitFor(() => expect(frames).toEqual(['a', 'b']));
+    s.stop();
+  });
+
+  it('aborts on hide and reopens on show', async () => {
+    const signals: AbortSignal[] = [];
+    const open = vi.fn(async (sig: AbortSignal) => {
+      signals.push(sig);
+      return resp([part('x')], 200, true).r;
+    });
+    const s = createStream({ open, onFrame: vi.fn(), onError: vi.fn(), onUnsupported: vi.fn(), visible: () => true });
+    s.start();
+    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+    s.setVisible(false);
+    expect(signals[0].aborted).toBe(true);
+    s.setVisible(true);
+    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+    s.stop();
+    expect(signals[1].aborted).toBe(true);
+  });
+
+  it('reconnects with backoff after the stream ends', async () => {
+    const open = vi.fn(async () => resp([part('x')]).r);
+    const s = createStream({ open, onFrame: vi.fn(), onError: vi.fn(), onUnsupported: vi.fn(), visible: () => true, retryMs: 10 });
+    s.start();
+    await vi.waitFor(() => expect(open.mock.calls.length).toBeGreaterThanOrEqual(2));
+    s.stop();
+  });
+
+  it('503 reports unsupported and does not retry', async () => {
+    const open = vi.fn(async () => resp([], 503).r);
+    const un = vi.fn();
+    const s = createStream({ open, onFrame: vi.fn(), onError: vi.fn(), onUnsupported: un, visible: () => true, retryMs: 5 });
+    s.start();
+    await vi.waitFor(() => expect(un).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(40);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
 });

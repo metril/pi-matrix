@@ -395,6 +395,8 @@ pub struct AppState {
     pub media: MediaStore,
     display: Mutex<Display>,
     preview: Mutex<Frame>,
+    /// Bumped on each published frame and on shutdown; wakes preview streams.
+    frames: tokio::sync::watch::Sender<u64>,
     bus: broadcast::Sender<Arc<Msg>>,
     live: Mutex<Live>,
     over: Mutex<Option<Override>>,
@@ -599,6 +601,7 @@ impl AppState {
             media,
             display: Mutex::new(Display::new()),
             preview: Mutex::new(Frame::blank()),
+            frames: tokio::sync::watch::channel(0).0,
             bus: broadcast::channel(QUEUE).0,
             live: Mutex::new(live),
             over: Mutex::new(None),
@@ -1087,6 +1090,16 @@ impl AppState {
     /// The last frame the engine published (about 10 per second).
     pub fn preview_frame(&self) -> Frame {
         lock(&self.preview).clone()
+    }
+
+    /// Ticks after every published frame and on shutdown; for `GET /preview/stream`.
+    pub fn frame_ticks(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.frames.subscribe()
+    }
+
+    /// True once `shutdown()` ran.
+    pub fn is_stopped(&self) -> bool {
+        self.stop.load(Relaxed)
     }
 
     fn set_display_status(&self, st: DisplayStatus) {
@@ -1593,6 +1606,7 @@ impl AppState {
 
     pub fn shutdown(&self) {
         self.stop.store(true, Relaxed);
+        self.frames.send_modify(|n| *n += 1);
         self.flush();
     }
 
@@ -1710,6 +1724,7 @@ impl EngineInputs for AppState {
 
     fn publish_frame(&self, f: &Frame) {
         lock(&self.preview).px.clone_from(&f.px);
+        self.frames.send_modify(|n| *n += 1);
     }
 
     fn publish_lw(&self, st: &LwStatus) {

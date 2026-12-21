@@ -134,3 +134,126 @@ export function createPoller(o: PollerOpts) {
     },
   };
 }
+
+/** Incremental multipart/x-mixed-replace parser: parts carry Content-Length, chunks may split anywhere. */
+export function createPartParser(onPart: (type: string, body: Uint8Array) => void) {
+  let buf = new Uint8Array(0);
+  const dec = new TextDecoder();
+  const find = (a: Uint8Array): number => {
+    for (let i = 0; i + 3 < a.length; i++) if (a[i] === 13 && a[i + 1] === 10 && a[i + 2] === 13 && a[i + 3] === 10) return i;
+    return -1;
+  };
+  return (chunk: Uint8Array) => {
+    const n = new Uint8Array(buf.length + chunk.length);
+    n.set(buf);
+    n.set(chunk, buf.length);
+    buf = n;
+    for (;;) {
+      const end = find(buf);
+      if (end < 0) return;
+      const head = dec.decode(buf.subarray(0, end));
+      const len = /content-length:\s*(\d+)/i.exec(head);
+      if (!len) {
+        buf = buf.slice(end + 4);
+        continue;
+      }
+      const size = Number(len[1]);
+      if (buf.length < end + 4 + size) return;
+      const type = /content-type:\s*([^\r\n;]+)/i.exec(head)?.[1].trim() ?? 'image/png';
+      onPart(type, buf.slice(end + 4, end + 4 + size));
+      buf = buf.slice(end + 4 + size);
+    }
+  };
+}
+
+export interface StreamOpts {
+  open: (signal: AbortSignal) => Promise<Response>;
+  onFrame: (b: Blob) => void;
+  onError: () => void;
+  /** The device refused (503, stream slots full): the caller falls back to polling. */
+  onUnsupported: () => void;
+  visible: () => boolean;
+  /** Abort a silent connection after this long (the device re-sends every 5 s). */
+  idleMs?: number;
+  retryMs?: number;
+}
+/** Live multipart stream with the createPoller API; reconnects with backoff while visible. */
+export function createStream(o: StreamOpts) {
+  const idle = o.idleMs ?? 15000;
+  const base = o.retryMs ?? 1000;
+  let on = false;
+  let vis = true;
+  let ac: AbortController | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let fails = 0;
+  let gen = 0;
+  const can = () => on && vis && o.visible();
+  const halt = () => {
+    gen++;
+    clearTimeout(timer);
+    timer = undefined;
+    ac?.abort();
+    ac = undefined;
+  };
+  const run = async () => {
+    timer = undefined;
+    if (!can() || ac) return;
+    const me = ++gen;
+    const mine = (ac = new AbortController());
+    let watch: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      clearTimeout(watch);
+      watch = setTimeout(() => mine.abort(), idle);
+    };
+    let fatal = false;
+    try {
+      arm();
+      const r = await o.open(mine.signal);
+      if (r.status === 503) {
+        fatal = true;
+        if (gen === me) o.onUnsupported();
+        return;
+      }
+      if (!r.ok || !r.body) throw new Error(`stream ${r.status}`);
+      const parse = createPartParser((type, body) => {
+        if (gen !== me) return;
+        fails = 0;
+        o.onFrame(new Blob([body as BlobPart], { type }));
+      });
+      const rd = r.body.getReader();
+      for (;;) {
+        const { done, value } = await rd.read();
+        if (done) break;
+        arm();
+        parse(value);
+      }
+    } catch {
+      /* fall through to retry */
+    } finally {
+      clearTimeout(watch);
+      if (gen === me) {
+        ac = undefined;
+        if (!fatal && can()) {
+          fails++;
+          if (fails > 1) o.onError();
+          timer = setTimeout(run, Math.min(base * 2 ** (fails - 1), 10000));
+        }
+      }
+    }
+  };
+  return {
+    start() {
+      on = true;
+      if (can() && !ac && !timer) void run();
+    },
+    stop() {
+      on = false;
+      halt();
+    },
+    setVisible(v: boolean) {
+      vis = v;
+      if (!v) halt();
+      else if (can() && !ac && !timer) void run();
+    },
+  };
+}
