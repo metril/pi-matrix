@@ -13,7 +13,7 @@ pub async fn get_update(State(c): State<Shared>) -> Json<UpdateStatus> {
     Json(c.cfg.updater.status())
 }
 
-/// Check for a new release now. A check under 30 s old is reused; a failed check comes back
+/// Check for a new release now. A request arriving during a running check joins it; a failed check comes back
 /// as the status with `error` set on each channel, not as an HTTP error.
 #[utoipa::path(post, path = "/system/update/check", tag = "system", security(("bearer" = [])),
     responses((status = 200, body = UpdateStatus), (status = 401, body = ErrorBody)))]

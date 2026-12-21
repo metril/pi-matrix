@@ -864,7 +864,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Check for a new release now. A check under 30 s old is reused; a failed check comes back
+         * Check for a new release now. A request arriving during a running check joins it; a failed check comes back
          *     as the status with `error` set on each channel, not as an HTTP error.
          */
         post: operations["post_update_check"];
@@ -3542,6 +3542,8 @@ export interface components {
             app: components["schemas"]["ChannelStatus"];
             /** @description Install updates nightly (OS first, then app). */
             auto: boolean;
+            /** @description Whether the last release check worked; absent before any check. */
+            last_check_ok?: boolean | null;
             os: components["schemas"]["ChannelStatus"];
         };
         /**

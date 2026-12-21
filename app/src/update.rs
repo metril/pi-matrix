@@ -93,6 +93,8 @@ pub struct UpdateStatus {
     pub auto: bool,
     pub app: ChannelStatus,
     pub os: ChannelStatus,
+    /// Whether the last release check worked; absent before any check.
+    pub last_check_ok: Option<bool>,
 }
 
 impl UpdateStatus {
@@ -393,16 +395,59 @@ struct Inner {
     retry_base: Duration,
     every: Duration,
     /// Single-flight guard for `refresh`.
-    flight: Mutex<Flight>,
-    flight_done: Condvar,
+    flight: SingleFlight,
 }
 
 #[derive(Default)]
 struct Flight {
     running: bool,
-    /// Bumped when a refresh finishes; waiters watch it.
+    /// Bumped when a run finishes; waiters watch it.
     done: u64,
     last_ok: bool,
+}
+
+#[derive(Default)]
+struct SingleFlight {
+    state: Mutex<Flight>,
+    done: Condvar,
+}
+
+/// Ends a run on drop, so waiters wake even if the run panics (counted as failed).
+struct FlightEnd<'a> {
+    sf: &'a SingleFlight,
+    ok: bool,
+}
+
+impl Drop for FlightEnd<'_> {
+    fn drop(&mut self) {
+        let mut f = self.sf.state.lock().unwrap_or_else(PoisonError::into_inner);
+        f.running = false;
+        f.done += 1;
+        f.last_ok = self.ok;
+        self.sf.done.notify_all();
+    }
+}
+
+impl SingleFlight {
+    /// Run `f` unless a run is in progress; then wait for that one and share its result.
+    fn run(&self, f: impl FnOnce() -> bool) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if st.running {
+            let seen = st.done;
+            while st.done == seen {
+                st = self.done.wait(st).unwrap_or_else(PoisonError::into_inner);
+            }
+            return st.last_ok;
+        }
+        st.running = true;
+        drop(st);
+        let mut end = FlightEnd {
+            sf: self,
+            ok: false,
+        };
+        end.ok = f();
+        end.ok
+    }
 }
 
 #[derive(Default)]
@@ -487,8 +532,7 @@ impl Updater {
             book: Mutex::default(),
             now: opts.now,
             retry_base: opts.retry_base,
-            flight: Mutex::default(),
-            flight_done: Condvar::new(),
+            flight: SingleFlight::default(),
             every: opts.every,
         });
         if os_supported || app_supported {
@@ -577,26 +621,7 @@ impl Inner {
     /// Re-read the releases and rollback state. Returns whether the release check worked. Only one
     /// refresh runs at a time: a caller arriving mid-refresh waits for it and shares its result.
     fn refresh(&self) -> bool {
-        let mut f = self.flight.lock().unwrap_or_else(PoisonError::into_inner);
-        if f.running {
-            let seen = f.done;
-            while f.done == seen {
-                f = self
-                    .flight_done
-                    .wait(f)
-                    .unwrap_or_else(PoisonError::into_inner);
-            }
-            return f.last_ok;
-        }
-        f.running = true;
-        drop(f);
-        let ok = self.do_refresh();
-        let mut f = self.flight.lock().unwrap_or_else(PoisonError::into_inner);
-        f.running = false;
-        f.done += 1;
-        f.last_ok = ok;
-        self.flight_done.notify_all();
-        ok
+        self.flight.run(|| self.do_refresh())
     }
 
     /// One release-list page, using the cached copy when GitHub answers 304 to our ETag.
@@ -666,6 +691,7 @@ impl Inner {
                     .filter(|f| u.os.installed.as_deref().is_none_or(|i| is_newer(f, i)));
             }
             u.app.failed = app_failed;
+            u.last_check_ok = Some(ok);
             for c in [&mut u.app, &mut u.os] {
                 if !ok && c.state == UpdateState::Idle && c.error.is_none() {
                     c.error = Some(CHECK_ERR.into());
@@ -1155,6 +1181,15 @@ mod tests {
         let ok = j.replace("\"bad\"", "\"good\"");
         assert_eq!(rolled_back(&ok), None);
         assert_eq!(rolled_back("nope"), None);
+    }
+
+    #[test]
+    fn single_flight_recovers_from_panic() {
+        let sf = SingleFlight::default();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sf.run(|| panic!("x"))));
+        assert!(r.is_err());
+        assert!(!sf.state.lock().unwrap().running);
+        assert!(sf.run(|| true));
     }
 
     #[test]
