@@ -1102,7 +1102,15 @@ impl AppState {
         self.stop.load(Relaxed)
     }
 
-    fn set_display_status(&self, st: DisplayStatus) {
+    /// Publishes the status with the pause state read under the display lock, which is kept
+    /// while `live` is taken (display -> live, the usual order). A pause change that lands in
+    /// between (`apply_hold`) therefore waits, so a stale `paused_until` is never published
+    /// after a newer one. Both locks are already taken every frame; none is new.
+    fn set_display_status(&self, mut st: DisplayStatus) {
+        let mut d = lock(&self.display);
+        let now = Instant::now();
+        d.hold_tick(now);
+        (st.paused, st.paused_until) = d.held(now, utc_now_s());
         let mut l = lock(&self.live);
         if l.display != st {
             l.display = st.clone();

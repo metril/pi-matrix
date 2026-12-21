@@ -1212,6 +1212,8 @@ async fn display_pause_delta_adjusts_a_timed_pause() {
     assert!((d["paused_until"].as_i64().unwrap() - now() - 86400).abs() < 5);
     // Invalid.
     assert_eq!(pause(&s, &t, &delta(1441)).await.0, 422);
+    let off = json!({"on": false, "delta_minutes": 5});
+    assert_eq!(pause(&s, &t, &off).await.0, 422);
     let both = json!({"on": true, "minutes": 5, "delta_minutes": 5});
     assert_eq!(pause(&s, &t, &both).await.0, 422);
 }

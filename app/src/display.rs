@@ -350,9 +350,16 @@ impl Display {
         let Some(until) = h.until else {
             return false;
         };
-        let left = until.saturating_duration_since(now).as_secs() as i64;
-        let secs = (left + i64::from(delta_min) * 60).clamp(60, 1440 * 60);
-        h.until = Some(now + Duration::from_secs(secs as u64));
+        let d = Duration::from_secs(u64::from(delta_min.unsigned_abs()) * 60);
+        let moved = if delta_min >= 0 {
+            until + d
+        } else {
+            until.checked_sub(d).unwrap_or(now)
+        };
+        h.until = Some(moved.clamp(
+            now + Duration::from_secs(60),
+            now + Duration::from_secs(1440 * 60),
+        ));
         h.shown = None;
         true
     }
@@ -1207,6 +1214,18 @@ mod tests {
         d.set_hold(t0, true, Some(10));
         assert!(d.adjust_hold(at(t0, 60), 15));
         assert_eq!(d.held(at(t0, 60), 1060.0), (true, Some(1060 + 24 * 60)));
+        // Exact: a fractional-second remainder is kept.
+        let t = t0 + Duration::from_millis(500);
+        d.set_hold(t, true, Some(10));
+        let before = d.hold.as_ref().unwrap().until.unwrap();
+        assert!(d.adjust_hold(t, 15));
+        assert_eq!(
+            d.hold.as_ref().unwrap().until.unwrap() - before,
+            Duration::from_secs(900)
+        );
+        d.set_hold(t0, true, Some(10));
+        d.hold_tick(at(t0, 60));
+        assert!(d.adjust_hold(at(t0, 60), 15));
         assert!(d.adjust_hold(at(t0, 60), -1000));
         assert_eq!(d.held(at(t0, 60), 1060.0), (true, Some(1120)));
         assert!(d.adjust_hold(at(t0, 60), 5000));
