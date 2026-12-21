@@ -61,4 +61,8 @@ Files live in `tls/` under the unit's data directory (`fullchain.pem`, `privkey.
 
 ## Home Assistant
 
-In the integration's settings (add, Reconfigure or Options, Connection) enable "Use HTTPS" and use the host name from the certificate (for example `pi-matrix.example.com`) as the host. "Verify certificate" checks that name. Turn verification off only for the unit's self-signed certificate. A unit found by discovery is added over HTTPS without verification until you reconfigure it with a host name.
+In the integration's settings (add, Reconfigure or Options, Connection) enable "Use HTTPS" and use the host name from the certificate (for example `pi-matrix.example.com`) as the host. "Verify certificate" checks that name.
+
+With "Verify certificate" off (also for units found by discovery) Home Assistant trusts the unit's certificate on first use: it records the SHA-256 fingerprint at the first connection and from then on accepts only that certificate. When the certificate changes, for example because CertForge replaced the self-signed one, Home Assistant checks whether the new certificate is valid for the configured host name against its trusted authorities; if so, the entry switches to "Verify certificate" by itself. Otherwise a repair issue appears; Reconfigure the entry to trust the new certificate.
+
+Entries made before HTTPS stay on plain HTTP. Once the unit redirects HTTP to HTTPS they stop connecting and a repair issue asks you to reconfigure them with "Use HTTPS". Home Assistant never follows the redirect, so the token is never sent over HTTP twice.
