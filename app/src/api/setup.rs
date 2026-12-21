@@ -108,10 +108,22 @@ impl SetupWatcher {
         tokio::spawn(async move {
             let mut t = tokio::time::interval(TICK);
             t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut n = 0u32;
             loop {
                 t.tick().await;
                 let c = self.0.clone();
-                let _ = tokio::task::spawn_blocking(move || tick(&c)).await;
+                n = n.wrapping_add(1);
+                let _ = tokio::task::spawn_blocking(move || {
+                    tick(&c);
+                    // A self-signed certificate follows a changed hostname (every ~10 s).
+                    if n.is_multiple_of(20) {
+                        let (name, ips) = super::host::self_names(&c);
+                        if let Err(e) = c.tls.ensure_hostname(&name, &ips) {
+                            eprintln!("tls: cannot regenerate certificate: {e}");
+                        }
+                    }
+                })
+                .await;
             }
         })
     }

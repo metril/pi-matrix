@@ -1,6 +1,6 @@
 //! Controller: settings, fans link, render engine and the HTTP API and web UI on `PI_MATRIX_PORT` (default 80).
 
-use pi_matrix::api::{router_and_watcher, ApiConfig};
+use pi_matrix::api::{router_parts, ApiConfig, LocalAddr};
 use pi_matrix::engine::Engine;
 use pi_matrix::fanlink::FanClient;
 use pi_matrix::helper::HelperOps;
@@ -11,6 +11,7 @@ use pi_matrix::settings::SettingsStore;
 use pi_matrix::state::AppState;
 use pi_matrix::stats::StatsReader;
 use pi_matrix::system::OsPaths;
+use std::future::IntoFuture;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
@@ -88,6 +89,18 @@ fn listen_port(v: Option<&str>) -> u16 {
                 eprintln!("pi-matrix: bad PI_MATRIX_PORT {v}, using 80");
             }
             80
+        }
+    }
+}
+
+/// HTTPS port from `PI_MATRIX_TLS_PORT`: default 443, `0` turns HTTPS off.
+fn tls_port(v: Option<&str>) -> u16 {
+    match v.map(|v| (v, v.parse::<u16>())) {
+        None => 443,
+        Some((_, Ok(p))) => p,
+        Some((v, Err(_))) => {
+            eprintln!("pi-matrix: bad PI_MATRIX_TLS_PORT {v}, using 443");
+            443
         }
     }
 }
@@ -205,6 +218,17 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // Without a bound HTTPS port port 80 serves the app itself instead of redirecting.
+    let want_tls = tls_port(std::env::var("PI_MATRIX_TLS_PORT").ok().as_deref());
+    let tls_l = (want_tls != 0)
+        .then(|| bind_std(("0.0.0.0", want_tls)))
+        .and_then(|r| match r {
+            Ok(l) => Some(l),
+            Err(e) => {
+                eprintln!("pi-matrix: https listen on {want_tls}: {e}");
+                None
+            }
+        });
     if let Err(e) = pi_matrix::privs::drop_to("pi-matrix") {
         eprintln!("pi-matrix: {e}");
         std::process::exit(1);
@@ -239,7 +263,13 @@ fn main() {
         ops,
         updater,
     };
-    let (app, watcher) = router_and_watcher(state.clone(), cfg);
+    let parts = router_parts(state.clone(), cfg, want_tls);
+    let (watcher, tls) = (parts.watcher, parts.tls);
+    let (app, tls_app) = if tls_l.is_some() {
+        (parts.http, Some(parts.https))
+    } else {
+        (parts.https, None)
+    };
     // Idempotent: runs from the signal path, an early server exit or a bind failure.
     let blank = {
         let st = state.clone();
@@ -278,17 +308,31 @@ fn main() {
             }
         });
         let bl = blank.clone();
-        run_until_drained(
-            axum::serve(
-                l,
-                app.into_make_service_with_connect_info::<pi_matrix::api::LocalAddr>(),
-            )
-            .with_graceful_shutdown(wait_signalled(&SIGNALLED)),
-            &SIGNALLED,
-            move || bl(),
-            DRAIN_GRACE,
-        )
-        .await
+        let http = axum::serve(l, app.into_make_service_with_connect_info::<LocalAddr>())
+            .with_graceful_shutdown(wait_signalled(&SIGNALLED));
+        let https = match (tls_l, tls_app) {
+            (Some(l), Some(app)) => {
+                let cfg = pi_matrix::tls_listener::server_config(tls)?;
+                let l = pi_matrix::tls_listener::TlsListener::new(
+                    tokio::net::TcpListener::from_std(l)?,
+                    Arc::new(cfg),
+                )?;
+                Some(
+                    axum::serve(l, app.into_make_service_with_connect_info::<LocalAddr>())
+                        .with_graceful_shutdown(wait_signalled(&SIGNALLED)),
+                )
+            }
+            _ => None,
+        };
+        let both = async move {
+            match https {
+                Some(h) => futures_util::future::try_join(http.into_future(), h.into_future())
+                    .await
+                    .map(|_| ()),
+                None => http.await,
+            }
+        };
+        run_until_drained(both, &SIGNALLED, move || bl(), DRAIN_GRACE).await
     });
     blank();
     if let Err(e) = res {
@@ -299,7 +343,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{listen_port, parse_unit_id, run_until_drained};
+    use super::{listen_port, parse_unit_id, run_until_drained, tls_port};
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::sync::Arc;
     use std::time::Duration;
@@ -344,6 +388,14 @@ mod tests {
         assert_eq!(listen_port(Some("0")), 80);
         assert_eq!(listen_port(Some("x")), 80);
         assert_eq!(listen_port(Some("70000")), 80);
+    }
+
+    #[test]
+    fn tls_port_env_parsing() {
+        assert_eq!(tls_port(None), 443);
+        assert_eq!(tls_port(Some("8443")), 8443);
+        assert_eq!(tls_port(Some("0")), 0);
+        assert_eq!(tls_port(Some("x")), 443);
     }
 
     #[test]

@@ -57,7 +57,7 @@ export function Setup({ embedded = false, initial, onDone }: Props) {
       return n;
     });
   };
-  const addr = `http://${d.hostname || unitHost}.local`;
+  const addr = `https://${d.hostname || unitHost}.local`;
   const wifiChanged = embedded && !!toRequest(d, initial).wifi;
 
   async function submit(ev: Event) {

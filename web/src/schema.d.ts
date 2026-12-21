@@ -58,6 +58,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/tokens/tls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a token that may only read, replace or reset the HTTPS certificate (for a
+         *     certificate manager). The secret is returned once. Needs a full token.
+         */
+        post: operations["create_tls_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/tokens/{id}": {
         parameters: {
             query?: never;
@@ -766,6 +786,47 @@ export interface paths {
         put: operations["put_ssh_key"];
         post?: never;
         delete: operations["delete_ssh_key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/tls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The certificate the unit serves on HTTPS. */
+        get: operations["get_tls"];
+        /**
+         * Replace the certificate. Takes effect for new connections at once. The certificate must be
+         *     valid now, match the key and cover at least one name the unit answers to (its hostname,
+         *     `<hostname>.local`, `<hostname>.<search domain>`, `network.allowed_hosts`, its IPs). On any
+         *     failure the old certificate stays.
+         */
+        put: operations["put_tls"];
+        post?: never;
+        /** Go back to a freshly generated self-signed certificate. */
+        delete: operations["delete_tls"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/tls/certificate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The public certificate chain in use, PEM (for a client that must trust a self-signed unit). */
+        get: operations["get_tls_certificate"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2981,6 +3042,11 @@ export interface components {
          * @enum {string}
          */
         SampleRegion: "auto" | "bottom" | "lower_third" | "full";
+        /**
+         * @description What a token may do. `Tls` tokens (for a certificate manager) may only call `/system/tls`.
+         * @enum {string}
+         */
+        Scope: "full" | "tls";
         Settings: {
             /**
              * @default [
@@ -3367,6 +3433,34 @@ export interface components {
             state: components["schemas"]["TimeState"];
             synced: boolean;
         };
+        /** @description Public facts about the certificate in use. */
+        TlsInfo: {
+            /** @description SHA-256 of the leaf certificate (DER), lowercase hex. */
+            fingerprint_sha256: string;
+            issuer: string;
+            /** @description DNS names and IP addresses the leaf certificate covers. */
+            names: string[];
+            /** @description End of validity, RFC 3339 (UTC). */
+            not_after: string;
+            /** @description True while the certificate is the one the unit made itself. */
+            self_signed: boolean;
+        };
+        TlsTokenRequest: {
+            /** @description Label for the token, 1-64 characters */
+            name: string;
+        };
+        TlsTokenResponse: {
+            /** @description Handle for `DELETE /auth/tokens/{id}`. */
+            id: string;
+            /** @description Shown once. 64 hex characters; may call only `/system/tls`. */
+            token: string;
+        };
+        TlsUpload: {
+            /** @description Leaf certificate first, then intermediates (PEM). */
+            fullchain: string;
+            /** @description Private key of the leaf (PEM, PKCS#8, PKCS#1 or SEC1). */
+            key: string;
+        };
         /** @description A paired client as listed by `GET /auth/tokens`. Never carries the token or its hash. */
         TokenInfo: {
             /** Format: int64 */
@@ -3379,6 +3473,8 @@ export interface components {
              */
             last_used_unix?: number | null;
             name: string;
+            /** @description `full` (everything) or `tls` (certificate upload only). */
+            scope: components["schemas"]["Scope"];
         };
         /** @description Firmware under-voltage alarm from the `rpi_volt` hwmon. */
         UnderVoltage: {
@@ -3533,6 +3629,62 @@ export interface operations {
                 };
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_tls_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TlsTokenRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TlsTokenResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Token is scoped to /system/tls */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldError"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5806,6 +5958,159 @@ export interface operations {
             };
             /** @description helper unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_tls: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TlsInfo"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_tls: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TlsUpload"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TlsInfo"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description More than 64 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldError"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_tls: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TlsInfo"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_tls_certificate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-pem-file": string;
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
