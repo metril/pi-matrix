@@ -68,7 +68,7 @@ pending_update() { # <new> [<previous>]
   [ ! -e "$A/pending" ]
   [ "$(readlink "$A/current")" = 1.1.0 ]
   [ "$(logged 'systemctl restart')" -eq 0 ]
-  grep -q '^curl .*http://127.0.0.1:8080/api/v1/health' "$STUB_LOG"
+  grep -q '^curl .*http://127.0.0.1/api/v1/health' "$STUB_LOG"
 }
 
 @test "check_unhealthy_rolls_back" {

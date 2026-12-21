@@ -23,7 +23,7 @@ logged() { grep -c "^$1" "$STUB_LOG" || true; }
   [ "$status" -eq 0 ]
   grep -q '^rauc status mark-good' "$STUB_LOG"
   [ "$(logged 'systemctl is-active')" -eq 1 ]
-  grep -q '^curl .*http://127.0.0.1:8080/api/v1/health' "$STUB_LOG"
+  grep -q '^curl .*http://127.0.0.1/api/v1/health' "$STUB_LOG"
 }
 
 @test "pending_does_not_need_uplink" {

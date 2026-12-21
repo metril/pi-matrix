@@ -191,9 +191,9 @@ mod tests {
 
     #[test]
     fn parses_host_values() {
-        assert_eq!(host_of("Lyssa.local:8080"), "lyssa.local");
-        assert_eq!(host_of("192.168.1.5:8080"), "192.168.1.5");
-        assert_eq!(host_of("[fe80::1]:8080"), "fe80::1");
+        assert_eq!(host_of("Lyssa.local:80"), "lyssa.local");
+        assert_eq!(host_of("192.168.1.5:80"), "192.168.1.5");
+        assert_eq!(host_of("[fe80::1]:80"), "fe80::1");
         assert_eq!(host_of("[::1]"), "::1");
         assert_eq!(host_of("evil.example."), "evil.example");
     }

@@ -24,7 +24,7 @@ fi
 
 healthy() {
   systemctl is-active --quiet pi-matrix.service &&
-    curl -fsS --max-time 5 http://127.0.0.1:8080/api/v1/health >/dev/null
+    curl -fsS --max-time 5 http://127.0.0.1/api/v1/health >/dev/null
 }
 
 start=$(now)

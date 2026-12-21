@@ -51,3 +51,9 @@ async fn unknown_asset_404() {
     let s = start().await;
     assert_eq!(get(&s, "/assets/nope.js").await.status(), 404);
 }
+
+#[tokio::test]
+async fn no_captive_redirect_without_hotspot() {
+    let s = start().await;
+    assert_eq!(get(&s, "/generate_204").await.status(), 404);
+}
