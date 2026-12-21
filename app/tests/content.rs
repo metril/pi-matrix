@@ -385,6 +385,7 @@ async fn library_routes_need_token() {
         ("DELETE", "/notifications"),
         ("DELETE", "/notifications/1"),
         ("GET", "/preview"),
+        ("GET", "/preview/stream"),
         ("POST", "/preview"),
         ("GET", "/system/backup"),
         ("POST", "/system/restore"),
@@ -1175,4 +1176,170 @@ async fn display_pause_holds_reports_and_still_steps() {
     s.state.frame_inputs();
     let st = get_json(&s, &t, "/state").await;
     assert_eq!(st["display"]["paused"], false);
+}
+
+// ---- GET /preview/stream ----
+
+async fn open_stream(s: &Srv, t: &str, q: &str) -> reqwest::Response {
+    s.http
+        .get(s.url(&format!("/preview/stream{q}")))
+        .bearer_auth(t)
+        .send()
+        .await
+        .unwrap()
+}
+
+/// Reads one multipart part: (content-type, body).
+async fn next_part(
+    r: &mut reqwest::Response,
+    buf: &mut Vec<u8>,
+    wait: Duration,
+) -> Option<(String, Vec<u8>)> {
+    fn find(h: &[u8], n: &[u8]) -> Option<usize> {
+        h.windows(n.len()).position(|w| w == n)
+    }
+    loop {
+        if let Some(end) = find(buf, b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&buf[..end]).to_string();
+            let len: usize = head
+                .lines()
+                .find_map(|l| l.strip_prefix("Content-Length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let ct = head
+                .lines()
+                .find_map(|l| l.strip_prefix("Content-Type: "))
+                .unwrap()
+                .to_string();
+            if buf.len() >= end + 4 + len + 2 {
+                let body = buf[end + 4..end + 4 + len].to_vec();
+                buf.drain(..end + 4 + len + 2);
+                return Some((ct, body));
+            }
+        }
+        match tokio::time::timeout(wait, r.chunk()).await {
+            Ok(Ok(Some(c))) => buf.extend_from_slice(&c),
+            _ => return None,
+        }
+    }
+}
+
+fn fast_timing() {
+    pi_matrix::api::set_stream_timing(Duration::from_millis(20), Duration::from_millis(700));
+}
+
+fn lit_frame(v: u8) -> pi_matrix::render::Frame {
+    let mut f = pi_matrix::render::Frame::blank();
+    f.px[0] = [v, 0, 0];
+    f
+}
+
+#[tokio::test]
+async fn stream_validation_and_auth() {
+    let s = start().await;
+    let t = s.token().await;
+    for q in ["?scale=9", "?scale=0", "?format=gif"] {
+        assert_eq!(open_stream(&s, &t, q).await.status(), 422, "{q}");
+    }
+    let r = s.http.get(s.url("/preview/stream")).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+}
+
+#[tokio::test]
+async fn stream_formats_and_scale() {
+    fast_timing();
+    let s = start().await;
+    let t = s.token().await;
+    let mut r = open_stream(&s, &t, "").await;
+    assert_eq!(
+        r.headers()["content-type"],
+        "multipart/x-mixed-replace; boundary=frame"
+    );
+    let mut buf = vec![];
+    let (ct, body) = next_part(&mut r, &mut buf, Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(ct, "image/jpeg");
+    let img = image::load_from_memory_with_format(&body, image::ImageFormat::Jpeg).unwrap();
+    assert_eq!((img.width(), img.height()), (512, 256));
+    let mut r = open_stream(&s, &t, "?format=png&scale=1").await;
+    let mut buf = vec![];
+    let (ct, body) = next_part(&mut r, &mut buf, Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(ct, "image/png");
+    assert_eq!(decode_png(&body).dimensions(), (128, 64));
+}
+
+#[tokio::test]
+async fn stream_sends_only_changes_then_heartbeat() {
+    fast_timing();
+    let s = start().await;
+    let t = s.token().await;
+    let mut r = open_stream(&s, &t, "?format=png&scale=1").await;
+    let mut buf = vec![];
+    next_part(&mut r, &mut buf, Duration::from_secs(2))
+        .await
+        .unwrap();
+    // Identical frames: ticks happen but nothing is sent before the heartbeat.
+    for _ in 0..3 {
+        s.state.publish_frame(&pi_matrix::render::Frame::blank());
+    }
+    assert!(next_part(&mut r, &mut buf, Duration::from_millis(400))
+        .await
+        .is_none());
+    // Heartbeat re-sends the same image.
+    let (_, hb) = next_part(&mut r, &mut buf, Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(decode_png(&hb).get_pixel(0, 0).0, [0, 0, 0]);
+    // A changed frame is sent promptly.
+    s.state.publish_frame(&lit_frame(200));
+    let (_, p) = next_part(&mut r, &mut buf, Duration::from_millis(500))
+        .await
+        .unwrap();
+    assert_eq!(decode_png(&p).get_pixel(0, 0).0[0], 200);
+}
+
+#[tokio::test]
+async fn stream_503_over_cap() {
+    let s = start().await;
+    let t = s.token().await;
+    let mut open = vec![];
+    for _ in 0..4 {
+        let r = open_stream(&s, &t, "").await;
+        assert_eq!(r.status(), 200);
+        open.push(r);
+    }
+    assert_eq!(open_stream(&s, &t, "").await.status(), 503);
+    open.pop();
+    // Slot frees once the dropped connection is noticed.
+    let mut ok = false;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if open_stream(&s, &t, "").await.status() == 200 {
+            ok = true;
+            break;
+        }
+    }
+    assert!(ok);
+}
+
+#[tokio::test]
+async fn stream_ends_on_shutdown() {
+    fast_timing();
+    let s = start().await;
+    let t = s.token().await;
+    let mut r = open_stream(&s, &t, "?scale=1").await;
+    let mut buf = vec![];
+    next_part(&mut r, &mut buf, Duration::from_secs(2))
+        .await
+        .unwrap();
+    s.state.shutdown();
+    let end = tokio::time::timeout(Duration::from_secs(2), async {
+        while r.chunk().await.ok().flatten().is_some() {}
+    })
+    .await;
+    assert!(end.is_ok(), "stream still open after shutdown");
 }
