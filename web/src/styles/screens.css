@@ -44,7 +44,8 @@
 .mtile{display:flex;flex-direction:column;gap:4px;padding:6px;border-radius:10px}.mtile.sel{outline:2px solid var(--accent)}
 .unsaved{position:sticky;bottom:72px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)}.unsaved span{flex:1 1 120px;font-weight:500}
 .libed{margin-top:16px}.has-id .libl{display:none}
-@media (min-width:960px){.libgrid.has-id{display:grid;grid-template-columns:5fr 7fr;gap:32px;align-items:start}.has-id .libl{display:block}.libed{margin-top:0}.unsaved{bottom:16px}}
+@media (min-width:960px){.libgrid.has-id{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:32px;align-items:start}.has-id .libl{display:block}.libed{margin-top:0}.unsaved{bottom:16px}}
+.libl .lbl>span:not(.nl),.plitem .lbl>span{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .unsaved.flash{outline:2px solid var(--warn);outline-offset:2px}
 .plitem{gap:8px}.plitem .lbl{min-width:0;flex:1}.plitem .inp.num{width:72px;flex:none}.plitem .thumbw{width:64px}
 .lhead.sec{font:var(--t-small);color:var(--text-2);margin:16px 0 8px}.lhead.sec .num{margin-left:auto}
@@ -102,3 +103,10 @@ textarea.inp.mono{font-size:13px}
 .group.fold summary.gh{cursor:pointer;margin:0}.group.fold details[open]>summary.gh{margin-bottom:8px}
 @media (min-width:960px){.lwprev{position:sticky;top:0;z-index:2;background:var(--surface);padding:4px 0}}
 .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.trw{flex:none}.tr-c{width:36px;height:36px;border-radius:50%;background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent-text);display:grid;place-items:center}
+.rowbtn.pick:hover{background:color-mix(in srgb,var(--surface) 92%,var(--text) 8%)}.rowbtn.pick:active{background:color-mix(in srgb,var(--surface) 84%,var(--text) 16%)}
+.row .lbl .l1{display:flex;align-items:center;gap:8px;min-width:0}.l1>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.rowbtn .sec{margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slot{display:flex;align-items:center;justify-content:center;flex:none}.slot.sp{width:80px}.slot.sh{width:36px}
+.nl{display:flex;align-items:center;gap:8px;min-width:0}.nl>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lw-dim{opacity:.45;pointer-events:none}.lw-act{margin-bottom:0}.modehelp{margin-bottom:0}

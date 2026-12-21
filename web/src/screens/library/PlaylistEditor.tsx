@@ -1,6 +1,6 @@
 import { useContext, useState } from 'preact/hooks';
 import { client } from '../../lib/api';
-import { Button, Group, TextField } from '../../components/controls';
+import { Button, Group, Row, TextField, Toggle } from '../../components/controls';
 import { ConfirmInline } from '../../components/ConfirmInline';
 import { LedPreview } from '../../components/LedPreview';
 import { Sheet } from '../../components/Sheet';
@@ -11,17 +11,19 @@ import { DURATION, moveItem, NAME_MAX, sameJson, uniqueId, type FieldError, type
 import { nameMaps, patchPlaylists, useLibrary } from '../../lib/library';
 import { putPanel } from '../../lib/panel';
 import { href } from '../../lib/router';
-import { AppCtx, fieldMsg, unmatchedMsg, useApp, useUnitName } from '../../lib/store';
+import { AppCtx, fieldMsg, unmatchedMsg, useUnitName } from '../../lib/store';
 
 const list = href({ name: 'library', tab: 'playlists' });
-const FIELDS = ['id', 'name', 'items'];
+const FIELDS = ['id', 'name', 'items', 'ha'];
+/** Built-in Living Window playlist ids; a saved playlist must not take one. */
+const RESERVED = ['lw-auto', 'lw-home', 'lw-night', 'lw-laundry', 'lw-ride'];
 
-type FP = { saved: Playlist | null; pages: Page[]; existing: string[]; limit: number; onSaved: () => void; onClose: () => void };
-export function PlaylistForm({ saved: saved0, pages, existing, limit, onSaved, onClose }: FP) {
+type FP = { saved: Playlist | null; pages: Page[]; existing: string[]; onSaved: () => void; onClose: () => void };
+export function PlaylistForm({ saved: saved0, pages, existing, onSaved, onClose }: FP) {
   const st = useContext(AppCtx);
   const unit = useUnitName();
   const [saved, setSaved] = useState(saved0);
-  const base: Playlist = saved ?? { id: 'new', name: '', items: [] };
+  const base: Playlist = saved ?? { id: 'new', name: '', items: [], ha: false };
   const [draft, setDraft] = useState<Playlist>(base);
   const [err, setErr] = useState<FieldError | null>(null);
   const [busy, setBusy] = useState('');
@@ -32,21 +34,20 @@ export function PlaylistForm({ saved: saved0, pages, existing, limit, onSaved, o
   const e = (k: string) => (err ? fieldMsg(err, k) : undefined);
   const edit = (p: Partial<Playlist>) => { setDraft({ ...draft, ...p }); setErr(null); };
   const setDur = (i: number, v: string) => edit({ items: draft.items.map((it, j) => (j === i ? { ...it, duration_s: v === '' ? null : Number(v) } : it)) });
-  const room = limit - draft.items.length;
 
   function add() {
-    edit({ items: [...draft.items, ...sel.slice(0, Math.max(0, room)).map((page) => ({ page, duration_s: null }))] });
+    edit({ items: [...draft.items, ...sel.map((page) => ({ page, duration_s: null }))] });
     setSel([]); setOpen(false);
   }
 
   async function save() {
     const name = draft.name.trim();
     if (!name) return setErr({ field: 'name', message: 'Enter a name.' });
-    if (draft.items.length > limit) return setErr({ field: 'items', message: `At most ${limit} pages.` });
+    if (draft.items.length === 0) return setErr({ field: 'items', message: 'Add at least one page.' });
     if (draft.items.some((i) => i.duration_s != null && (!Number.isInteger(i.duration_s) || i.duration_s < DURATION.min || i.duration_s > DURATION.max))) {
       return setErr({ field: 'items', message: `Seconds must be ${DURATION.min}-${DURATION.max}.` });
     }
-    const pl: Playlist = { ...draft, name, id: saved ? saved.id : uniqueId(name, [...existing, 'new']) };
+    const pl: Playlist = { ...draft, name, id: saved ? saved.id : uniqueId(name, [...existing, ...RESERVED, 'new']) };
     setBusy('save');
     const r = await client.PUT('/playlists/{id}', { params: { path: { id: pl.id } }, body: pl }).catch(() => null);
     setBusy('');
@@ -82,7 +83,12 @@ export function PlaylistForm({ saved: saved0, pages, existing, limit, onSaved, o
           {saved && <p class="help">Id: {saved.id}</p>}
         </div>
       </Group>
-      <h2 class="lhead sec">Pages <span class="num">{draft.items.length} of {limit}</span></h2>
+      <Group>
+        <Row label="Show in Home Assistant" secondary="Lists this playlist in Home Assistant's playlist select. Off keeps it web-only.">
+          <Toggle label="Show in Home Assistant" checked={draft.ha ?? true} onChange={(ha) => edit({ ha })} />
+        </Row>
+      </Group>
+      <h2 class="lhead sec">Pages</h2>
       <Group>
         {draft.items.length === 0 && <p class="help pad">No pages in this playlist yet.</p>}
         {draft.items.map((it, i) => {
@@ -114,7 +120,7 @@ export function PlaylistForm({ saved: saved0, pages, existing, limit, onSaved, o
       <div class="pad">
         {err && e('items') && <p class="errmsg">{e('items')}</p>}
         <p class="help">Blank seconds use the page's own duration.</p>
-        <Button class="mt12" icon={<IconPlus />} disabled={room <= 0} reason={`Page limit reached (${limit}).`} onClick={() => setOpen(true)}>Add page</Button>
+        <Button class="mt12" icon={<IconPlus />} onClick={() => setOpen(true)}>Add page</Button>
         {err && unmatchedMsg(err, FIELDS) && <p class="errmsg">{unmatchedMsg(err, FIELDS)}</p>}
         <Button kind="primary" block class="mt12" busy={busy === 'save'} disabled={!dirty} onClick={save}>Save</Button>
         {!dirty && <p class="help">No changes</p>}
@@ -128,7 +134,7 @@ export function PlaylistForm({ saved: saved0, pages, existing, limit, onSaved, o
             const on = sel.includes(p.id);
             return (
               <label key={p.id} class="row">
-                <input type="checkbox" checked={on} disabled={!on && sel.length >= room} onChange={() => setSel(on ? sel.filter((x) => x !== p.id) : [...sel, p.id])} />
+                <input type="checkbox" checked={on} onChange={() => setSel(on ? sel.filter((x) => x !== p.id) : [...sel, p.id])} />
                 <span class="lbl">{p.name}</span>
               </label>
             );
@@ -149,9 +155,8 @@ export function PlaylistForm({ saved: saved0, pages, existing, limit, onSaved, o
 
 export function PlaylistEditor({ id }: { id: string }) {
   const lib = useLibrary(['pages', 'playlists']);
-  const limit = useApp((s) => s.caps?.limits.playlist_items ?? 32);
   if (!lib.pages || !lib.playlists) return lib.error ? <p class="help">Couldn't load playlists. <button type="button" class="btn ghost" onClick={lib.reload}>Retry</button></p> : <Skeleton rows={4} />;
   const cur = id === 'new' ? null : lib.playlists.find((p) => p.id === id);
   if (cur === undefined) return <p class="help">Playlist not found. <a href={list}>Back to playlists</a></p>;
-  return <PlaylistForm key={id} saved={cur} pages={lib.pages} existing={lib.playlists.map((p) => p.id)} limit={limit} onSaved={lib.reload} onClose={() => { location.hash = list; }} />;
+  return <PlaylistForm key={id} saved={cur} pages={lib.pages} existing={lib.playlists.map((p) => p.id)} onSaved={lib.reload} onClose={() => { location.hash = list; }} />;
 }

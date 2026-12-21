@@ -1,10 +1,12 @@
-import { useContext, useState } from 'preact/hooks';
-import { IconBolt, IconFan, IconThermometer, IconWarning } from '../icons';
+import { useContext, useEffect, useRef, useState } from 'preact/hooks';
+import { IconBolt, IconChevr, IconFan, IconThermometer, IconWarning } from '../icons';
 import { Button, FoldRow, Group, Row, SegField, Select, Slider, Toggle } from '../components/controls';
 import { Transport } from '../components/Transport';
 import { ColourPicker } from '../components/ColourPicker';
 import { LedPreview } from '../components/LedPreview';
 import { Skeleton, SourceChip } from '../components/misc';
+import { lwMode, lwModeName } from '../components/LwMode';
+import { nice } from './lw/Status';
 import { fmtAmps, fmtPct, fmtTemp, stripPct, stripRaw, TS } from '../lib/format';
 import { nameMaps, useLibrary } from '../lib/library';
 import { putPanel, putStrip } from '../lib/panel';
@@ -23,6 +25,44 @@ export const adjustBody = (delta_minutes: number) => ({ on: true, delta_minutes 
 export const pauseBody = (on: boolean, minutes: number) => (on && minutes ? { on, minutes } : { on });
 
 type Disp = components['schemas']['DisplayStatus'];
+/** `POST /display/step` body: under a Living Window mode Previous/Next move the scene. */
+export const stepBody = (direction: 'prev' | 'next', d: Disp) => ({ direction, ...(isLw(d) ? { target: 'scene' as const } : {}) });
+export const isLw = (d: Disp) => d.source === 'playlist' && !!d.playlist?.startsWith('lw-');
+const KIND: Record<string, string> = { solid: 'Colour', text: 'Text', test_pattern: 'Test pattern', blank: 'Blank' };
+
+/** Two-line label of what the panels show. `left`: whole seconds left of the playlist item. */
+export function nowLabel(d: Disp, names: { pages: Record<string, string>; playlists: Record<string, string> }, scene: string | undefined, kind: string | undefined, left: number | null): { name: string; sub: string } {
+  switch (d.source) {
+    case 'notification': return { name: 'Message', sub: d.queued > 0 ? `${d.queued} more waiting` : 'Showing now' };
+    case 'override': return { name: 'Override', sub: 'Temporary display' };
+    case 'page': return { name: names.pages[d.page ?? ''] ?? d.page ?? 'Page', sub: 'Single page' };
+    case 'content': return { name: 'Custom content', sub: KIND[kind ?? ''] ?? 'Fixed content' };
+    case 'playlist': {
+      const mode = lwMode(d.playlist);
+      if (mode) return { name: scene ? nice(scene) : 'Living Window', sub: `${lwModeName(mode)} mode` };
+      const page = d.page ? names.pages[d.page] ?? d.page : null;
+      const parts = [page, d.page_count ? `${(d.page_index ?? 0) + 1} of ${d.page_count}` : null, left != null ? `${left}${TS}s left` : null].filter(Boolean);
+      return { name: names.playlists[d.playlist ?? ''] ?? d.playlist ?? 'Playlist', sub: parts.length ? parts.join(' \u00b7 ') : 'Nothing to show' };
+    }
+  }
+}
+
+/** Seconds left of the playlist item: counts down from when the status arrived, frozen while paused. */
+function useItemLeft(d: Disp | undefined): number | null {
+  const at = useRef<{ d: Disp | undefined; t: number }>({ d, t: Date.now() });
+  if (at.current.d !== d) at.current = { d, t: Date.now() };
+  const [, tick] = useState(0);
+  const ms = d?.item_remaining_ms;
+  const run = ms != null && !d?.paused;
+  useEffect(() => {
+    if (!run) return;
+    const id = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(id);
+  }, [run, d]);
+  if (ms == null) return null;
+  return Math.max(0, Math.ceil((ms - (run ? Date.now() - at.current.t : 0)) / 1000));
+}
+
 export const canStep = (d: Disp) => d.source === 'notification' || (d.source !== 'override' && ((d.page_count ?? 0) > 1 || !!d.playlist?.startsWith('lw-')));
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -42,6 +82,7 @@ export function Now() {
   const [busy, run] = useBusy();
   const [msg, setMsg] = useState('');
   useLibrary(['pages', 'playlists']);
+  const left = useItemLeft(full?.display);
 
   if (!full) {
     if (conn === 'down') {
@@ -59,17 +100,12 @@ export function Now() {
   const { panel, strip, display, power, power_settings: ps, stats, fans } = full;
   const names = nameMaps();
   const draw = power.estimate.panel_a.reduce((a, b) => a + b, 0) + power.estimate.strip_a + ps.pi_reserve_a;
-  const shown =
-    display.source === 'page' ? names.pages[display.page ?? ''] ?? display.page
-    : display.source === 'playlist' ? names.playlists[display.playlist ?? ''] ?? display.playlist
-    : display.source === 'notification' ? 'Message'
-    : display.source === 'content' ? 'Custom content'
-    : 'Override';
+  const label = nowLabel(display, names, full.lw?.scene, panel.content.type, left);
   const send = async (go: () => Promise<{ data?: unknown; response: Response }>) => {
     setMsg('');
     try { const r = await go(); if (!r.data) setMsg(r.response.status === 409 ? 'Nothing to step.' : errorText('generic', r.response.status, name)); } catch { setMsg(errorText('generic', 'network', name)); }
   };
-  const step = (direction: 'prev' | 'next') => run(direction, () => send(() => client.POST('/display/step', { body: { direction } })));
+  const step = (direction: 'prev' | 'next') => run(direction, () => send(() => client.POST('/display/step', { body: stepBody(direction, display) })));
   const paused = !!display.paused;
   const stepable = canStep(display);
   const effects = (caps?.strip_effects ?? ['solid']).map((e) => [e, cap(e)] as [string, string]);
@@ -83,9 +119,12 @@ export function Now() {
       <div class="nowl">
         <LedPreview src={{ mode: 'live' }} names={{ ...names.pages, ...names.playlists }} />
         <Group>
-          <button type="button" class="row rowbtn" aria-label={`Change what the panels show. Now showing ${shown}`} onClick={() => setSheet(true)}>
-            <span class="lbl"><span><SourceChip source={display.source} /> <span>{shown}</span></span></span>
-            <span class="btn sec" aria-hidden="true">Change</span>
+          <button type="button" class="row rowbtn pick" aria-label={`Choose what's shown. Now: ${label.name}, ${label.sub}`} onClick={() => setSheet(true)}>
+            <span class="lbl">
+              <span class="l1"><SourceChip source={display.source} lw={isLw(display)} /><span>{label.name}</span></span>
+              <span class="sec">{label.sub}</span>
+            </span>
+            <span class="trw tr-c" aria-hidden="true"><IconChevr size={22} /></span>
           </button>
           <Transport paused={paused} until={display.paused_until} stepable={stepable} busy={busy} onStep={step}
             onAdjust={(d, key) => run(key, () => send(() => client.POST('/display/pause', { body: adjustBody(d) })))}

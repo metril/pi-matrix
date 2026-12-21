@@ -110,7 +110,9 @@ impl From<LibError> for ApiError {
             LibError::Invalid(f) => ApiError::Field(f),
             LibError::NotFound => ApiError::Status(StatusCode::NOT_FOUND),
             LibError::InUse(r) => ApiError::InUse(r),
-            LibError::Full => ApiError::Full,
+            LibError::Full => {
+                ApiError::StatusMsg(StatusCode::INSUFFICIENT_STORAGE, "library full".into())
+            }
             LibError::Io(m) => ApiError::Server(m),
         }
     }
@@ -226,7 +228,7 @@ impl Modify for Security {
         auth::PairRequest, auth::PairResponse, auth::TokenInfo, auth::Scope, auth::TlsTokenRequest, auth::TlsTokenResponse, auth::ChallengeResponse, tls::TlsUpload, crate::tls::TlsInfo,
         InUse, routes::Limits, routes::MediaUsage,
         crate::library::Page, crate::library::PageKind, crate::library::PageData,
-        crate::library::Playlist, crate::library::PlaylistItem, crate::media::MediaInfo,
+        crate::library::Playlist, library::PlaylistIn, crate::library::PlaylistItem, crate::media::MediaInfo,
         crate::display::Notification, crate::display::NotificationInfo, notify::Queued,
         display::StepReq, display::PauseReq, crate::state::StepAck, crate::state::StepTarget, crate::display::StepDir,
         crate::models::Settings,

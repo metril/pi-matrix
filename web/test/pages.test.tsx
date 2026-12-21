@@ -27,15 +27,15 @@ test('new page cannot show now', () => {
   expect(form(emptyPage('text'), true)).not.toContain('Show now');
 });
 
-test('page limit disables New with helper', () => {
-  const pages = Array.from({ length: 32 }, (_, i) => ({ ...emptyPage('text'), id: `p${i}` }));
-  const h = wrap(<PagesView pages={pages} limit={32} error={false} onRetry={() => {}} />);
-  expect(h).toContain('32 of 32 pages');
-  expect(h).toContain('Page limit reached (32). Delete one to add another.');
-  expect(h).toMatch(/<button[^>]*disabled[^>]*>[^<]*(<[^>]*>)*New page/);
+test('no count in the header and New stays enabled', () => {
+  const pages = Array.from({ length: 150 }, (_, i) => ({ ...emptyPage('text'), id: `p${i}` }));
+  const h = wrap(<PagesView pages={pages} error={false} onRetry={() => {}} />);
+  expect(h).toContain('<h1 class="title">Pages</h1>');
+  expect(h).not.toMatch(/ of \d+ pages/);
+  expect(h).toContain('class="btn pri"');
 });
 
 test('empty and error copy', () => {
-  expect(wrap(<PagesView pages={[]} limit={32} error={false} onRetry={() => {}} />)).toContain('No pages yet. Pages are screens the panels rotate through: text, values, clocks, graphs.');
-  expect(wrap(<PagesView pages={null} limit={32} error onRetry={() => {}} />)).toContain("Couldn't load pages.");
+  expect(wrap(<PagesView pages={[]} error={false} onRetry={() => {}} />)).toContain('No pages yet. Pages are screens the panels rotate through: text, values, clocks, graphs.');
+  expect(wrap(<PagesView pages={null} error onRetry={() => {}} />)).toContain("Couldn't load pages.");
 });

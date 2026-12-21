@@ -132,18 +132,16 @@ export function Transport({ paused, until, stepable, busy, onPause, onAdjust, on
         {stepBtn('next')}
       </div>
       <div class="lower">
-        {!paused ? <p class="hint">{hint(usual)}</p> : (
-          <div class="adjw">
-            <div class="pill" role="group" aria-label="Pause time left">
-              <button type="button" class="sb" aria-label={lessOff ? lessWhy : '15 minutes less'} title={lessOff ? lessWhy : '15 minutes less'} aria-disabled={lessOff} onClick={() => !lessOff && busy !== 'less' && nudge(-1)}><IconMinus size={18} /><span>15m</span></button>
-              <button type="button" class="mid" ref={mid} aria-haspopup="menu" aria-expanded={!!open} title="Choose a length" onClick={() => (open ? close(true) : openMenu())} onKeyDown={(e) => { if (e.key === 'ArrowDown') { e.preventDefault(); openMenu(); } }}>
-                <span role="timer" aria-live="off">{noLim ? 'No limit' : `${fmtLeft(left)} left`}</span><IconChevd size={16} />
-              </button>
-              <button type="button" class="sb" aria-label={moreOff ? moreWhy : '15 minutes more'} title={moreOff ? moreWhy : '15 minutes more'} aria-disabled={moreOff} onClick={() => !moreOff && busy !== 'more' && nudge(1)}><IconPlus size={18} /><span>15m</span></button>
-            </div>
-            <p class="sub" role="status">Paused</p>
+        <div class="adjw">
+          <div class="pill" role="group" aria-label="Pause time left" style={paused ? undefined : { visibility: 'hidden' }}>
+            <button type="button" class="sb" aria-label={lessOff ? lessWhy : '15 minutes less'} title={lessOff ? lessWhy : '15 minutes less'} aria-disabled={lessOff} onClick={() => !lessOff && busy !== 'less' && nudge(-1)}><IconMinus size={18} /><span>15m</span></button>
+            <button type="button" class="mid" ref={mid} aria-haspopup="menu" aria-expanded={!!open} title="Choose a length" onClick={() => (open ? close(true) : openMenu())} onKeyDown={(e) => { if (e.key === 'ArrowDown') { e.preventDefault(); openMenu(); } }}>
+              <span role="timer" aria-live="off">{noLim ? 'No limit' : `${fmtLeft(left)} left`}</span><IconChevd size={16} />
+            </button>
+            <button type="button" class="sb" aria-label={moreOff ? moreWhy : '15 minutes more'} title={moreOff ? moreWhy : '15 minutes more'} aria-disabled={moreOff} onClick={() => !moreOff && busy !== 'more' && nudge(1)}><IconPlus size={18} /><span>15m</span></button>
           </div>
-        )}
+          <p class="sub" role="status">{paused ? 'Paused' : hint(usual)}</p>
+        </div>
       </div>
       {open && paused && (
         <div class="menu" ref={menu} role="menu" aria-label="Pause length" style={{ left: open.x, top: open.y }} onKeyDown={menuKey}>

@@ -1112,9 +1112,21 @@ impl AppState {
         d.hold_tick(now);
         (st.paused, st.paused_until) = d.held(now, utc_now_s());
         let mut l = lock(&self.live);
-        if l.display != st {
+        // The countdown alone is not an event; GET /state and the next change carry the fresh value.
+        let mut same = l.display.clone();
+        same.item_remaining_ms = st.item_remaining_ms;
+        // A rise means the item restarted (a single-item playlist repeats, or the same item was
+        // re-selected), which clients would otherwise never learn of.
+        // Jitter in the countdown must not count: require a real jump.
+        let restarted = match (st.item_remaining_ms, l.display.item_remaining_ms) {
+            (Some(new), Some(old)) => new > old.saturating_add(500),
+            _ => false,
+        };
+        if same != st || restarted {
             l.display = st.clone();
             self.publish(Event::Display(st));
+        } else {
+            l.display.item_remaining_ms = st.item_remaining_ms;
         }
     }
 
@@ -2504,6 +2516,49 @@ mod tests {
             duration_s: 30,
             urgent: false,
         }
+    }
+
+    #[test]
+    fn display_event_when_item_restarts() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let sub = s.subscribe();
+        sub.recv_timeout(T);
+        let st = |ms| DisplayStatus {
+            source: Source::Playlist,
+            page: Some("a".into()),
+            playlist: Some("l".into()),
+            item_remaining_ms: Some(ms),
+            ..DisplayStatus::idle()
+        };
+        s.set_display_status(st(2000));
+        assert!(matches!(sub.recv_timeout(T), Some(Event::Display(_))));
+        s.set_display_status(st(1000));
+        assert!(sub.try_iter().next().is_none());
+        s.set_display_status(st(2000));
+        assert!(matches!(
+            sub.recv_timeout(T),
+            Some(Event::Display(d)) if d.item_remaining_ms == Some(2000)
+        ));
+    }
+
+    #[test]
+    fn display_no_event_for_small_rise() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let sub = s.subscribe();
+        sub.recv_timeout(T);
+        let st = |ms| DisplayStatus {
+            source: Source::Playlist,
+            page: Some("a".into()),
+            playlist: Some("l".into()),
+            item_remaining_ms: Some(ms),
+            ..DisplayStatus::idle()
+        };
+        s.set_display_status(st(2000));
+        assert!(matches!(sub.recv_timeout(T), Some(Event::Display(_))));
+        s.set_display_status(st(2001));
+        assert!(sub.try_iter().next().is_none());
     }
 
     #[test]

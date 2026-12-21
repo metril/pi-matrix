@@ -48,11 +48,6 @@ pub struct PanelSize {
 #[derive(Serialize, ToSchema)]
 pub struct Limits {
     pub upload_bytes: u64,
-    pub media_items: u32,
-    pub media_bytes: u64,
-    pub pages: u32,
-    pub playlists: u32,
-    pub playlist_items: u32,
     pub notifications: u32,
 }
 
@@ -60,6 +55,10 @@ pub struct Limits {
 pub struct MediaUsage {
     pub items: u32,
     pub bytes: u64,
+    /// Bytes still available for uploads (free space on the data volume minus the reserve
+    /// that uploads leave unused, never negative); absent if unreadable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<u64>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -83,21 +82,19 @@ pub struct Capabilities {
 #[utoipa::path(get, path = "/capabilities", tag = "state", security(("bearer" = [])),
     responses((status = 200, body = Capabilities), (status = 401, body = ErrorBody)))]
 pub async fn capabilities(State(c): State<Shared>) -> Json<Capabilities> {
-    let quota = crate::media::Quota::default();
     let (items, bytes) = c.state.media.usage();
     let lw_on = c.state.settings.get().living_window.enabled;
     Json(Capabilities {
         page_types: crate::library::PAGE_TYPES.map(String::from).into(),
         limits: Limits {
             upload_bytes: crate::media::MAX_UPLOAD as u64,
-            media_items: quota.items as u32,
-            media_bytes: quota.bytes,
-            pages: crate::library::MAX_PAGES as u32,
-            playlists: crate::library::MAX_PLAYLISTS as u32,
-            playlist_items: crate::library::MAX_ITEMS as u32,
             notifications: crate::display::MAX_QUEUE as u32,
         },
-        media_used: MediaUsage { items, bytes },
+        media_used: MediaUsage {
+            items,
+            bytes,
+            free_bytes: c.state.media.usable_free_bytes(),
+        },
         content_types: CONTENT_TYPES.map(String::from).into(),
         strip_effects: STRIP_EFFECTS
             .iter()

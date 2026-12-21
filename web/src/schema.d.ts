@@ -962,6 +962,13 @@ export interface components {
             temp_c: number;
         };
         DisplayStatus: {
+            /**
+             * Format: int32
+             * @description Milliseconds left of the current playlist item, as of this status (frozen while paused).
+             *     Only playlists report it. It is not republished as it counts down: clients count on from
+             *     the moment the status arrived, and a new status comes with every page change or pause change.
+             */
+            item_remaining_ms?: number | null;
             /** Format: int64 */
             notification?: number | null;
             page?: string | null;
@@ -1155,18 +1162,8 @@ export interface components {
             target: components["schemas"]["UpdateTarget"];
         };
         Limits: {
-            /** Format: int64 */
-            media_bytes: number;
-            /** Format: int32 */
-            media_items: number;
             /** Format: int32 */
             notifications: number;
-            /** Format: int32 */
-            pages: number;
-            /** Format: int32 */
-            playlist_items: number;
-            /** Format: int32 */
-            playlists: number;
             /** Format: int64 */
             upload_bytes: number;
         };
@@ -2698,6 +2695,12 @@ export interface components {
         MediaUsage: {
             /** Format: int64 */
             bytes: number;
+            /**
+             * Format: int64
+             * @description Bytes still available for uploads (free space on the data volume minus the reserve
+             *     that uploads leave unused, never negative); absent if unreadable.
+             */
+            free_bytes?: number | null;
             /** Format: int32 */
             items: number;
         };
@@ -2932,6 +2935,19 @@ export interface components {
             on: boolean;
         };
         Playlist: {
+            /** @description Listed in Home Assistant's playlist select. Playlists saved before this field existed count as shown. */
+            ha?: boolean;
+            id: string;
+            items: components["schemas"]["PlaylistItem"][];
+            name: string;
+        };
+        /** @description Playlist as sent to `PUT /playlists/{id}`. */
+        PlaylistIn: {
+            /**
+             * @description Listed in Home Assistant's playlist select. Absent: an existing playlist keeps its
+             *     value and a new one is listed.
+             */
+            ha?: boolean | null;
             id: string;
             items: components["schemas"]["PlaylistItem"][];
             name: string;
@@ -4486,7 +4502,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Media quota full */
+            /** @description Not enough free space */
             507: {
                 headers: {
                     [name: string]: unknown;
@@ -4838,7 +4854,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Page limit reached */
+            /** @description Library full */
             507: {
                 headers: {
                     [name: string]: unknown;
@@ -5121,7 +5137,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Playlist"];
+                "application/json": components["schemas"]["PlaylistIn"];
             };
         };
         responses: {
@@ -5167,7 +5183,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Playlist limit reached */
+            /** @description Library full */
             507: {
                 headers: {
                     [name: string]: unknown;
@@ -5750,7 +5766,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        /** @description A tar from GET /system/backup, or a legacy (format 1) JSON backup; at most 80 MiB */
+        /** @description A tar from GET /system/backup, or a legacy (format 1) JSON backup; at most 128 MiB */
         requestBody: {
             content: {
                 "application/x-tar": number[];
@@ -5772,7 +5788,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Over 80 MiB */
+            /** @description Over 128 MiB, or the restored media exceed the 128 MiB cap */
             413: {
                 headers: {
                     [name: string]: unknown;
