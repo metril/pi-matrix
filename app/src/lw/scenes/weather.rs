@@ -88,8 +88,20 @@ pub fn temp_color(tc: f64) -> Rgb {
     }
 }
 
+/// Worlds with bright patterns: no caption backing rect, and a 1px edge around the unoutlined hi/lo.
+const SOFT_DIM: [&str; 4] = ["coral", "tide", "flow", "lamp"];
+/// Darkening of the background pixels touching a hi/lo glyph (brightness 0.45).
+const HL_EDGE: f64 = 0.55;
+
 /// REF `drawOverlay`. With `ov` the real clock, temperature and caption replace the REF mock.
-pub fn draw_overlay(cv: &mut Canvas, o: &WorldOpts, k: &ClockCfg, t: f64, ov: Option<&Overlay>) {
+pub fn draw_overlay(
+    cv: &mut Canvas,
+    world: &str,
+    o: &WorldOpts,
+    k: &ClockCfg,
+    t: f64,
+    ov: Option<&Overlay>,
+) {
     let (hh, mm, dt) = tod_clock(o.tod);
     let (wt, (h, l)) = wx_table(o.wx);
     let (hh, mm, ss) = match ov {
@@ -101,27 +113,9 @@ pub fn draw_overlay(cv: &mut Canvas, o: &WorldOpts, k: &ClockCfg, t: f64, ov: Op
         Some(v) => v.caption.as_str(),
         None => caption(o),
     };
-    let black = p::VOID;
-    cv.rect(
-        2.0,
-        55.0,
-        measure(FontId::Mote, cap, 1) as i32 + 4,
-        9,
-        black,
-        0.38,
-    );
-    let co = ClockOpts {
-        fx: TextOpts {
-            outline: Some(black),
-            ..TextOpts::default()
-        },
-        since,
-        ..ClockOpts::default()
-    };
-    draw_clock(cv, 4.0, 4.0, hh, mm, ss, k, t, p::TEXT, &co);
     let right = TextOpts {
         align: Align::Right,
-        outline: Some(black),
+        outline: Some(p::VOID),
         ..TextOpts::default()
     };
     let (temp_s, temp_c, hl, future) = match ov {
@@ -144,29 +138,55 @@ pub fn draw_overlay(cv: &mut Canvas, o: &WorldOpts, k: &ClockCfg, t: f64, ov: Op
             None => ("--°".to_string(), p::TEXT2, None, v.future),
         },
     };
-    text(cv, FontId::Slab, &temp_s, 124.0, 4.0, temp_c, &right);
-    if let Some((hi, lo)) = hl {
-        // Real data: the larger Glyph face, no outline (legible through the diffuser).
-        let (font, opts) = if ov.is_some() {
-            (
-                FontId::Glyph,
-                TextOpts {
-                    align: Align::Right,
-                    ..TextOpts::default()
-                },
-            )
+    // Real data: the larger Glyph face, no outline (legible through the diffuser).
+    let hl = hl.map(|(hi, lo)| {
+        let font = if ov.is_some() {
+            FontId::Glyph
         } else {
-            (FontId::Mote, right)
+            FontId::Mote
         };
-        text(
-            cv,
-            font,
-            &format!("H{hi} L{lo}"),
-            124.0,
-            22.0,
-            p::TEXT,
-            &opts,
+        (font, format!("H{hi} L{lo}"))
+    });
+    let black = p::VOID;
+    let soft = SOFT_DIM.contains(&world);
+    if !soft && !cap.is_empty() {
+        cv.rect(
+            2.0,
+            55.0,
+            measure(FontId::Mote, cap, 1) as i32 + 4,
+            9,
+            black,
+            0.38,
         );
+    }
+    let co = ClockOpts {
+        fx: TextOpts {
+            outline: Some(black),
+            ..TextOpts::default()
+        },
+        since,
+        ..ClockOpts::default()
+    };
+    draw_clock(cv, 4.0, 4.0, hh, mm, ss, k, t, p::TEXT, &co);
+    text(cv, FontId::Slab, &temp_s, 124.0, 4.0, temp_c, &right);
+    if let Some((font, hl_s)) = &hl {
+        let opts = if ov.is_some() {
+            TextOpts {
+                align: Align::Right,
+                ..TextOpts::default()
+            }
+        } else {
+            right
+        };
+        if soft && ov.is_some() {
+            // A part-transparent outline; the opaque face drawn next leaves the glyphs unchanged.
+            let edge = TextOpts {
+                a: HL_EDGE,
+                ..right
+            };
+            text(cv, *font, hl_s, 124.0, 22.0, p::TEXT, &edge);
+        }
+        text(cv, *font, hl_s, 124.0, 22.0, p::TEXT, &opts);
     }
     if future {
         text(cv, FontId::Mote, "+3H", 124.0, 38.0, p::TEXT2, &right);
@@ -272,7 +292,14 @@ impl Scene for Weather {
         let o = wnorm(&s);
         let wc = world_ctx(&self.ctx);
         world_frame(cv, c.t, c.dt, &mut self.st, &wc, &o, c.ev, c.amb);
-        draw_overlay(cv, &o, &self.ctx.clock, c.t, self.ctx.ov.as_ref());
+        draw_overlay(
+            cv,
+            self.ctx.world_id,
+            &o,
+            &self.ctx.clock,
+            c.t,
+            self.ctx.ov.as_ref(),
+        );
     }
     fn strip(&self, cv: &Canvas) -> Vec<Rgb> {
         cv.sample_rows(38, 44)
@@ -283,6 +310,8 @@ impl Scene for Weather {
 mod tests {
     use super::*;
     use crate::lw::gfx::canvas::{H, W};
+    use crate::lw::rng::Seq;
+    use crate::lw::world::WORLD_IDS;
 
     fn lit(cv: &Canvas, c: Rgb) -> usize {
         let mut n = 0;
@@ -297,7 +326,7 @@ mod tests {
     fn render(ov: Overlay) -> Canvas {
         let mut cv = Canvas::new();
         let o = wnorm(&WorldIn::default());
-        draw_overlay(&mut cv, &o, &ClockCfg::default(), 0.0, Some(&ov));
+        draw_overlay(&mut cv, "", &o, &ClockCfg::default(), 0.0, Some(&ov));
         cv
     }
 
@@ -346,5 +375,119 @@ mod tests {
         }
         assert!(drawn);
         assert!(lit(&a, p::TEXT) > lit(&b, p::TEXT));
+    }
+
+    fn overlay(temp: i32, caption: &str) -> Overlay {
+        Overlay {
+            hh: 12,
+            mm: 0,
+            ss: 0,
+            frac: f64::INFINITY,
+            temp: Some(temp),
+            temp_c: Some(20.0),
+            hi_lo: None,
+            caption: caption.into(),
+            future: false,
+        }
+    }
+
+    fn frame(scene: &mut dyn Scene) -> Canvas {
+        let mut cv = Canvas::new();
+        let (mut ev, mut amb) = (Seq::new(1), Seq::new(2));
+        let mut c = FrameCtx {
+            t: 3.0,
+            dt: 0.05,
+            ev: &mut ev,
+            amb: &mut amb,
+            synced: true,
+        };
+        scene.draw(&mut cv, &mut c);
+        cv
+    }
+
+    fn pair(id: &'static str, caption: &str) -> (Canvas, Canvas) {
+        let ctx = WeatherCtx {
+            world_id: id,
+            world: WorldIn {
+                tod: Some(Tod::Dusk),
+                wx: Some(Wx::Clear),
+                ..WorldIn::default()
+            },
+            ov: Some(Overlay {
+                hi_lo: Some((25, 15)),
+                ..overlay(20, caption)
+            }),
+            ..WeatherCtx::default()
+        };
+        let with = frame(&mut Weather::new(ctx.clone()));
+        (with, frame(&mut WorldScene::new(ctx)))
+    }
+
+    #[test]
+    fn empty_caption_draws_nothing_in_any_world() {
+        for id in WORLD_IDS {
+            let (a, b) = pair(id, "");
+            for y in 48..H {
+                for x in 0..64 {
+                    let (x, y) = (x as f64, y as f64);
+                    assert_eq!(a.getpx(x, y), b.getpx(x, y), "{id} {x},{y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn soft_worlds_change_only_glyphs_and_their_1px_edge() {
+        // Glyphs plus their 8-neighbourhood, taken from white outlines on a black canvas.
+        let white = TextOpts {
+            outline: Some([255; 3]),
+            ..TextOpts::default()
+        };
+        let right = TextOpts {
+            align: Align::Right,
+            ..white
+        };
+        let (mut mask, mut hl) = (Canvas::new(), Canvas::new());
+        let co = ClockOpts {
+            fx: white,
+            ..ClockOpts::default()
+        };
+        let k = ClockCfg::default();
+        draw_clock(&mut mask, 4.0, 4.0, 12, 0, 0, &k, 3.0, p::TEXT, &co);
+        text(&mut mask, FontId::Slab, "20°", 124.0, 4.0, p::TEXT, &right);
+        text(&mut mask, FontId::Mote, "CLEAR", 4.0, 57.0, p::TEXT, &white);
+        text(
+            &mut hl,
+            FontId::Glyph,
+            "H25 L15",
+            124.0,
+            22.0,
+            p::TEXT,
+            &right,
+        );
+        for id in ["coral", "tide", "flow", "lamp"] {
+            let (a, b) = pair(id, "CLEAR");
+            let mut edges = 0;
+            for y in 0..H {
+                for x in 0..W {
+                    let (fx, fy) = (x as f64, y as f64);
+                    let (got, bare) = (a.getpx(fx, fy), b.getpx(fx, fy));
+                    match hl.getpx(fx, fy) {
+                        [0, 0, 0] if mask.getpx(fx, fy) == [0; 3] => {
+                            assert_eq!(got, bare, "{id} {x},{y}")
+                        }
+                        [0, 0, 0] => {}
+                        [255, 255, 255] => {
+                            edges += 1;
+                            let dim =
+                                bare.map(|v| (f64::from(v) - f64::from(v) * 0.55 + 0.5) as u8);
+                            assert_eq!(got, dim, "{id} edge {x},{y}");
+                        }
+                        _ => assert_eq!(got, p::TEXT, "{id} face {x},{y}"),
+                    }
+                }
+            }
+            assert!(edges > 50);
+        }
     }
 }

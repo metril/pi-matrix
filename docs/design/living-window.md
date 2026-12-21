@@ -76,7 +76,7 @@ It renders at 60 fps on the Pi 4 with the 11-bit CIE1931 LUT shipped in v0.1.15.
 1. World draw.
 2. futBlend: the world re-rendered with the future state into a second canvas, columns 88..127 only, using a Bayer ramp `r=(x-88)/16`.
 3. The active random event, clipped to x<95, through REF's zone-aware `ep` helpers.
-4. Scene foreground and overlay (CLK, TMP, CAP) with a 1px Void outline.
+4. Scene foreground and overlay (CLK, TMP, CAP) with a 1px Void outline (coral, tide, flow and lamp: no caption backing; a 1px dark edge around the hi/lo).
 5. P1 banner.
 6. Transition mix.
 7. Night amber LUT.
