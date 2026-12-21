@@ -24,6 +24,8 @@ const APP_ASSET: &str = "pi-matrix-app-aarch64.tar.gz";
 /// Bundle asset of a legacy `os-v*` release.
 const OS_ASSET_LEGACY: &str = "pi-matrix-rpi4.raucb";
 const OS_ASSET_PREFIX: &str = "pi-matrix-rpi4-os-";
+/// First OS whose root helper accepts the bundle URL of an app release; older ones need one manual install.
+const MIN_HELPER_OS: &str = "0.7.2";
 const OS_ASSET_SUFFIX: &str = ".raucb";
 /// Largest app bundle download (bytes).
 const MAX_DOWNLOAD: &str = "134217728";
@@ -68,6 +70,8 @@ pub struct ChannelStatus {
     pub latest: Option<String>,
     /// Git tag of the release that carries `latest` (for its release notes).
     pub release_tag: Option<String>,
+    /// Why the update is not installed automatically (e.g. it needs a manual install once).
+    pub note: Option<String>,
     pub state: UpdateState,
     /// Version that was installed but rolled back; not retried automatically.
     pub failed: Option<String>,
@@ -107,6 +111,8 @@ pub enum UpdateError {
     NothingNewer,
     /// An OS update is available; it goes first.
     OsFirst,
+    /// The unit's helper cannot install this OS; it needs a manual install once.
+    ManualInstall,
 }
 
 fn version_id(os_release: &str) -> Option<String> {
@@ -128,6 +134,17 @@ pub fn is_releases(json: &str) -> bool {
     serde_json::from_str::<Vec<serde_json::Value>>(json).is_ok()
 }
 
+/// `X.Y.Z` and nothing else (no suffix, no sign, no leading `v`).
+fn exact(v: &str) -> Option<(u64, u64, u64)> {
+    let mut it = v.split('.');
+    let mut part = || {
+        let p = it.next()?;
+        (!p.is_empty() && p.bytes().all(|c| c.is_ascii_digit())).then(|| p.parse().ok())?
+    };
+    let t = (part()?, part()?, part()?);
+    it.next().is_none().then_some(t)
+}
+
 fn published(r: &serde_json::Value) -> bool {
     !r["draft"].as_bool().unwrap_or(false) && !r["prerelease"].as_bool().unwrap_or(false)
 }
@@ -140,7 +157,7 @@ pub fn latest_release(json: &str, prefix: &str) -> Option<String> {
         .filter(|r| published(r))
         .filter_map(|r| {
             let rest = r["tag_name"].as_str()?.strip_prefix(prefix)?;
-            Some((triple(rest)?, rest))
+            Some((exact(rest)?, rest))
         })
         .max_by_key(|(t, _)| *t)
         .map(|(_, rest)| rest.to_string())
@@ -165,6 +182,20 @@ impl OsRelease {
     }
 }
 
+impl OsRelease {
+    /// Why a unit running OS `installed` cannot install this by itself, if it cannot: its root helper
+    /// predates app-release URLs and would refuse them.
+    pub fn manual_note(&self, installed: Option<&str>) -> Option<String> {
+        let old = installed.is_some_and(|i| is_newer(MIN_HELPER_OS, i));
+        (old && !self.tag.starts_with("os-v")).then(|| {
+            format!(
+                "needs a manual install once: rauc install {}, then reboot",
+                self.url()
+            )
+        })
+    }
+}
+
 /// Newest OS: from published `v*` releases that carry a `pi-matrix-rpi4-os-X.Y.Z.raucb` asset, or
 /// legacy `os-vX.Y.Z` releases. Highest version wins; at equal versions the app release does.
 pub fn latest_os(json: &str) -> Option<OsRelease> {
@@ -176,18 +207,19 @@ pub fn latest_os(json: &str) -> Option<OsRelease> {
         .filter_map(|r| {
             let tag = r["tag_name"].as_str()?;
             if let Some(ver) = tag.strip_prefix("os-v") {
-                return Some((triple(ver)?, false, ver.to_string(), tag));
+                return Some((exact(ver)?, false, ver.to_string(), tag));
             }
-            triple(tag.strip_prefix('v')?)?;
+            exact(tag.strip_prefix('v')?)?;
             r["assets"]
                 .as_array()?
                 .iter()
+                .filter(|a| a["state"].as_str() == Some("uploaded"))
                 .filter_map(|a| {
                     let ver = a["name"]
                         .as_str()?
                         .strip_prefix(OS_ASSET_PREFIX)?
                         .strip_suffix(OS_ASSET_SUFFIX)?;
-                    Some((triple(ver)?, true, ver.to_string(), tag))
+                    Some((exact(ver)?, true, ver.to_string(), tag))
                 })
                 .max_by_key(|(t, ..)| *t)
         })
@@ -430,6 +462,7 @@ impl Inner {
             && self.newer(t)
             && c.failed.as_deref() != c.latest.as_deref()
             && !self.unconfirmed(t)
+            && c.note.is_none()
             && !(t == UpdateTarget::App
                 && lock(&self.book).app_needs_os.as_deref() == c.latest.as_deref())
     }
@@ -500,6 +533,10 @@ impl Inner {
                 u.app.release_tag = u.app.latest.as_ref().map(|v| format!("v{v}"));
                 let os = latest_os(j);
                 u.os.latest = os.as_ref().map(|o| o.version.clone());
+                u.os.note = os.as_ref().and_then(|o| {
+                    o.manual_note(u.os.installed.as_deref())
+                        .filter(|_| is_newer(&o.version, u.os.installed.as_deref().unwrap_or("0")))
+                });
                 u.os.release_tag = os.map(|o| o.tag);
             }
             if let Some(r) = rauc {
@@ -621,6 +658,9 @@ impl UpdaterHandle {
         if t == UpdateTarget::App && i.wanted(UpdateTarget::Os) {
             return Err(UpdateError::OsFirst);
         }
+        if t == UpdateTarget::Os && i.state.update_status().os.note.is_some() {
+            return Err(UpdateError::ManualInstall);
+        }
         if i.installing.swap(true, SeqCst) {
             return Err(UpdateError::Busy);
         }
@@ -690,7 +730,7 @@ mod tests {
     fn rel(tag: &str, assets: &[&str], draft: bool, pre: bool) -> String {
         let a: Vec<String> = assets
             .iter()
-            .map(|n| format!(r#"{{"name":"{n}"}}"#))
+            .map(|n| format!(r#"{{"name":"{n}","state":"uploaded"}}"#))
             .collect();
         format!(
             r#"{{"tag_name":"{tag}","draft":{draft},"prerelease":{pre},"assets":[{}]}}"#,
@@ -787,6 +827,55 @@ mod tests {
         // Equal version: the app release carrying the asset wins over the legacy tag.
         let same = rel("os-v0.7.1", &["pi-matrix-rpi4.raucb"], false, false);
         assert_eq!(os(&[same, a]), Some(("0.7.1".into(), "v0.1.70".into())));
+    }
+
+    #[test]
+    fn os_requires_uploaded_assets_and_exact_versions() {
+        let pending = r#"[{"tag_name":"v0.1.70","draft":false,"prerelease":false,
+          "assets":[{"name":"pi-matrix-rpi4-os-0.7.2.raucb","state":"starter"}]}]"#;
+        assert_eq!(latest_os(pending), None);
+        let no_state = r#"[{"tag_name":"v0.1.70","draft":false,"prerelease":false,
+          "assets":[{"name":"pi-matrix-rpi4-os-0.7.2.raucb"}]}]"#;
+        assert_eq!(latest_os(no_state), None);
+        let a = "pi-matrix-rpi4-os-0.7.2.raucb";
+        for tag in ["v0.1.70-rc1", "v0.1", "v0.1.70.1", "v+1.2.3", "v0.1.7a"] {
+            assert_eq!(os(&[rel(tag, &[a], false, false)]), None, "{tag}");
+        }
+        for asset in [
+            "pi-matrix-rpi4-os-0.7.2-rc1.raucb",
+            "pi-matrix-rpi4-os-0.7.raucb",
+            "pi-matrix-rpi4-os-0.7.2.1.raucb",
+        ] {
+            assert_eq!(
+                os(&[rel("v0.1.70", &[asset], false, false)]),
+                None,
+                "{asset}"
+            );
+        }
+        assert_eq!(os(&[rel("os-v0.7.2-rc1", &[], false, false)]), None);
+        let j = r#"[{"tag_name":"v0.1.70-rc1","draft":false,"prerelease":false},
+          {"tag_name":"v0.1.69","draft":false,"prerelease":false}]"#;
+        assert_eq!(latest_release(j, "v"), Some("0.1.69".into()));
+    }
+
+    #[test]
+    fn old_helpers_need_a_manual_install_for_app_release_bundles() {
+        let new = OsRelease {
+            version: "0.8.0".into(),
+            tag: "v0.1.70".into(),
+        };
+        assert!(new
+            .manual_note(Some("0.7.1"))
+            .unwrap()
+            .contains("manual install once"));
+        assert!(new.manual_note(Some("0.7.2")).is_none());
+        assert!(new.manual_note(Some("0.7.2-3-gabc")).is_none());
+        assert!(new.manual_note(None).is_none());
+        let legacy = OsRelease {
+            version: "0.7.0".into(),
+            tag: "os-v0.7.0".into(),
+        };
+        assert!(legacy.manual_note(Some("0.6.0")).is_none());
     }
 
     #[test]

@@ -925,6 +925,8 @@ export interface components {
             installed?: string | null;
             /** @description Newest release found, if the last check worked. */
             latest?: string | null;
+            /** @description Why the update is not installed automatically (e.g. it needs a manual install once). */
+            note?: string | null;
             /** @description Git tag of the release that carries `latest` (for its release notes). */
             release_tag?: string | null;
             state: components["schemas"]["UpdateState"];
