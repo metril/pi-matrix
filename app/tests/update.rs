@@ -23,6 +23,7 @@ fn at(hour: u8) -> UpdaterOpts {
         tick: Duration::from_millis(20),
         retry_base: Duration::from_millis(50),
         every: Duration::from_secs(3600),
+        manual_reuse: Duration::from_secs(30),
         now: Arc::new(move || LocalTime {
             year: 2026,
             month: 12,
@@ -546,4 +547,72 @@ async fn app_install_waits_for_a_pending_os_update() {
     assert_eq!(r.status(), 409);
     assert!(r.text().await.unwrap().contains("OS update"));
     assert_eq!(installs(&s), 0);
+}
+
+async fn check(s: &Srv, t: &str) -> reqwest::Response {
+    s.http
+        .post(s.url("/system/update/check"))
+        .bearer_auth(t)
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn check_requires_auth() {
+    let s = srv(true, HDR, false, 12).await;
+    let r = s
+        .http
+        .post(s.url("/system/update/check"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+}
+
+#[tokio::test]
+async fn check_is_rate_limited_and_returns_status() {
+    let s = srv(true, HDR, false, 12).await;
+    let t = s.token().await;
+    until_latest(&s, &t).await;
+    let before = curl_calls(&s);
+    // The startup check is under 30 s old: reused, no GitHub call.
+    let r = check(&s, &t).await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.json::<Value>().await.unwrap()["os"]["latest"], "0.8.0");
+    assert_eq!(curl_calls(&s), before);
+}
+
+#[tokio::test]
+async fn check_failure_is_status_error_then_clears() {
+    let mut o = at(12);
+    o.manual_reuse = Duration::ZERO;
+    let s = start_full(
+        |f| f,
+        |ops, os| {
+            std::fs::write(&os.os_release, "VERSION_ID=\"v0.7.2\"\n").unwrap();
+            std::fs::write(&os.app_pub, PUB).unwrap();
+            let mut x = ops.outputs.lock().unwrap();
+            x.push(("curl".into(), Ok("nope".into())));
+            x.push(("rauc".into(), Ok(rauc(false))));
+        },
+        o,
+    )
+    .await;
+    let t = s.token().await;
+    let sub = s.state.subscribe();
+    let r = check(&s, &t).await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert!(v["os"]["latest"].is_null());
+    assert_eq!(v["os"]["error"], "couldn't check for updates");
+    assert_eq!(v["app"]["error"], "couldn't check for updates");
+    let mut seen = false;
+    while let Some(e) = sub.recv_timeout(Duration::from_millis(500)) {
+        if matches!(e, Event::Update(u) if u.os.error.is_some()) {
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen);
 }

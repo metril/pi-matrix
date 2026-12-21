@@ -40,6 +40,10 @@ const CHECK_EVERY: Duration = Duration::from_secs(3600);
 /// First retry delay after a failed check (no clock or network yet at boot); doubles up to `CHECK_EVERY`.
 const RETRY_BASE: Duration = Duration::from_secs(60);
 const NIGHT_HOUR: u8 = 3;
+/// Manual checks within this long of the last check reuse its result.
+const MANUAL_REUSE: Duration = Duration::from_secs(30);
+/// Error shown on both channels when a manual check couldn't reach the releases.
+const CHECK_ERR: &str = "couldn't check for updates";
 const REUSE_CHECK: Duration = Duration::from_secs(300);
 const INSTALL_DEADLINE: Duration = Duration::from_secs(1800);
 const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(700);
@@ -343,6 +347,8 @@ pub struct UpdaterOpts {
     pub retry_base: Duration,
     /// Delay after a successful check.
     pub every: Duration,
+    /// A manual check within this long of the last check reuses it.
+    pub manual_reuse: Duration,
     pub now: Arc<dyn Fn() -> LocalTime + Send + Sync>,
 }
 
@@ -352,6 +358,7 @@ impl Default for UpdaterOpts {
             tick: Duration::from_secs(60),
             retry_base: RETRY_BASE,
             every: CHECK_EVERY,
+            manual_reuse: MANUAL_REUSE,
             now: Arc::new(LocalTime::now),
         }
     }
@@ -374,6 +381,7 @@ struct Inner {
     now: Arc<dyn Fn() -> LocalTime + Send + Sync>,
     retry_base: Duration,
     every: Duration,
+    manual_reuse: Duration,
 }
 
 #[derive(Default)]
@@ -456,6 +464,7 @@ impl Updater {
             book: Mutex::default(),
             now: opts.now,
             retry_base: opts.retry_base,
+            manual_reuse: opts.manual_reuse,
             every: opts.every,
         });
         if os_supported || app_supported {
@@ -728,6 +737,28 @@ impl UpdaterHandle {
 
     pub fn status(&self) -> UpdateStatus {
         self.0.state.update_status()
+    }
+
+    /// Check for releases now (blocking), reusing a check under 30 s old. A failed check is
+    /// reported in each channel's `error`; the next good check clears it.
+    pub fn check(&self) -> UpdateStatus {
+        let i = &self.0;
+        let fresh = lock(&i.book)
+            .last_check
+            .is_some_and(|c| c.elapsed() < i.manual_reuse);
+        if !fresh && !i.installing.load(SeqCst) {
+            let ok = i.refresh();
+            i.state.modify_update(|u| {
+                for c in [&mut u.app, &mut u.os] {
+                    if !ok && c.state == UpdateState::Idle && c.error.is_none() {
+                        c.error = Some(CHECK_ERR.into());
+                    } else if ok && c.error.as_deref() == Some(CHECK_ERR) {
+                        c.error = None;
+                    }
+                }
+            });
+        }
+        i.state.update_status()
     }
 
     pub fn patch_settings(&self, p: serde_json::Value) -> Result<UpdateStatus, SettingsError> {

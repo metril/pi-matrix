@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vitest';
 import { render } from 'preact-render-to-string';
 import { System, connText, ptpText, sshText } from '../src/screens/System';
+import { checkResult } from '../src/lib/system';
 import { AppCtx, createStore } from '../src/lib/store';
 
 const health = { hostname: 'unit', ok: true, setup_mode: false, unit_id: 'u1', version: '1.4.0' } as never;
@@ -78,4 +79,12 @@ test('ptpText covers every state', () => {
   expect(ptpText(p('fallback'))).toBe('Lost the master, using NTP');
   expect(ptpText(p('ptp', { gm_identity: 'aa.bb', offset_ns: 23000 }))).toBe('Locked to aa.bb, offset 23 µs');
   expect(ptpText(p('ptp', { gm_identity: 'aa.bb', offset_ns: -40 }))).toBe('Locked to aa.bb, offset -40 ns');
+});
+
+test('updates group has a check button and summarises results', () => {
+  expect(html()).toContain('Check for updates');
+  const u = (a: string, o: string, extra = {}) => ({ auto: true, app: { state: 'idle', installed: '1.4.0', latest: a }, os: { state: 'idle', installed: '0.2.0', latest: o }, ...extra }) as never;
+  expect(checkResult(u('1.4.0', '0.2.0'), '1.4.0')).toBe('Up to date');
+  expect(checkResult(u('1.5.0', '0.2.0'), '1.4.0')).toBe('Update available');
+  expect(checkResult({ auto: true, app: { state: 'idle', error: 'x' }, os: { state: 'idle' } } as never, '1.4.0')).toBe("Couldn't check for updates");
 });
