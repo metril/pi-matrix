@@ -110,19 +110,25 @@ There are no OS release tags.
 
 ## OS release (`.github/workflows/app.yml`, job `os-assets`)
 
-Bump `os/VERSION`, merge to main, wait for main's `os` run, then tag `vX.Y.Z` (the app release) on a commit
-whose `os/` tree is the one main built. `gate` waits for every main check at the tag SHA (including that
-commit's `os` run, if `os/**` changed in it). `os-assets` (environment `release`, `.github/scripts/os-find.sh`):
+Bump `os/VERSION` (the `os-version` check in `ci.yml` fails a PR that changes `os/` or the helper sources
+without a bump), merge to main, wait for main's `os` run, then tag `vX.Y.Z` (the app release). `gate` waits for
+every main check at the tag SHA. The OS key is `.github/scripts/os-key.sh`: sha256 over the git tree of `os/` and
+the helper sources listed in `.github/scripts/os-paths.sh` (also in the path filter of `os.yml`).
+`os-assets` (environment `release`, `.github/scripts/os-find.sh`):
 
-1. Reads `os/VERSION` at the tag SHA.
-2. Picks the newest successful main `os.yml` push run whose commit has the same `os/` tree as the tag commit
-   and whose `pi-matrix-rpi4` artifact has not expired; checks `SHA256SUMS`, the image name and the bundle's
-   manifest version, re-signs the bundle with the release key.
-3. Otherwise reuses the assets of the newest earlier published `v*` release that carries
-   `pi-matrix-rpi4-os-<version>.raucb` (already release-signed; checked against its `os.json` and the release
-   cert). If there is none, it fails: re-run main's `os` run (Actions, Re-run all jobs), then re-run the release.
-4. Attaches `pi-matrix-rpi4-os-<version>.raucb`, `pi-matrix-rpi4-os-<version>.img.xz`, `os.json` and the
-   legacy `pi-matrix-rpi4.raucb` to the `v` release.
+1. Reads `os/VERSION` and the OS key at the tag SHA.
+2. Looks for main's `os.yml` run with the same key. A queued or running one is waited for (up to 120 min, every
+   2 min). A successful one with a live artifact (30 days) is checked (`SHA256SUMS`, image name, bundle manifest
+   version) and the bundle is re-signed with the release key.
+3. Otherwise reuses the assets of an earlier published `v*` release that has `pi-matrix-rpi4-os-<version>.raucb` and
+   an `os.json` whose `tree` equals the key (older releases have none, so never match); checked against its
+   `os.json` and the release cert.
+4. Otherwise fails: run `os.yml` on main (workflow_dispatch), then re-run the release.
+5. Attaches `pi-matrix-rpi4-os-<version>.raucb`, `pi-matrix-rpi4-os-<version>.img.xz`, `os.json` and the
+   legacy `pi-matrix-rpi4.raucb`, then publishes the release (it is a draft until then, created by `sign`).
+
+The factory app inside the image may be older than the release; the unit updates the app itself.
+Units on an OS older than 0.7.2 cannot install app-release bundles (old helper): install once by hand.
 
 Units pick the OS from the newest release carrying a `pi-matrix-rpi4-os-<version>.raucb` asset
 (legacy `os-v*` releases still count).

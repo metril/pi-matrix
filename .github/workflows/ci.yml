@@ -12,6 +12,17 @@ defaults:
     working-directory: app
 
 jobs:
+  # os/ or the root helper sources changed: os/VERSION must be bumped (the OS ships separately from the app).
+  os-version:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { fetch-depth: 0 }
+      - if: github.event_name == 'pull_request'
+        run: .github/scripts/os-version-check.sh "origin/${{ github.base_ref }}"
   fmt:
     runs-on: ubuntu-latest
     steps:
@@ -168,7 +179,7 @@ jobs:
 
   tests:
     if: always()
-    needs: [fmt, clippy, test, web, lw-parity, deny, cross, ha-lint, ha-test, ha-test-min, hassfest, hacs]
+    needs: [os-version, fmt, clippy, test, web, lw-parity, deny, cross, ha-lint, ha-test, ha-test-min, hassfest, hacs]
     runs-on: ubuntu-latest
     defaults:
       run:

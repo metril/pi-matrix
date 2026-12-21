@@ -116,11 +116,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
+          # `gh release list` includes drafts (a re-run finds the draft of an earlier run).
+          gh release list --limit 200 --json tagName --jq '.[].tagName' | grep -qxF "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --generate-notes
           gh release upload "$GITHUB_REF_NAME" --clobber out/pi-matrix-app-aarch64.tar.gz out/pi-matrix-app-aarch64.tar.gz.sig
 
   # Holds the RAUC release key: attaches the OS image and bundle (version os/VERSION) to this release. Gated by the
-  # `release` environment. No rebuild: reuses main's os run for the same os/ tree, else an earlier release's assets.
+  # `release` environment. No rebuild: reuses main's os run for the same OS key, else an earlier release's assets.
+  # The release stays a draft (created by `sign`) until this job has attached everything, then it is published.
   os-assets:
     needs: [gate, sign]
     runs-on: ubuntu-latest
@@ -151,18 +153,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PREV: ${{ steps.find.outputs.tag }}
+          KEY: ${{ steps.find.outputs.key }}
         run: |
           set -euo pipefail
           v=$(tr -d '[:space:]' <os/VERSION)
           gh release download "$PREV" --dir in --pattern "pi-matrix-rpi4-os-$v.raucb" --pattern "pi-matrix-rpi4-os-$v.img.xz" --pattern os.json
           # Already release-signed; check them against the manifest they were published with.
-          jq -e --arg v "$v" '.version == $v' in/os.json >/dev/null
+          jq -e --arg v "$v" --arg k "$KEY" '.version == $v and .tree == $k' in/os.json >/dev/null
           jq -r '.sha256 | to_entries[] | "\(.value)  in/\(.key)"' in/os.json | sha256sum -c -
       - name: verify and re-sign with the release key
         env:
           RAUC_KEY_PEM: ${{ secrets.RAUC_KEY_PEM }}
           RAUC_CERT_PEM: ${{ secrets.RAUC_CERT_PEM }}
           SOURCE: ${{ steps.find.outputs.source }}
+          KEY: ${{ steps.find.outputs.key }}
         run: |
           set -euo pipefail
           v=$(tr -d '[:space:]' <os/VERSION)
@@ -191,16 +195,17 @@ jobs:
           rauc info --keyring os/board/rauc/release-cert.pem "out/$raucb"
           bv=$(rauc info --output-format=shell --keyring os/board/rauc/release-cert.pem "out/$raucb" | sed -n "s/^RAUC_MF_VERSION='\(.*\)'\$/\1/p")
           [ "$bv" = "$v" ] || { echo "bundle version '$bv' != os/VERSION $v" >&2; exit 1; }
-          jq -n --arg v "$v" --arg raucb "$raucb" --arg img "$img" \
+          jq -n --arg v "$v" --arg tree "$KEY" --arg raucb "$raucb" --arg img "$img" \
             --arg sr "$(sha256sum "out/$raucb" | cut -d' ' -f1)" --arg si "$(sha256sum "out/$img" | cut -d' ' -f1)" \
-            '{version: $v, raucb: $raucb, img: $img, sha256: {($raucb): $sr, ($img): $si}}' >out/os.json
+            '{version: $v, tree: $tree, raucb: $raucb, img: $img, sha256: {($raucb): $sr, ($img): $si}}' >out/os.json
           cat out/os.json
           # OS 0.1.x units install releases/latest/download/pi-matrix-rpi4.raucb.
           cp "out/$raucb" out/pi-matrix-rpi4.raucb
-      - name: attach to the release
+      - name: attach to the release and publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           gh release upload "$GITHUB_REF_NAME" --clobber out/*
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
