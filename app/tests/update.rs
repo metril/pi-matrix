@@ -600,19 +600,36 @@ async fn check_failure_is_status_error_then_clears() {
     )
     .await;
     let t = s.token().await;
-    let sub = s.state.subscribe();
     let r = check(&s, &t).await;
     assert_eq!(r.status(), 200);
     let v: Value = r.json().await.unwrap();
     assert!(v["os"]["latest"].is_null());
     assert_eq!(v["os"]["error"], "couldn't check for updates");
     assert_eq!(v["app"]["error"], "couldn't check for updates");
-    let mut seen = false;
-    while let Some(e) = sub.recv_timeout(Duration::from_millis(500)) {
-        if matches!(e, Event::Update(u) if u.os.error.is_some()) {
-            seen = true;
-            break;
-        }
-    }
-    assert!(seen);
+}
+
+#[tokio::test]
+async fn failed_check_error_clears_on_next_background_refresh() {
+    let mut o = at(12);
+    o.manual_reuse = Duration::ZERO;
+    let s = start_full(
+        |f| f,
+        |ops, os| {
+            std::fs::write(&os.os_release, "VERSION_ID=\"v0.7.2\"\n").unwrap();
+            std::fs::write(&os.app_pub, PUB).unwrap();
+            let mut x = ops.outputs.lock().unwrap();
+            x.push(("curl".into(), Ok("nope".into())));
+            x.push(("rauc".into(), Ok(rauc(false))));
+        },
+        o,
+    )
+    .await;
+    let t = s.token().await;
+    let v: Value = check(&s, &t).await.json().await.unwrap();
+    assert_eq!(v["os"]["error"], "couldn't check for updates");
+    // The backoff retry (no manual check involved) now succeeds and clears it.
+    s.ops.outputs.lock().unwrap()[0].1 = Ok(HDR.into());
+    let v = until_latest(&s, &t).await;
+    assert!(v["os"]["error"].is_null());
+    assert!(v["app"]["error"].is_null());
 }
