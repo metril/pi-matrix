@@ -258,7 +258,10 @@ jobs:
           if [ "$IS_TAG" = true ]; then
             # tags promote main's build (no image build): gate, promote and sign must all have run
             for j in gate promote sign redispatch; do [ "$(r $j)" = success ] || { echo "$j: $(r $j)" >&2; exit 1; }; done
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # PRs: os-test only; the image is built once, on main
+            [ "$(r image)" = skipped ] || { echo "image: $(r image)" >&2; exit 1; }
           else
-            # PRs/main: tag-only jobs are skipped; image must have run (workflow_dispatch included)
+            # main and workflow_dispatch: tag-only jobs are skipped; image must have run
             [ "$(r image)" = success ] || { echo "image: $(r image)" >&2; exit 1; }
           fi
