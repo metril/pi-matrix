@@ -128,7 +128,7 @@ const base: Record<string, unknown> = { queued: 0 };
 
 test('content row is one labelled button with a chevron', () => {
   const h = html(disp({ item_remaining_ms: 6000, paused: true }));
-  expect(h).toContain('aria-label="Choose what\'s shown"');
+  expect(h).toContain('aria-label="Choose what\'s shown. Now: pl, p1');
   expect(h).toContain('class="trw tr-c"');
   expect(h).not.toContain('>Change<');
   expect(h).toContain('Playlist</span><span>pl</span>');
