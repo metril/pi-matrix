@@ -13,9 +13,10 @@ use crate::state::AppState;
 use crate::system::{OsPaths, SystemOps};
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use utoipa::ToSchema;
 
@@ -40,8 +41,6 @@ const CHECK_EVERY: Duration = Duration::from_secs(3600);
 /// First retry delay after a failed check (no clock or network yet at boot); doubles up to `CHECK_EVERY`.
 const RETRY_BASE: Duration = Duration::from_secs(60);
 const NIGHT_HOUR: u8 = 3;
-/// Manual checks within this long of the last check reuse its result.
-const MANUAL_REUSE: Duration = Duration::from_secs(120);
 /// Error shown on both channels when a manual check couldn't reach the releases.
 const CHECK_ERR: &str = "couldn't check for updates";
 const REUSE_CHECK: Duration = Duration::from_secs(300);
@@ -225,6 +224,21 @@ fn has_os_release(v: &[serde_json::Value]) -> bool {
     })
 }
 
+/// Splits `curl -i` output into status code, ETag and body. Output without a status line counts as a bare 200 body.
+fn parse_response(raw: &str) -> Option<(u16, Option<String>, String)> {
+    if !raw.starts_with("HTTP/") {
+        return Some((200, None, raw.to_string()));
+    }
+    let (head, body) = raw.split_once("\r\n\r\n")?;
+    let mut lines = head.split("\r\n");
+    let status = lines.next()?.split(' ').nth(1)?.parse().ok()?;
+    let etag = lines.find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.eq_ignore_ascii_case("etag").then(|| v.trim().to_string())
+    });
+    Some((status, etag, body.to_string()))
+}
+
 /// Reads releases page by page (`fetch(page)` returns the page's JSON or None) until an `os-v*` release has
 /// been seen, a page is short or `RELEASES_MAX_PAGES` is reached. Returns the pages joined into one JSON
 /// array; None if any page fails or is not a list (a partial list could hide the newest OS).
@@ -347,8 +361,6 @@ pub struct UpdaterOpts {
     pub retry_base: Duration,
     /// Delay after a successful check.
     pub every: Duration,
-    /// A manual check within this long of the last check reuses it.
-    pub manual_reuse: Duration,
     pub now: Arc<dyn Fn() -> LocalTime + Send + Sync>,
 }
 
@@ -358,7 +370,6 @@ impl Default for UpdaterOpts {
             tick: Duration::from_secs(60),
             retry_base: RETRY_BASE,
             every: CHECK_EVERY,
-            manual_reuse: MANUAL_REUSE,
             now: Arc::new(LocalTime::now),
         }
     }
@@ -381,11 +392,23 @@ struct Inner {
     now: Arc<dyn Fn() -> LocalTime + Send + Sync>,
     retry_base: Duration,
     every: Duration,
-    manual_reuse: Duration,
+    /// Single-flight guard for `refresh`.
+    flight: Mutex<Flight>,
+    flight_done: Condvar,
+}
+
+#[derive(Default)]
+struct Flight {
+    running: bool,
+    /// Bumped when a refresh finishes; waiters watch it.
+    done: u64,
+    last_ok: bool,
 }
 
 #[derive(Default)]
 struct Book {
+    /// Release-list pages by URL: the last 200's ETag and body, for conditional requests.
+    etags: HashMap<String, (String, String)>,
     last_check: Option<Instant>,
     /// Consecutive failed release checks.
     failures: u32,
@@ -464,7 +487,8 @@ impl Updater {
             book: Mutex::default(),
             now: opts.now,
             retry_base: opts.retry_base,
-            manual_reuse: opts.manual_reuse,
+            flight: Mutex::default(),
+            flight_done: Condvar::new(),
             every: opts.every,
         });
         if os_supported || app_supported {
@@ -550,26 +574,70 @@ impl Inner {
         }
     }
 
-    /// Re-read the releases and rollback state. Returns whether the release check worked.
+    /// Re-read the releases and rollback state. Returns whether the release check worked. Only one
+    /// refresh runs at a time: a caller arriving mid-refresh waits for it and shares its result.
     fn refresh(&self) -> bool {
-        let releases = collect_releases(|page| {
-            let url = format!("{RELEASES_URL}?per_page={RELEASES_PER_PAGE}&page={page}");
-            self.ops
-                .output(&[
-                    "curl",
-                    "-fsS",
-                    "--proto",
-                    "=https",
-                    "--max-filesize",
-                    "4194304",
-                    "--max-time",
-                    "20",
-                    "-H",
-                    "Accept: application/vnd.github+json",
-                    &url,
-                ])
-                .ok()
-        });
+        let mut f = self.flight.lock().unwrap_or_else(PoisonError::into_inner);
+        if f.running {
+            let seen = f.done;
+            while f.done == seen {
+                f = self
+                    .flight_done
+                    .wait(f)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+            return f.last_ok;
+        }
+        f.running = true;
+        drop(f);
+        let ok = self.do_refresh();
+        let mut f = self.flight.lock().unwrap_or_else(PoisonError::into_inner);
+        f.running = false;
+        f.done += 1;
+        f.last_ok = ok;
+        self.flight_done.notify_all();
+        ok
+    }
+
+    /// One release-list page, using the cached copy when GitHub answers 304 to our ETag.
+    fn fetch_page(&self, page: usize) -> Option<String> {
+        let url = format!("{RELEASES_URL}?per_page={RELEASES_PER_PAGE}&page={page}");
+        let cached = lock(&self.book).etags.get(&url).cloned();
+        let inm = cached.as_ref().map(|(e, _)| format!("If-None-Match: {e}"));
+        let mut argv = vec![
+            "curl",
+            "-fsS",
+            "-i",
+            "--proto",
+            "=https",
+            "--max-filesize",
+            "4194304",
+            "--max-time",
+            "20",
+            "-H",
+            "Accept: application/vnd.github+json",
+        ];
+        if let Some(h) = &inm {
+            argv.extend(["-H", h]);
+        }
+        argv.push(&url);
+        let (status, etag, body) = parse_response(&self.ops.output(&argv).ok()?)?;
+        match (status, cached) {
+            (304, Some((_, body))) => Some(body),
+            (200, _) => {
+                let mut b = lock(&self.book);
+                match etag {
+                    Some(e) => b.etags.insert(url, (e, body.clone())),
+                    None => b.etags.remove(&url),
+                };
+                Some(body)
+            }
+            _ => None,
+        }
+    }
+
+    fn do_refresh(&self) -> bool {
+        let releases = collect_releases(|page| self.fetch_page(page));
         let rauc = self
             .ops
             .output(&["rauc", "status", "--output-format=json"])
@@ -746,14 +814,11 @@ impl UpdaterHandle {
         self.0.state.update_status()
     }
 
-    /// Check for releases now (blocking), reusing a check under 2 min old. A failed check is
+    /// Check for releases now (blocking); joins a check already running. A failed check is
     /// reported in each channel's `error`; the next good check clears it.
     pub fn check(&self) -> UpdateStatus {
         let i = &self.0;
-        let fresh = lock(&i.book)
-            .last_check
-            .is_some_and(|c| c.elapsed() < i.manual_reuse);
-        if !fresh && !i.installing.load(SeqCst) {
+        if !i.installing.load(SeqCst) {
             i.refresh();
         }
         i.state.update_status()
