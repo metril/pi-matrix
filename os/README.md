@@ -102,8 +102,8 @@ shellcheck -x os/build.sh os/board/*.sh os/scripts/*.sh os/board/rootfs-overlay/
 
 Runs on pushes to `main`, `os-v*` tags, PRs and manual dispatch, branches only when `os/**` or the
 workflow change. Jobs: `os-test` (shellcheck, bats, `mkimage`, no private keys), `image` (full build on
-main and PRs; uploads artifact `pi-matrix-rpi4` with `SHA256SUMS`, 30 days on main, 3 on PRs; main builds
-use `--release`: version = `os/VERSION`, release cert only, throwaway signature) and the `os` aggregator.
+main and manual dispatch, not on PRs: run the workflow by hand on a branch to get a -dev image before merging;
+uploads artifact `pi-matrix-rpi4` with `SHA256SUMS`, 30 days on main, 3 elsewhere; main builds use `--release`: version = `os/VERSION`, release cert only, throwaway signature) and the `os` aggregator.
 An `os-v*` tag push runs `os-test`, `gate`, `promote` and `sign` instead of `image` (see below).
 
 ## OS release (`.github/workflows/os.yml`, tag `os-vX.Y.Z`)
