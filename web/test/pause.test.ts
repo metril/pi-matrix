@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { PRESETS, canLess, canMore, fmtLeft, fmtLen, hint, loadUsual, remaining, ringFraction, roundUsual, saveUsual, skewFromDate, stepMinutes } from '../src/lib/pause';
+import { PRESETS, canLess, canMore, fmtLeft, fmtLen, hint, loadUsual, remaining, ringFraction, roundUsual, saveUsual, skewFromDate } from '../src/lib/pause';
 
 test('countdown formatting', () => {
   expect(fmtLeft(58 * 60 + 12)).toBe('58:12');
@@ -23,10 +23,6 @@ test('quarter-hour steps clamp', () => {
   expect(canLess(901)).toBe(true);
   expect(canMore(86400)).toBe(false);
   expect(canMore(86399)).toBe(true);
-  expect(stepMinutes(3492, 1)).toBe(73);
-  expect(stepMinutes(3492, -1)).toBe(43);
-  expect(stepMinutes(86000, 1)).toBe(1440);
-  expect(stepMinutes(1000, -1)).toBe(15);
   expect(roundUsual(73 * 60)).toBe(75);
   expect(roundUsual(60)).toBe(15);
   expect(roundUsual(90000)).toBe(1440);

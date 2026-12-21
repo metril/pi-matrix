@@ -1178,6 +1178,46 @@ async fn display_pause_holds_reports_and_still_steps() {
     assert_eq!(st["display"]["paused"], false);
 }
 
+#[tokio::test]
+async fn display_pause_delta_adjusts_a_timed_pause() {
+    let s = start().await;
+    let t = s.token().await;
+    let delta = |d: i64| json!({"on": true, "delta_minutes": d});
+    let now = || {
+        i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap()
+    };
+    // Not paused: no-op.
+    let (c, d) = pause(&s, &t, &delta(15)).await;
+    assert_eq!((c, d["paused"].clone()), (200, json!(false)));
+    // Open pause: no-op.
+    pause(&s, &t, &json!({"on": true})).await;
+    let (_, d) = pause(&s, &t, &delta(15)).await;
+    assert_eq!(
+        (d["paused"].clone(), d["paused_until"].clone()),
+        (json!(true), Value::Null)
+    );
+    // Timed pause moves, clamps.
+    pause(&s, &t, &json!({"on": true, "minutes": 30})).await;
+    let (_, d) = pause(&s, &t, &delta(15)).await;
+    assert!((d["paused_until"].as_i64().unwrap() - now() - 2700).abs() < 5);
+    let (_, d) = pause(&s, &t, &delta(-1000)).await;
+    assert!((d["paused_until"].as_i64().unwrap() - now() - 60).abs() < 5);
+    let (_, d) = pause(&s, &t, &delta(1440)).await;
+    assert!((d["paused_until"].as_i64().unwrap() - now() - 86400).abs() < 5);
+    // Invalid.
+    assert_eq!(pause(&s, &t, &delta(1441)).await.0, 422);
+    let off = json!({"on": false, "delta_minutes": 5});
+    assert_eq!(pause(&s, &t, &off).await.0, 422);
+    let both = json!({"on": true, "minutes": 5, "delta_minutes": 5});
+    assert_eq!(pause(&s, &t, &both).await.0, 422);
+}
+
 // ---- GET /preview/stream ----
 
 async fn open_stream(s: &Srv, t: &str, q: &str) -> reqwest::Response {

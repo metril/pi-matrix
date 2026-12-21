@@ -1102,7 +1102,15 @@ impl AppState {
         self.stop.load(Relaxed)
     }
 
-    fn set_display_status(&self, st: DisplayStatus) {
+    /// Publishes the status with the pause state read under the display lock, which is kept
+    /// while `live` is taken (display -> live, the usual order). A pause change that lands in
+    /// between (`apply_hold`) therefore waits, so a stale `paused_until` is never published
+    /// after a newer one. Both locks are already taken every frame; none is new.
+    fn set_display_status(&self, mut st: DisplayStatus) {
+        let mut d = lock(&self.display);
+        let now = Instant::now();
+        d.hold_tick(now);
+        (st.paused, st.paused_until) = d.held(now, utc_now_s());
         let mut l = lock(&self.live);
         if l.display != st {
             l.display = st.clone();
@@ -1367,11 +1375,26 @@ impl AppState {
         if minutes.is_some_and(|m| !(1..=1440).contains(&m)) {
             return Err(FieldError::new("minutes", "must be 1-1440"));
         }
+        Ok(self.apply_hold(|d, now| d.set_hold(now, on, minutes.filter(|_| on))))
+    }
+
+    /// `POST /display/pause` with `delta_minutes`: moves the end of a timed pause; a no-op
+    /// unless one runs. The result stays within 1-1440 minutes.
+    pub fn display_adjust_pause(&self, delta: i32) -> Result<DisplayStatus, FieldError> {
+        if !(-1440..=1440).contains(&delta) {
+            return Err(FieldError::new("delta_minutes", "must be -1440 to 1440"));
+        }
+        Ok(self.apply_hold(|d, now| {
+            d.adjust_hold(now, delta);
+        }))
+    }
+
+    fn apply_hold(&self, f: impl FnOnce(&mut Display, Instant)) -> DisplayStatus {
         let _o = lock(&self.order);
         let held = {
             let mut d = lock(&self.display);
             let now = Instant::now();
-            d.set_hold(now, on, minutes.filter(|_| on));
+            f(&mut d, now);
             d.held(now, utc_now_s())
         };
         let mut l = lock(&self.live);
@@ -1380,7 +1403,7 @@ impl AppState {
             l.display.paused_until = held.1;
             self.publish(Event::Display(l.display.clone()));
         }
-        Ok(l.display.clone())
+        l.display.clone()
     }
 
     /// `POST /lw/control`.

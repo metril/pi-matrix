@@ -33,8 +33,6 @@ export const fmtLen = (m: number) => (m % 60 === 0 ? `${m / 60} h` : m < 60 ? `$
 
 export const canLess = (left: number) => left > STEP_S;
 export const canMore = (left: number) => left < MAX_S;
-/** Whole minutes (1-1440) for a pause of `left` seconds moved by `dir` quarter hours. */
-export const stepMinutes = (left: number, dir: -1 | 1) => Math.round(Math.min(MAX_S, Math.max(STEP_S, left + dir * STEP_S)) / 60);
 /** The usual length a pause of `left` seconds becomes: nearest 15 min, at least 15. */
 export const roundUsual = (left: number) => Math.min(1440, Math.max(15, Math.round(left / STEP_S) * 15));
 /** Share of the ring still full, 0..1. */
