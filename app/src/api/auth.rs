@@ -30,11 +30,29 @@ pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What a token may do. `Tls` tokens (for a certificate manager) may only call `/system/tls`.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    #[default]
+    Full,
+    Tls,
+}
+
+impl Scope {
+    fn is_full(&self) -> bool {
+        *self == Scope::Full
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 struct TokenEntry {
     name: String,
     sha256_hex: String,
     created_unix: u64,
+    /// Absent in files written before scopes existed: those are full tokens.
+    #[serde(default, skip_serializing_if = "Scope::is_full")]
+    scope: Scope,
 }
 
 pub(crate) struct Tokens {
@@ -53,6 +71,8 @@ pub struct TokenInfo {
     pub created_unix: u64,
     /// Last request with this token since the app started, if any.
     pub last_used_unix: Option<u64>,
+    /// `full` (everything) or `tls` (certificate upload only).
+    pub scope: Scope,
 }
 
 /// Id derived from the stored hash through another hash, so it reveals nothing usable.
@@ -96,21 +116,24 @@ impl Tokens {
         }
     }
 
+    /// A full-scope token. Scoped tokens never pass this (setup, event sockets, ...).
     pub(super) fn valid(&self, token: &str) -> bool {
+        self.scope_of(token) == Some(Scope::Full)
+    }
+
+    /// Scope of the token, if it is one of ours.
+    pub(super) fn scope_of(&self, token: &str) -> Option<Scope> {
         let h = sha_hex(token);
-        let mut ok = 0u8;
         let mut hit = None;
         for t in lock(&self.list).iter() {
             let m = t.sha256_hex.as_bytes().ct_eq(h.as_bytes()).unwrap_u8();
             if m == 1 {
-                hit = Some(token_id(&t.sha256_hex));
+                hit = Some((token_id(&t.sha256_hex), t.scope));
             }
-            ok |= m;
         }
-        if let Some(id) = hit {
-            lock(&self.used).insert(id, now_unix());
-        }
-        ok == 1
+        let (id, scope) = hit?;
+        lock(&self.used).insert(id, now_unix());
+        Some(scope)
     }
 
     pub(super) fn infos(&self) -> Vec<TokenInfo> {
@@ -124,6 +147,7 @@ impl Tokens {
                     id,
                     name: t.name.clone(),
                     created_unix: t.created_unix,
+                    scope: t.scope,
                 }
             })
             .collect()
@@ -159,7 +183,7 @@ impl Tokens {
     }
 
     /// Create, persist and return a new token.
-    fn issue(&self, name: &str) -> std::io::Result<String> {
+    fn issue(&self, name: &str, scope: Scope) -> std::io::Result<String> {
         let token = hex::encode(random_bytes::<32>());
         let mut l = lock(&self.list);
         let mut next = l.clone();
@@ -167,6 +191,7 @@ impl Tokens {
             name: name.into(),
             sha256_hex: sha_hex(&token),
             created_unix: now_unix(),
+            scope,
         });
         write_json_atomic_mode(&self.dir, FILE, &next, 0o600)?;
         *l = next;
@@ -286,13 +311,20 @@ pub(super) fn token_of(h: &HeaderMap, uri: &Uri) -> Option<String> {
     })
 }
 
-/// Bearer check for protected routes. `/events` also accepts `?token=`.
+/// Paths a `tls` token may call (any method).
+fn tls_scope_path(p: &str) -> bool {
+    matches!(p, "/system/tls" | "/api/v1/system/tls")
+}
+
+/// Bearer check for protected routes. `/events` also accepts `?token=`. A `tls` token is
+/// refused (403) everywhere but `/system/tls`.
 pub(crate) async fn require(State(c): State<Shared>, req: Request, next: Next) -> Response {
-    match token_of(req.headers(), req.uri()) {
-        Some(t) if c.tokens.valid(&t) => next.run(req).await,
-        _ => {
-            axum::response::IntoResponse::into_response(ApiError::Status(StatusCode::UNAUTHORIZED))
-        }
+    let resp = |s| axum::response::IntoResponse::into_response(ApiError::Status(s));
+    match token_of(req.headers(), req.uri()).and_then(|t| c.tokens.scope_of(&t)) {
+        Some(Scope::Full) => next.run(req).await,
+        Some(Scope::Tls) if tls_scope_path(req.uri().path()) => next.run(req).await,
+        Some(Scope::Tls) => resp(StatusCode::FORBIDDEN),
+        None => resp(StatusCode::UNAUTHORIZED),
     }
 }
 
@@ -341,6 +373,45 @@ pub async fn delete_token(
         }
         Ok(Ok(false)) => Err(ApiError::Status(StatusCode::NOT_FOUND)),
         Ok(Err(e)) => Err(ApiError::Server(format!("cannot store tokens: {e}"))),
+        Err(e) => Err(ApiError::Server(e.to_string())),
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct TlsTokenRequest {
+    /// Label for the token, 1-64 characters
+    pub name: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct TlsTokenResponse {
+    /// Shown once. 64 hex characters; may call only `/system/tls`.
+    pub token: String,
+    /// Handle for `DELETE /auth/tokens/{id}`.
+    pub id: String,
+}
+
+/// Create a token that may only read, replace or reset the HTTPS certificate (for a
+/// certificate manager). The secret is returned once. Needs a full token.
+#[utoipa::path(post, path = "/auth/tokens/tls", tag = "pairing", security(("bearer" = [])),
+    request_body = TlsTokenRequest,
+    responses((status = 200, body = TlsTokenResponse), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody, description = "Token is scoped to /system/tls"),
+        (status = 422, body = FieldError), (status = 500, body = ErrorBody)))]
+pub async fn create_tls_token(
+    State(c): State<Shared>,
+    Body(r): Body<TlsTokenRequest>,
+) -> Result<Json<TlsTokenResponse>, ApiError> {
+    let name = r.name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 64 {
+        return Err(ApiError::Field(FieldError::new("name", "1-64 characters")));
+    }
+    match tokio::task::spawn_blocking(move || c.tokens.issue(&name, Scope::Tls)).await {
+        Ok(Ok(token)) => Ok(Json(TlsTokenResponse {
+            id: token_id(&sha_hex(&token)),
+            token,
+        })),
+        Ok(Err(e)) => Err(ApiError::Server(format!("cannot store token: {e}"))),
         Err(e) => Err(ApiError::Server(e.to_string())),
     }
 }
@@ -422,7 +493,7 @@ pub async fn pair(
     }
     c.pairing.consume(&c.state, &r.code, addr.1.ip())?;
     let (c2, name) = (c.clone(), name.to_string());
-    match tokio::task::spawn_blocking(move || c2.tokens.issue(&name)).await {
+    match tokio::task::spawn_blocking(move || c2.tokens.issue(&name, Scope::Full)).await {
         Ok(Ok(token)) => Ok(Json(PairResponse { token })),
         Ok(Err(e)) => Err(ApiError::Server(format!("cannot store token: {e}"))),
         Err(e) => Err(ApiError::Server(e.to_string())),
@@ -478,6 +549,7 @@ impl Tokens {
         let msg = format!("pi-matrix-challenge:{nonce}|{addr}");
         lock(&self.list)
             .iter()
+            .filter(|t| t.scope == Scope::Full)
             .map(|t| hex::encode(hmac_sha256(t.sha256_hex.as_bytes(), msg.as_bytes())))
             .collect()
     }
@@ -544,6 +616,32 @@ pub async fn challenge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scope_is_backward_compatible() {
+        let old: Vec<TokenEntry> =
+            serde_json::from_str(r#"[{"name":"a","sha256_hex":"00","created_unix":1}]"#).unwrap();
+        assert_eq!(old[0].scope, Scope::Full);
+        let out = serde_json::to_string(&old).unwrap();
+        assert!(
+            !out.contains("scope"),
+            "full tokens stay as old apps wrote them"
+        );
+        let t = TokenEntry {
+            scope: Scope::Tls,
+            ..old[0].clone()
+        };
+        assert!(serde_json::to_string(&t)
+            .unwrap()
+            .contains(r#""scope":"tls""#));
+    }
+
+    #[test]
+    fn tls_path_scope() {
+        assert!(tls_scope_path("/system/tls") && tls_scope_path("/api/v1/system/tls"));
+        assert!(!tls_scope_path("/system/tls/certificate") && !tls_scope_path("/state"));
+        assert!(!tls_scope_path("/system/tls/") && !tls_scope_path("/x/system/tls"));
+    }
 
     #[test]
     fn hmac_matches_rfc4231_case2() {

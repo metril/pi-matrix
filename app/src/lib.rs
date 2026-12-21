@@ -23,5 +23,7 @@ pub mod state;
 pub mod stats;
 pub mod strip_sample;
 pub mod system;
+pub mod tls;
+pub mod tls_listener;
 pub mod update;
 pub mod watchdog;

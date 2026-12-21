@@ -4,6 +4,7 @@ import { Button, Fold, Group, Row, Select, Textarea, TextField, Toggle } from '.
 import { ConfirmInline } from '../components/ConfirmInline';
 import { Sheet } from '../components/Sheet';
 import { Skeleton } from '../components/misc';
+import { Security } from './Security';
 import { Setup } from './Setup';
 import { client } from '../lib/api';
 import { setToken } from '../lib/auth';
@@ -13,6 +14,7 @@ import { TS } from '../lib/format';
 import { lines, putLw, type LwSettings } from '../lib/lw';
 import { AppCtx, useApp, useUnitName } from '../lib/store';
 import { backupName, cap1, updateView, type ChannelStatus, type UpdateStatus } from '../lib/system';
+import { pairedTokens } from '../lib/tls';
 import type { components } from '../schema.d.ts';
 
 type Net = components['schemas']['NetworkStatus'];
@@ -194,7 +196,7 @@ function Remote({ unit }: { unit: string }) {
 function Tokens({ unit }: { unit: string }) {
   const st = useContext(AppCtx);
   const [l, setL] = useState<Tok[] | null>(null);
-  const load = () => void client.GET('/auth/tokens').then((r) => r.data && setL(r.data)).catch(() => {});
+  const load = () => void client.GET('/auth/tokens').then((r) => r.data && setL(pairedTokens(r.data))).catch(() => {});
   useEffect(load, []);
   const revoke = async (id: string) => {
     try {
@@ -461,6 +463,7 @@ export function System() {
       {(caps?.api_version ?? 0) >= 2 && <TimeServers unit={unit} />}
       <BackupGroup unit={unit} name={name} />
       <Remote unit={unit} />
+      <Security unit={unit} />
       <Tokens unit={unit} />
       <HostNames unit={unit} />
       <Group title="This browser">
