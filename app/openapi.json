@@ -4,8 +4,7 @@
     "title": "pi-matrix",
     "description": "Control API for the pi-matrix LED case. Malformed or invalid request bodies are answered with 422 and a FieldError.",
     "license": {
-      "name": "GPL-2.0-only",
-      "identifier": "GPL-2.0-only"
+      "name": "Proprietary"
     },
     "version": "0.1.73"
   },

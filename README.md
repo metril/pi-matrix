@@ -14,7 +14,7 @@ Status: hardware bench check passed. The app, OS image and Home Assistant integr
 
 The case, wiring and 3D-printed parts live in a separate hardware project.
 
-Licence: GPL-2.0 (the panel library it links, rpi-rgb-led-matrix, is GPL-2.0).
+Licence: proprietary, all rights reserved (see LICENSE). Third-party components keep their own licences (THIRD_PARTY.md).
 
 ## Web app
 

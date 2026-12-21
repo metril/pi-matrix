@@ -1,6 +1,6 @@
 # pi-matrix bench test
 
-Small Rust program to check the Pi 4 hardware (two 64x64 HUB75 panels, 46 WS2812B LEDs, two UART-PWM fans) before the real app exists. GPL-2.0 (it links the panel library).
+Small Rust program to check the Pi 4 hardware (two 64x64 HUB75 panels, 46 WS2812B LEDs, two UART-PWM fans) before the real app exists. Proprietary, see ../LICENSE.
 
 **Do the meter checks first** (OE about 3.3 V, supply rails, no fan signal wired straight to a Pi pin) as described in the Software and wiring sections of the case wiring page. Boot settings from the design spec must be in `config.txt` (uart5, uart2, the three `gpio=...=op,dh` lines, audio off).
 
