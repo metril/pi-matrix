@@ -2,7 +2,7 @@
 
 Rust controller for a Raspberry Pi 4 driving two HUB75 panels, a WS2812 strip and two fans.
 Two binaries: `pi-matrix-fans` (fan PWM/tach, serves `$PI_MATRIX_RUN/fans.sock`) and
-`pi-matrix` (settings, render engine, HTTP API on port 8080). Both run as root.
+`pi-matrix` (settings, render engine, HTTP API on port 80). Both run as root.
 
 ## Build
 
@@ -23,8 +23,7 @@ It installs to `/usr/local/bin`, installs the units, creates `/var/lib/pi-matrix
 |---|---|---|
 | `PI_MATRIX_DATA` | `/var/lib/pi-matrix` | settings and tokens |
 | `PI_MATRIX_RUN` | `/run/pi-matrix` | runtime dir holding `fans.sock` |
-| `PI_MATRIX_PORT` | `8080` | main HTTP listener (API + web UI) |
-| `PI_MATRIX_CAPTIVE_PORT` | `80` | second listener (same app) for the setup page and captive redirect; a bind failure is logged, not fatal |
+| `PI_MATRIX_PORT` | `80` | HTTP listener (API, web UI, setup page and captive redirect) |
 | `PI_MATRIX_OS_STATE` | `/var/lib/pi-matrix-os` | OS setup state (country, hostname, localtime, ssh keys) |
 | `PI_MATRIX_OS_RUN` | `/run/pi-matrix-os` | holds `setup-ap.json` while the setup hotspot is up |
 
