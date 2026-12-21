@@ -22,6 +22,10 @@ pub struct PauseReq {
     /// 1-1440; a pause ends by itself after this long. Omit for no limit. Ignored when `on` is false.
     #[serde(default)]
     pub minutes: Option<u32>,
+    /// -1440..1440; moves the end of a running timed pause by this many minutes (result clamped to
+    /// 1-1440 minutes left). No-op when not paused or the pause has no limit. Exclusive with `minutes`.
+    #[serde(default)]
+    pub delta_minutes: Option<i32>,
 }
 
 /// Pause (or resume) the whole display: playlists and the Living Window hold what is on screen.
@@ -34,6 +38,19 @@ pub async fn post_pause(
     State(c): State<Shared>,
     Body(r): Body<PauseReq>,
 ) -> Result<Json<DisplayStatus>, ApiError> {
+    if let Some(d) = r.delta_minutes {
+        if r.minutes.is_some() {
+            return Err(ApiError::Field(FieldError::new(
+                "delta_minutes",
+                "cannot be combined with minutes",
+            )));
+        }
+        return c
+            .state
+            .display_adjust_pause(d)
+            .map(Json)
+            .map_err(ApiError::Field);
+    }
     c.state
         .display_pause(r.on, r.minutes)
         .map(Json)

@@ -340,6 +340,23 @@ impl Display {
         });
     }
 
+    /// Moves the end of a timed pause by `delta_min` minutes from the time left, keeping the
+    /// result within 1-1440 minutes. Returns false (nothing changed) unless a timed pause runs.
+    pub fn adjust_hold(&mut self, now: Instant, delta_min: i32) -> bool {
+        self.hold_tick(now);
+        let Some(h) = &mut self.hold else {
+            return false;
+        };
+        let Some(until) = h.until else {
+            return false;
+        };
+        let left = until.saturating_duration_since(now).as_secs() as i64;
+        let secs = (left + i64::from(delta_min) * 60).clamp(60, 1440 * 60);
+        h.until = Some(now + Duration::from_secs(secs as u64));
+        h.shown = None;
+        true
+    }
+
     /// Whether the display is paused, and the wall-clock end of a timed pause still ahead.
     /// The end is the time left on the monotonic clock added to the wall clock now, so it
     /// corrects itself once the clock syncs; a time not in the future is never reported.
@@ -1177,6 +1194,23 @@ mod tests {
         // a was 2 s in: 8 s remain from the resume.
         assert_eq!(shown_text(&d.resolve(at(t0, 57), &pl(), &l, false).0), "a");
         assert_eq!(shown_text(&d.resolve(at(t0, 58), &pl(), &l, false).0), "b");
+    }
+
+    #[test]
+    fn adjust_hold_moves_a_timed_pause_only() {
+        let l = lib(&[("a", None)], &[("a", 10)]);
+        let (mut d, t0) = (Display::new(), Instant::now());
+        d.resolve(t0, &pl(), &l, false);
+        assert!(!d.adjust_hold(t0, 5), "not paused");
+        d.set_hold(t0, true, None);
+        assert!(!d.adjust_hold(t0, 5), "no limit");
+        d.set_hold(t0, true, Some(10));
+        assert!(d.adjust_hold(at(t0, 60), 15));
+        assert_eq!(d.held(at(t0, 60), 1060.0), (true, Some(1060 + 24 * 60)));
+        assert!(d.adjust_hold(at(t0, 60), -1000));
+        assert_eq!(d.held(at(t0, 60), 1060.0), (true, Some(1120)));
+        assert!(d.adjust_hold(at(t0, 60), 5000));
+        assert_eq!(d.held(at(t0, 60), 1060.0), (true, Some(1060 + 86400)));
     }
 
     #[test]
