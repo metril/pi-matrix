@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { render } from 'preact-render-to-string';
-import { Now, canStep, pauseBody } from '../src/screens/Now';
+import { Now, adjustBody, canStep, pauseBody } from '../src/screens/Now';
 import { ContentSheet } from '../src/screens/ContentSheet';
 import { AppCtx, createStore } from '../src/lib/store';
 import { nameMaps } from '../src/lib/library';
@@ -120,4 +120,5 @@ test('no limit sends no minutes', () => {
   expect(pauseBody(true, 0)).toEqual({ on: true });
   expect(pauseBody(true, 30)).toEqual({ on: true, minutes: 30 });
   expect(pauseBody(false, 30)).toEqual({ on: false });
+  expect(adjustBody(-15)).toEqual({ on: true, delta_minutes: -15 });
 });
