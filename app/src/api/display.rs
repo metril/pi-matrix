@@ -39,6 +39,12 @@ pub async fn post_pause(
     Body(r): Body<PauseReq>,
 ) -> Result<Json<DisplayStatus>, ApiError> {
     if let Some(d) = r.delta_minutes {
+        if !r.on {
+            return Err(ApiError::Field(FieldError::new(
+                "delta_minutes",
+                "needs on: true",
+            )));
+        }
         if r.minutes.is_some() {
             return Err(ApiError::Field(FieldError::new(
                 "delta_minutes",
