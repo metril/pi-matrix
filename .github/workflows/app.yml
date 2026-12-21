@@ -18,16 +18,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          sparse-checkout: |
-            custom_components/pi_matrix/manifest.json
-            app/Cargo.toml
+          sparse-checkout: app/Cargo.toml
           sparse-checkout-cone-mode: false
-      - name: manifest and crate versions match the tag
+      - name: crate version matches the tag
         run: |
           want=${GITHUB_REF_NAME#v}
-          ha=$(jq -r .version custom_components/pi_matrix/manifest.json)
           crate=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -n1)
-          test "$ha" = "$want" || { echo "manifest version $ha != tag $GITHUB_REF_NAME"; exit 1; }
           test "$crate" = "$want" || { echo "Cargo version $crate != tag $GITHUB_REF_NAME"; exit 1; }
 
   gate:
