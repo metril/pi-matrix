@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { KeyboardEvent } from 'preact/compat';
 import { IconCheck, IconChevd, IconMinus, IconPause, IconPlus, IconResume, IconSkipBack, IconSkipForward } from '../icons';
-import { PRESETS, canLess, canMore, fmtLeft, fmtLen, hint, loadUsual, remaining, ringFraction, roundUsual, saveUsual, stepMinutes } from '../lib/pause';
+import { PRESETS, canLess, canMore, fmtLeft, fmtLen, hint, loadUsual, remaining, ringFraction, roundUsual, saveUsual } from '../lib/pause';
 
 const R = 41;
 const C = 2 * Math.PI * R;
@@ -14,10 +14,12 @@ type Props = {
   busy: string | null;
   /** Start (minutes > 0, or 0 for no limit), change or end a pause. */
   onPause: (on: boolean, minutes: number, key: string) => void;
+  /** Move the end of the running pause by this many minutes (the unit clamps it). */
+  onAdjust: (deltaMinutes: number, key: string) => void;
   onStep: (dir: 'prev' | 'next') => void;
 };
 
-export function Transport({ paused, until, stepable, busy, onPause, onStep }: Props) {
+export function Transport({ paused, until, stepable, busy, onPause, onAdjust, onStep }: Props) {
   const [usual, setUsual] = useState(loadUsual);
   const [sel, setSel] = useState<number | null>(null);
   const [open, setOpen] = useState<{ x: number; y: number } | null>(null);
@@ -79,10 +81,9 @@ export function Transport({ paused, until, stepable, busy, onPause, onStep }: Pr
   };
   const nudge = (dir: -1 | 1) => {
     if (dir < 0 ? !canLess(left) : !canMore(left)) return;
-    const m = stepMinutes(left, dir);
-    const u = roundUsual(m * 60);
+    const u = roundUsual(left + dir * 900);
     setSel(null); setUsual(u); saveUsual(u);
-    onPause(true, m, dir < 0 ? 'less' : 'more');
+    onAdjust(dir * 15, dir < 0 ? 'less' : 'more');
   };
   const toggle = () => {
     close();
