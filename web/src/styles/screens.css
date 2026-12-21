@@ -102,3 +102,10 @@ textarea.inp.mono{font-size:13px}
 .group.fold summary.gh{cursor:pointer;margin:0}.group.fold details[open]>summary.gh{margin-bottom:8px}
 @media (min-width:960px){.lwprev{position:sticky;top:0;z-index:2;background:var(--surface);padding:4px 0}}
 .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.trw{flex:none}.tr-c{width:36px;height:36px;border-radius:50%;background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent-text);display:grid;place-items:center}
+.rowbtn.pick:hover{background:color-mix(in srgb,var(--surface) 92%,var(--text) 8%)}.rowbtn.pick:active{background:color-mix(in srgb,var(--surface) 84%,var(--text) 16%)}
+.row .lbl .l1{display:flex;align-items:center;gap:8px;min-width:0}.l1>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.rowbtn .sec{margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slot{display:flex;align-items:center;justify-content:center;flex:none}.slot.sp{width:80px}.slot.sh{width:36px}
+.nl{display:flex;align-items:center;gap:8px;min-width:0}.nl>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lw-dim{opacity:.45;pointer-events:none}.lw-act{margin-bottom:0}.modehelp{margin-bottom:0}

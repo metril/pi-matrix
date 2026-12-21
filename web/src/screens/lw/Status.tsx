@@ -3,7 +3,7 @@ import { Button, Group, Row } from '../../components/controls';
 import { client } from '../../lib/api';
 import { useLwState, type LwSettings, type LwState, type Worlds } from '../../lib/lw';
 
-const nice = (s: string) => s.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+export const nice = (s: string) => s.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 export const mosaicText = (m: LwState['mosaic']) => (!m ? 'No data yet' : m.connected ? 'Connected' : nice(m.state));
 
 export function lightText(s: LwState, fl: LwSettings['floor']): string {
@@ -14,7 +14,8 @@ export function lightText(s: LwState, fl: LwSettings['floor']): string {
   return `${lux <= lo ? 'Night' : lux >= hi ? 'Day' : 'Dusk'}, ${Math.round(lux)} lx`;
 }
 
-export function Status({ lw, worlds }: { lw: LwSettings; worlds: Worlds }) {
+/** `showing`: the panels show a Living Window mode (false: it is on but idle). */
+export function Status({ lw, worlds, showing = true }: { lw: LwSettings; worlds: Worlds; showing?: boolean }) {
   const s = useLwState();
   const [busy, setBusy] = useState(false);
   const next = async () => {
@@ -29,7 +30,7 @@ export function Status({ lw, worlds }: { lw: LwSettings; worlds: Worlds }) {
   return (
     <Group title="Status">
       <span class="vh" role="status" aria-live="polite">{st ? nice(st.scene) : ''}</span>
-      <Row label="Scene"><span class="num">{!lw.enabled ? 'Off' : st ? nice(st.scene) : 'Starting'}</span></Row>
+      <Row label="Scene"><span class="num">{!lw.enabled ? 'Off' : !showing ? 'Not showing' : st ? nice(st.scene) : 'Starting'}</span></Row>
       {world && <Row label="World"><span class="num">{world}</span></Row>}
       {s && lw.enabled && <Row label="Light"><span class="num">{lightText(s, lw.floor)}</span></Row>}
       {lw.mosaic.base_url && <Row label="Photos" secondary={m?.last_error ?? undefined}><span class="num">{mosaicText(m)}</span></Row>}

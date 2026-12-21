@@ -354,10 +354,13 @@ async fn capabilities_lists_page_types_and_limits() {
     assert_eq!(c["page_types"][0], "text");
     assert_eq!(
         c["limits"],
-        json!({"upload_bytes": 4194304, "media_items": 200, "media_bytes": 67108864,
-            "pages": 100, "playlists": 32, "playlist_items": 64, "notifications": 16})
+        json!({"upload_bytes": 4194304, "notifications": 16})
     );
-    assert_eq!(c["media_used"], json!({"items": 0, "bytes": 0}));
+    assert_eq!(c["media_used"]["items"], 0);
+    assert_eq!(c["media_used"]["bytes"], 0);
+    assert!(c["media_used"]["free_bytes"]
+        .as_u64()
+        .is_some_and(|f| f > 0));
     upload(&s, &t, png()).await;
     let c = get_json(&s, &t, "/capabilities").await;
     assert_eq!(c["media_used"]["items"], 1);
@@ -433,6 +436,7 @@ async fn panel_vs_delete_race_is_atomic() {
                 page: "a".into(),
                 duration_s: None,
             }],
+            ha: false,
         };
         s.state.put_playlist(pl).unwrap();
         let (a, b) = (s.state.clone(), s.state.clone());
@@ -1003,7 +1007,7 @@ async fn restore_rejects_oversize_garbage_and_truncated_uploads() {
     put(&b, &tb, "/pages/keep", &page("keep")).await;
     let kept = get_json(&b, &tb, "/pages").await;
     // Over the cap: refused from the declared length, before anything is stored.
-    let big = vec![0u8; (80 << 20) + 1];
+    let big = vec![0u8; (128 << 20) + 1];
     assert_eq!(post_raw(&b, &tb, big).await.status(), 413);
     // Not a backup at all, and a tar cut short.
     assert_eq!(post_raw(&b, &tb, b"hello".to_vec()).await.status(), 422);

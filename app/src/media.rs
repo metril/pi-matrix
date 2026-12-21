@@ -50,20 +50,19 @@ impl MediaInfo {
     }
 }
 
-/// Limits for persistent media.
-#[derive(Clone, Copy, Debug)]
-pub struct Quota {
-    pub items: usize,
-    pub bytes: u64,
-}
+/// Free space that persistent uploads must leave on the data volume.
+pub const SPACE_RESERVE: u64 = 64 << 20;
 
-impl Default for Quota {
-    fn default() -> Self {
-        Self {
-            items: 200,
-            bytes: 64 << 20,
-        }
+/// Free bytes on the volume holding `path`; `None` when it cannot be read.
+pub fn free_space(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: zeroed statvfs is a valid out-buffer; c is NUL-terminated.
+    let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut v) } != 0 {
+        return None;
     }
+    Some(v.f_bavail as u64 * v.f_frsize as u64)
 }
 
 #[derive(Debug, Clone, PartialEq, Error)]
@@ -494,7 +493,8 @@ impl Staged<'_> {
 
 pub struct MediaStore {
     shared: Arc<Shared>,
-    quota: Quota,
+    /// Volume whose free space is checked, and the space an upload must leave.
+    space: (PathBuf, u64),
     /// Serialises disk writes; `inner` is held only to read or swap.
     write: Mutex<()>,
     /// Bounds peak decode memory to one upload at a time.
@@ -506,10 +506,12 @@ pub struct MediaStore {
 
 impl MediaStore {
     pub fn open(dir: &Path) -> Self {
-        Self::open_with(dir, Quota::default())
+        Self::open_with(dir, SPACE_RESERVE)
     }
 
-    pub fn open_with(dir: &Path, quota: Quota) -> Self {
+    /// `reserve`: free bytes on the volume holding `dir` that uploads must leave untouched.
+    pub fn open_with(dir: &Path, reserve: u64) -> Self {
+        let space = (dir.to_path_buf(), reserve);
         let dir = dir.join("media");
         let _ = fs::create_dir_all(&dir);
         let parsed: Option<Vec<MediaInfo>> = fs::read(dir.join(INDEX))
@@ -565,7 +567,7 @@ impl MediaStore {
         });
         Self {
             shared,
-            quota,
+            space,
             write: Mutex::new(()),
             decode: Mutex::new(()),
             #[cfg(test)]
@@ -621,8 +623,7 @@ impl MediaStore {
             if let Some(i) = g.items.iter().find(|i| i.id == id) {
                 return Ok(i.clone());
             }
-            let used: u64 = g.items.iter().map(|i| i.bytes).sum();
-            if g.items.len() >= self.quota.items || used + info.bytes > self.quota.bytes {
+            if !self.fits(info.bytes, 0) {
                 return Err(MediaError::Full);
             }
             let mut v = g.items.clone();
@@ -722,6 +723,17 @@ impl MediaStore {
         self.shared.exists(id)
     }
 
+    /// Free bytes on the data volume.
+    pub fn free_bytes(&self) -> Option<u64> {
+        free_space(&self.space.0)
+    }
+
+    /// Whether `add` more bytes (while `freed` bytes go) still leave the reserve free.
+    fn fits(&self, add: u64, freed: u64) -> bool {
+        self.free_bytes()
+            .is_none_or(|f| f.saturating_add(freed) >= add.saturating_add(self.space.1))
+    }
+
     pub fn usage(&self) -> (u32, u64) {
         let g = lock(&self.shared.inner);
         (g.items.len() as u32, g.items.iter().map(|i| i.bytes).sum())
@@ -764,9 +776,6 @@ impl MediaStore {
         let mut total = 0u64;
         let mut out = Vec::new();
         for (n, item) in items.into_iter().enumerate() {
-            if n >= self.quota.items {
-                return Err(MediaError::Full);
-            }
             let (info, bytes) = item?;
             let at = |m: &str| MediaError::Invalid(FieldError::new(&format!("media.{n}"), m));
             let id_ok = info.id.len() == 32
@@ -808,10 +817,11 @@ impl MediaStore {
                 (i, stored)
             };
             total += stored.0.bytes;
-            if total > self.quota.bytes {
-                return Err(MediaError::Full);
-            }
             out.push(stored);
+        }
+        // The old files go when the restore commits, so they count as free.
+        if !self.fits(total, self.usage().1) {
+            return Err(MediaError::Full);
         }
         Ok(Prepared(out))
     }
@@ -1097,30 +1107,24 @@ mod tests {
     }
 
     #[test]
-    fn quota_full_507() {
+    fn space_reserve_refuses_upload_and_leaves_state() {
         let d = tempfile::tempdir().unwrap();
-        let s = MediaStore::open_with(
-            d.path(),
-            Quota {
-                items: 1,
-                bytes: 1 << 20,
-            },
-        );
+        let s = MediaStore::open_with(d.path(), 0);
         s.add(&png(10, 10, 1), "a", false).unwrap();
+        s.add(&png(10, 10, 2), "b", false).unwrap();
+        assert_eq!(s.usage().0, 2, "no item count limit");
         let before = media_files(d.path());
         let index = fs::read(d.path().join("media").join(INDEX)).unwrap();
-        assert_eq!(s.add(&png(10, 10, 2), "b", false), Err(MediaError::Full));
+        let s2 = MediaStore::open_with(d.path(), u64::MAX);
+        assert_eq!(s2.add(&png(10, 10, 3), "c", false), Err(MediaError::Full));
         assert_eq!(media_files(d.path()), before);
         assert_eq!(fs::read(d.path().join("media").join(INDEX)).unwrap(), index);
-        assert_eq!(s.usage().0, 1);
-        let s2 = MediaStore::open_with(
-            d.path(),
-            Quota {
-                items: 9,
-                bytes: 10,
-            },
+        assert_eq!(s2.usage().0, 2);
+        assert!(
+            s2.add(&png(10, 10, 4), "t", true).is_ok(),
+            "temporary media needs no disk"
         );
-        assert_eq!(s2.add(&png(10, 10, 3), "c", false), Err(MediaError::Full));
+        assert!(s.free_bytes().is_some());
     }
 
     #[test]
