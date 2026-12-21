@@ -90,6 +90,12 @@ pre_mf() {
   grep -q 'igmp' "$F"
 }
 
+@test "lan_allows_https_and_hotspot_stays_http_only" {
+  F=$T/../board/rootfs-overlay/etc/pi-matrix/nftables.conf
+  grep -q '^    tcp dport { 80, 443, 48448 } accept' "$F"
+  ! grep -E 'ip daddr 10\.42\.0\.1.*443' "$F"
+}
+
 @test "os_init_locks_data_app_ownership" {
   mkdir -p "$PIM_ROOT/data/app" "$BATS_TEST_TMPDIR/bin"
   grep -q 'chown -R root:root' "$L/os-init"
