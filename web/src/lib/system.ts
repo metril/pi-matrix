@@ -3,7 +3,7 @@ import type { components } from '../schema.d.ts';
 
 export type UpdateStatus = components['schemas']['UpdateStatus'];
 export type ChannelStatus = components['schemas']['ChannelStatus'];
-export type UpdateKind = 'uptodate' | 'available' | 'installing' | 'failed' | 'unsupported' | 'unknown';
+export type UpdateKind = 'uptodate' | 'available' | 'manual' | 'installing' | 'failed' | 'unsupported' | 'unknown';
 
 const nums = (v: string) => v.replace(/^v/, '').split(/[.+-]/).map((p) => parseInt(p, 10) || 0);
 /** True if version a is newer than b. */
@@ -18,13 +18,19 @@ export function newer(a: string, b: string): boolean {
 
 export const cap1 = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
-export function updateView(u: ChannelStatus, installed: string, unit = 'this unit'): { kind: UpdateKind; text: string } {
+export function updateView(u: ChannelStatus, installed: string, unit = 'this unit'): { kind: UpdateKind; text: string; cmd?: string } {
   const inst = u.installed || installed;
   if (u.state === 'unsupported') return { kind: 'unsupported', text: "Updates aren't available on this system (development image)." };
   if (u.state === 'installing') return { kind: 'installing', text: `Installing ${u.latest ?? 'the update'}. ${cap1(unit)} will restart.` };
   if (u.failed && (!u.latest || !newer(u.latest, u.failed))) return { kind: 'failed', text: rollbackText(unit, u.failed, inst) };
   if (!u.latest) return { kind: 'unknown', text: "Couldn't check for updates." };
-  if (newer(u.latest, inst)) return { kind: 'available', text: u.note ? `${u.latest} is available but ${u.note}.` : `${u.latest} is available.` };
+  if (newer(u.latest, inst)) {
+    if (!u.note) return { kind: 'available', text: `${u.latest} is available.` };
+    const m = /rauc install (\S+?),? then reboot/.exec(u.note);
+    return m
+      ? { kind: 'manual', text: `${u.latest} is available, but ${unit}'s current OS can't install it from here. Install it once over SSH; later updates install normally.`, cmd: `rauc install ${m[1]} && reboot` }
+      : { kind: 'manual', text: `${u.latest} is available but ${u.note}.` };
+  }
   return { kind: 'uptodate', text: 'Up to date' };
 }
 
