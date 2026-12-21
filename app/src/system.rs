@@ -184,6 +184,8 @@ pub struct FakeOps {
     pub active: Mutex<Vec<String>>,
     /// Scripted results by `argv[0]` for `output` and `run`; the first match is returned every time.
     pub outputs: Mutex<Vec<(String, Result<String, String>)>>,
+    /// Extra time every `curl` call takes, to overlap concurrent callers in tests.
+    pub curl_delay: Mutex<std::time::Duration>,
 }
 
 impl FakeOps {
@@ -201,6 +203,10 @@ impl SystemOps for FakeOps {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(argv.iter().map(|s| s.to_string()).collect());
+        if argv.first() == Some(&"curl") {
+            let d = *self.curl_delay.lock().unwrap_or_else(|e| e.into_inner());
+            std::thread::sleep(d);
+        }
         self.scripted(argv).map_or(Ok(()), |r| r.map(|_| ()))
     }
 
