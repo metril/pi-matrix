@@ -2855,6 +2855,12 @@ export interface components {
         PauseReq: {
             /**
              * Format: int32
+             * @description -1440..1440; moves the end of a running timed pause by this many minutes (result clamped to
+             *     1-1440 minutes left). No-op when not paused or the pause has no limit. Exclusive with `minutes`.
+             */
+            delta_minutes?: number | null;
+            /**
+             * Format: int32
              * @description 1-1440; a pause ends by itself after this long. Omit for no limit. Ignored when `on` is false.
              */
             minutes?: number | null;

@@ -19,6 +19,7 @@ const REGIONS: [string, string][] = [['auto', 'Auto'], ['bottom', 'Bottom'], ['l
 const METHODS: [string, string][] = [['mean', 'Average'], ['vivid', 'Vivid'], ['dominant', 'Dominant']];
 
 /** `POST /display/pause` body; 0 minutes means no limit, so none is sent. */
+export const adjustBody = (delta_minutes: number) => ({ on: true, delta_minutes });
 export const pauseBody = (on: boolean, minutes: number) => (on && minutes ? { on, minutes } : { on });
 
 type Disp = components['schemas']['DisplayStatus'];
@@ -87,6 +88,7 @@ export function Now() {
             <span class="btn sec" aria-hidden="true">Change</span>
           </button>
           <Transport paused={paused} until={display.paused_until} stepable={stepable} busy={busy} onStep={step}
+            onAdjust={(d, key) => run(key, () => send(() => client.POST('/display/pause', { body: adjustBody(d) })))}
             onPause={(on, minutes, key) => run(key, () => send(() => client.POST('/display/pause', { body: pauseBody(on, minutes) })))} />
           {msg && <p class="help pad" role="alert">{msg}</p>}
           {display.queued > 0 && <Row label={<a href="#/notify">{`${display.queued} ${display.queued === 1 ? 'message' : 'messages'} waiting`}</a>} />}
