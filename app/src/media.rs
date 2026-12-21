@@ -62,7 +62,9 @@ pub fn free_space(path: &Path) -> Option<u64> {
     if unsafe { libc::statvfs(c.as_ptr(), &mut v) } != 0 {
         return None;
     }
-    Some(v.f_bavail as u64 * v.f_frsize as u64)
+    // Both are u64 on the 64-bit Linux targets we build for.
+    let (avail, frsize): (u64, u64) = (v.f_bavail, v.f_frsize);
+    Some(avail.saturating_mul(frsize))
 }
 
 #[derive(Debug, Clone, PartialEq, Error)]
