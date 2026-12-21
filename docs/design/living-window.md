@@ -53,12 +53,12 @@ It renders at 60 fps on the Pi 4 with the 11-bit CIE1931 LUT shipped in v0.1.15.
 | Inputs | `engine.rs` `FrameInputs` | Add `lw: Arc<LwInputs>` (data snapshot, settings, revision). It is cloned per frame as a cheap Arc clone. |
 | State | `state.rs` | `Mutex<Arc<LwData>>`, RAM only. Add a 1 Hz chrony/adjtimex poll to the existing poll thread. Allow temporary media in pages. Stop persisting `patch_data`-only changes (§6). |
 | Models / settings | `models.rs`, `settings.rs` | `Settings.living_window: LwSettings` with `#[serde(default)]`, plus a `migrate_value` default. Add `StripEffect::Scene`. |
-| API | `api/mod.rs`, new `api/lw.rs` | Endpoints in §5. `/capabilities` gets `api_version: 2` and `living_window: true`. Regenerate `openapi.json`, `web/src/schema.d.ts` and `custom_components/pi_matrix/api_models.py`. |
+| API | `api/mod.rs`, new `api/lw.rs` | Endpoints in §5. `/capabilities` gets `api_version: 2` and `living_window: true`. Regenerate `openapi.json`, `web/src/schema.d.ts` (the HA integration in metril/ha-pi-matrix regenerates its models from `openapi.json`). |
 | Strip | `render.rs` `strip_pixels` | User effects are unchanged. `StripEffect::Scene` uses the Director's strip. |
 | Bins | `app/src/bin/lw-sim.rs` (new, no `hw` feature) | Offline simulator (§11 M1). |
 | OS | defconfig plus rootfs overlay preset | chrony replaces systemd-timesyncd (§7). |
 | Reference | `app/lw-ref/matrix-sim.js` (vendored REF), `render.mjs`, `scenarios.json`, `fixtures/*.png` | Parity harness (§12). |
-| HA | `custom_components/pi_matrix/`: new `living_window.py`; changes to `config_flow.py` (options step), `select.py`, `binary_sensor.py`, `sensor.py`, `switch.py`, `button.py`, `services.py`, `services.yaml`, `strings.json` | §10. |
+| HA | In metril/ha-pi-matrix (`custom_components/pi_matrix/`): new `living_window.py`; changes to `config_flow.py` (options step), `select.py`, `binary_sensor.py`, `sensor.py`, `switch.py`, `button.py`, `services.py`, `services.yaml`, `strings.json` | §10. |
 
 **Dependencies.**
 - New: `ureq` 3 with `rustls` and `webpki-roots`, used blocking on a worker thread. It must pass `cargo deny`.
@@ -394,7 +394,7 @@ GET /lw/time -> {"synced": true, "source": "ntp|ptp|none", "state": "ok|unsynced
 - `ride{ftp_w=200}`: an HA number and a web Ride section. The estimated FTP is read-only.
 
 **HA changes.**
-- **Device layout.** From v0.1.41 the Living Window entities sit on their own HA child device of the unit. It needs HA 2026.9 or later (`hacs.json`), and existing entities are migrated in place. New Living Window entity ids carry the `<unit> living window` prefix; ids that already exist keep their name. Niche photo entities are off by default, and the options flow is a menu.
+- **Device layout.** From v0.1.41 the Living Window entities sit on their own HA child device of the unit. It needs HA 2026.9 or later, and existing entities are migrated in place. New Living Window entity ids carry the `<unit> living window` prefix; ids that already exist keep their name. Niche photo entities are off by default, and the options flow is a menu.
 - **`living_window.py`** (new, modelled on `info_pages.py`):
   - An options-flow step with entity selectors per role; nothing hard-coded.
   - `async_track_state_change_event`, normalize, debounce 1 s per block, then `PATCH /lw/state`.
@@ -468,7 +468,7 @@ Each milestone shipped on its own. Living Window stays behind `lw.enabled=false`
   - v0.1.46: odometer digit roll (weather overlay clock only), night mode switch, HA child device, unit-prefixed new entity ids.
   - v0.1.47 (with os-v0.4.0): software PTP client, off by default. chrony keeps the clock until a grandmaster is stable for 20 s, takes it back after 60 s without one, with a 5 min hold doubling to 1 h. Domain 0, UDPv4 by default; interface auto (first wired port; eth0 or end0).
 
-Each milestone bumps `Cargo.toml` and `manifest.json` together and ships through the signed updater. chrony arrived with the M2 OS image.
+Each milestone bumps `Cargo.toml` and ships through the signed updater. chrony arrived with the M2 OS image.
 
 ## Deviations from this spec
 
@@ -552,7 +552,7 @@ Each milestone bumps `Cargo.toml` and `manifest.json` together and ships through
 - `time_remaining` can read 0 about 3 min before the end, hence `<1` / `FINISHING`.
 
 ### Critical files
-`app/src/engine.rs`, `app/src/display.rs`, `app/src/state.rs`, `app/src/api/mod.rs`, `custom_components/pi_matrix/info_pages.py`.
+`app/src/engine.rs`, `app/src/display.rs`, `app/src/state.rs`, `app/src/api/mod.rs`, `info_pages.py` in metril/ha-pi-matrix.
 
 **A4. HA value normalization (checked against live HA).**
 - Treat `unknown` and `unavailable` as null everywhere. When the washer is off, its sensors read program `off`, elapsed `0`, and remaining/total `unknown`.
