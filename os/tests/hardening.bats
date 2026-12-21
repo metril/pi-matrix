@@ -8,6 +8,12 @@ setup() {
 }
 
 pre() { RAUC_MF_VERSION=$1 run "$L/rauc-pre-install"; }
+# Manifest-only path (RAUC 1.13 handlers get RAUC_BUNDLE_MOUNT_POINT, not RAUC_MF_*).
+pre_mf() {
+  mkdir -p "$BATS_TEST_TMPDIR/b"
+  printf '[bundle]\nversion=9.9.9\n\n[update]\ncompatible=pi-matrix-rpi4\nversion=%s\n\n[image.rootfs]\nfilename=rootfs.img\n' "$1" >"$BATS_TEST_TMPDIR/b/manifest.raucm"
+  env -u RAUC_MF_VERSION RAUC_BUNDLE_MOUNT_POINT="$BATS_TEST_TMPDIR/b" "$L/rauc-pre-install" 2>&1
+}
 
 @test "downgrade_refused" {
   echo 'VERSION_ID=0.5.0' >"$PIM_ROOT/etc/os-release"
@@ -29,8 +35,18 @@ pre() { RAUC_MF_VERSION=$1 run "$L/rauc-pre-install"; }
 
 @test "missing_bundle_version_refused" {
   echo 'VERSION_ID=0.5.0' >"$PIM_ROOT/etc/os-release"
-  run "$L/rauc-pre-install"
+  run env -u RAUC_MF_VERSION -u RAUC_BUNDLE_MOUNT_POINT "$L/rauc-pre-install"
   [ "$status" -ne 0 ]
+  mkdir -p "$BATS_TEST_TMPDIR/e"; echo '[update]' >"$BATS_TEST_TMPDIR/e/manifest.raucm"
+  run env -u RAUC_MF_VERSION RAUC_BUNDLE_MOUNT_POINT="$BATS_TEST_TMPDIR/e" "$L/rauc-pre-install"
+  [ "$status" -ne 0 ]
+}
+
+@test "manifest_version_used_when_env_missing" {
+  echo 'VERSION_ID=0.5.0' >"$PIM_ROOT/etc/os-release"
+  run pre_mf 0.6.0; [ "$status" -eq 0 ]
+  run pre_mf 0.5.0; [ "$status" -eq 0 ]
+  run pre_mf 0.4.9; [ "$status" -ne 0 ]
 }
 
 @test "rauc_config_wires_pre_install" {

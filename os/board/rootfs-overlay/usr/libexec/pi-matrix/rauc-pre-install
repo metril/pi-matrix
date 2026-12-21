@@ -4,7 +4,12 @@
 set -eu
 # shellcheck source=lib.sh source-path=SCRIPTDIR
 . "$(dirname "$0")/lib.sh"
+# RAUC 1.13 passes RAUC_MF_* to install hooks only, not handlers: fall back to the mounted manifest.
 new=${RAUC_MF_VERSION:-}
+if [ -z "$new" ] && [ -n "${RAUC_BUNDLE_MOUNT_POINT:-}" ] && [ -r "$RAUC_BUNDLE_MOUNT_POINT/manifest.raucm" ]; then
+  new=$(sed -n 's/\r$//; /^\[update\]/{:s;n;/^\[/q;s/^[[:space:]]*version[[:space:]]*=[[:space:]]*//p;ts;bs;}' \
+    "$RAUC_BUNDLE_MOUNT_POINT/manifest.raucm" | sed -n '1{s/[[:space:]]*$//;p;}')
+fi
 cur=$(os_version)
 [ -n "$new" ] || { echo "rauc-pre-install: bundle has no version, refusing" >&2; exit 1; }
 # Dev builds (bare git sha) have no comparable version: allow.
