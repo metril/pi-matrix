@@ -39,7 +39,7 @@ pre() { RAUC_MF_VERSION=$1 run "$L/rauc-pre-install"; }
 
 @test "nftables_ruleset_parses_and_covers_ports" {
   F=$T/../board/rootfs-overlay/etc/pi-matrix/nftables.conf
-  for p in 8080 48448 5353 319 320; do grep -q "$p" "$F"; done
+  for p in 80 48448 5353 319 320; do grep -q "$p" "$F"; done
   grep -q 'policy drop' "$F"
   command -v nft >/dev/null && unshare -Urn true 2>/dev/null || skip "no nft/unshare"
   unshare -Urn nft -c -f "$F"
@@ -70,7 +70,7 @@ pre() { RAUC_MF_VERSION=$1 run "$L/rauc-pre-install"; }
 
 @test "hotspot_allows_captive_portal_and_igmp" {
   F=$T/../board/rootfs-overlay/etc/pi-matrix/nftables.conf
-  grep -q 'tcp dport { 53, 80, 8080 }' "$F"
+  grep -q 'tcp dport { 53, 80 }' "$F"
   grep -q 'igmp' "$F"
 }
 

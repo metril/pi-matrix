@@ -1101,10 +1101,10 @@ async fn unknown_host_header_is_421() {
         async move { r.send().await.unwrap().status().as_u16() }
     };
     assert_eq!(get("evil.example").await, 421);
-    assert_eq!(get("evil.example:8080").await, 421);
+    assert_eq!(get("evil.example:80").await, 421);
     assert_eq!(get("somewhere.local").await, 200);
-    assert_eq!(get("localhost:8080").await, 200);
-    assert_eq!(get("127.0.0.1:8080").await, 200);
+    assert_eq!(get("localhost:80").await, 200);
+    assert_eq!(get("127.0.0.1:80").await, 200);
     assert_eq!(get("8.8.8.8").await, 421);
 }
 
@@ -1196,6 +1196,6 @@ async fn allowed_hosts_setting_extends_the_host_allowlist() {
         patch(json!({"allowed_hosts": ["matrix.example.org"]})).await,
         200
     );
-    assert_eq!(get("matrix.example.org:8080").await, 200);
+    assert_eq!(get("matrix.example.org:80").await, 200);
     assert_eq!(get("lyssa.attacker.com").await, 421);
 }

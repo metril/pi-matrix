@@ -24,7 +24,7 @@ case ${1:-} in
     ;;
   --check)
     [ -e "$pending" ] || exit 0
-    if curl -fsS --max-time 5 http://127.0.0.1:8080/api/v1/health >/dev/null; then
+    if curl -fsS --max-time 5 http://127.0.0.1/api/v1/health >/dev/null; then
       rm -f "$pending"
       echo "app-rollback: pending app update is healthy, confirmed"
       exit 0
