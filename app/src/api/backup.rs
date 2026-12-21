@@ -11,9 +11,9 @@ use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
-/// Media quota (64 MiB) plus room for the manifest and tar headers. Larger uploads are refused
-/// before they fill the disk.
-pub const MAX_RESTORE: u64 = 80 << 20;
+/// Largest restore upload: media has no count limit, so this bounds the staging space instead.
+/// Larger uploads are refused before they fill the disk.
+pub const MAX_RESTORE: u64 = 128 << 20;
 const CHUNK: usize = 64 << 10;
 const SEND_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 /// Upload staging lives inside the data dir, the only place the app may write.
@@ -106,9 +106,9 @@ impl Drop for Staged {
 
 #[utoipa::path(post, path = "/system/restore", tag = "system", security(("bearer" = [])),
     request_body(content = Vec<u8>, content_type = "application/x-tar",
-        description = "A tar from GET /system/backup, or a legacy (format 1) JSON backup; at most 80 MiB"),
+        description = "A tar from GET /system/backup, or a legacy (format 1) JSON backup; at most 128 MiB"),
     responses((status = 204, description = "Replaced settings, library and media"),
-        (status = 401, body = ErrorBody), (status = 413, body = ErrorBody, description = "Over 80 MiB"),
+        (status = 401, body = ErrorBody), (status = 413, body = ErrorBody, description = "Over 128 MiB, or the restored media exceed the 128 MiB cap"),
         (status = 422, body = FieldError, description = "Nothing was changed"),
         (status = 429, body = ErrorBody, description = "Another backup or restore is running"),
         (status = 500, body = ErrorBody),
@@ -126,6 +126,13 @@ pub async fn restore(
     if declared.is_some_and(|n| n > MAX_RESTORE) {
         return Err(ApiError::TooLarge);
     }
+    let reserve_ok = |n: u64| {
+        crate::media::free_space(&c.cfg.data_dir)
+            .is_none_or(|f| f >= n.saturating_add(crate::media::SPACE_RESERVE))
+    };
+    if !reserve_ok(declared.unwrap_or(0)) {
+        return Err(ApiError::Full);
+    }
     let dir = c.cfg.data_dir.join(TMP_DIR);
     // Holding the lock means nothing else is using the directory.
     let _ = std::fs::remove_dir_all(&dir);
@@ -142,6 +149,9 @@ pub async fn restore(
         total += chunk.len() as u64;
         if total > MAX_RESTORE {
             return Err(ApiError::TooLarge);
+        }
+        if !reserve_ok(chunk.len() as u64) {
+            return Err(ApiError::Full);
         }
         f.write_all(&chunk)
             .await

@@ -26,7 +26,7 @@ it('section 5 strings', () => {
   expect(errorText('media', 413, 'unit')).toBe('Too large');
   expect(errorText('media', 422, 'unit')).toBe('Not an image unit can show (use PNG, GIF or JPEG)');
   expect(errorText('media', 507, 'unit')).toBe('Storage full. Delete something first.');
-  expect(errorText('restore', 413, 'unit')).toBe('That file is over 80 MB.');
+  expect(errorText('restore', 413, 'unit')).toBe('That file is too large to restore.');
   expect(errorText('restore', 422, 'unit')).toBe("That file isn't a pi-matrix backup. Nothing was changed.");
   expect(errorText('restore', 429, 'unit')).toBe('A backup or restore is already running.');
   expect(errorText('restore', 507, 'unit')).toBe("The backup doesn't fit unit's storage limits.");

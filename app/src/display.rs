@@ -141,6 +141,11 @@ pub struct DisplayStatus {
     /// Unix seconds when a timed pause ends; absent for an open pause. A past time is never reported.
     #[serde(default)]
     pub paused_until: Option<i64>,
+    /// Milliseconds left of the current playlist item, as of this status (frozen while paused).
+    /// Only playlists report it. It is not republished as it counts down: clients count on from
+    /// the moment the status arrived, and a new status comes with every page change or pause change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_remaining_ms: Option<u32>,
 }
 
 impl DisplayStatus {
@@ -155,6 +160,7 @@ impl DisplayStatus {
             page_count: None,
             paused: false,
             paused_until: None,
+            item_remaining_ms: None,
         }
     }
 }
@@ -569,14 +575,16 @@ impl Display {
         id: &str,
         lib: &Library,
     ) -> (Drawable, Instant, DisplayStatus) {
-        let status = |page: Option<String>, pos: Option<(u32, u32)>| DisplayStatus {
-            source: Source::Playlist,
-            page,
-            playlist: Some(id.to_string()),
-            page_index: pos.map(|p| p.0),
-            page_count: pos.map(|p| p.1),
-            ..DisplayStatus::idle()
-        };
+        let status =
+            |page: Option<String>, pos: Option<(u32, u32)>, left: Option<u32>| DisplayStatus {
+                source: Source::Playlist,
+                page,
+                playlist: Some(id.to_string()),
+                page_index: pos.map(|p| p.0),
+                page_count: pos.map(|p| p.1),
+                item_remaining_ms: left,
+                ..DisplayStatus::idle()
+            };
         let items: &[PlaylistItem] = lib
             .playlists
             .iter()
@@ -596,7 +604,11 @@ impl Display {
             });
         }
         let Some(pl) = &mut self.pl else {
-            return (Drawable::Content(Content::Blank), now, status(None, None));
+            return (
+                Drawable::Content(Content::Blank),
+                now,
+                status(None, None, None),
+            );
         };
         // (index, page, seconds) of items whose page exists.
         let dur = |i: usize| -> Option<u64> {
@@ -611,7 +623,11 @@ impl Display {
         if total == 0 {
             pl.start = now;
             pl.skew = Duration::ZERO;
-            return (Drawable::Content(Content::Blank), now, status(None, None));
+            return (
+                Drawable::Content(Content::Blank),
+                now,
+                status(None, None, None),
+            );
         }
         let mut elapsed = now.saturating_duration_since(pl.start).as_secs_f64();
         let cycles = (elapsed / total as f64).floor();
@@ -647,9 +663,17 @@ impl Display {
                 Drawable::Page(p.kind.clone()),
                 // The animation clock runs on while the dwell is held.
                 pl.start.checked_sub(pl.skew).unwrap_or(pl.start),
-                status(Some(p.id.clone()), Some((pos, count))),
+                status(
+                    Some(p.id.clone()),
+                    Some((pos, count)),
+                    Some(((dur(i).unwrap_or(1) as f64 - elapsed).max(0.0) * 1000.0).round() as u32),
+                ),
             ),
-            None => (Drawable::Content(Content::Blank), now, status(None, None)),
+            None => (
+                Drawable::Content(Content::Blank),
+                now,
+                status(None, None, None),
+            ),
         }
     }
 }
@@ -685,6 +709,7 @@ mod tests {
                         duration_s: *d,
                     })
                     .collect(),
+                ha: false,
             }],
         }
     }
@@ -1067,6 +1092,25 @@ mod tests {
         // 4 s into a when paused: 6 s of a remain.
         assert_eq!(shown_text(&d.resolve(at(t0, 105), &pl(), &l, false).0), "a");
         assert_eq!(shown_text(&d.resolve(at(t0, 106), &pl(), &l, false).0), "b");
+    }
+
+    #[test]
+    fn item_remaining_counts_down_and_freezes_while_paused() {
+        let l = lib(&[("a", None), ("b", Some(4))], &[("a", 10), ("b", 10)]);
+        let (mut d, t0) = (Display::new(), Instant::now());
+        let left =
+            |d: &mut Display, s: u64| d.resolve(at(t0, s), &pl(), &l, false).2.item_remaining_ms;
+        assert_eq!(left(&mut d, 0), Some(10_000));
+        assert_eq!(left(&mut d, 3), Some(7_000));
+        d.set_hold(at(t0, 4), true, None);
+        assert_eq!(left(&mut d, 4), Some(6_000));
+        assert_eq!(left(&mut d, 50), Some(6_000), "frozen while paused");
+        d.set_hold(at(t0, 50), false, None);
+        assert_eq!(left(&mut d, 52), Some(4_000));
+        assert_eq!(left(&mut d, 56), Some(4_000), "b starts, 4 s item");
+        assert_eq!(left(&mut d, 58), Some(2_000));
+        let single = d.resolve(at(t0, 58), &Content::Page { id: "a".into() }, &l, false);
+        assert_eq!(single.2.item_remaining_ms, None);
     }
 
     #[test]

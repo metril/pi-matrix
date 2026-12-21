@@ -16,6 +16,7 @@ async function refreshCaps(st: { set: (p: object) => void }) {
   if (r?.data) st.set({ caps: r.data });
 }
 
+const mbr = (n: number) => `${Math.round(n / 1048576)} MB`;
 const mb = (n: number) => `${(n / 1048576).toFixed(1).replace(/\.0$/, '')} MB`;
 
 function Tile({ m, onOpen }: { m: MediaInfo; onOpen: () => void }) {
@@ -138,10 +139,12 @@ export function Media() {
   return (
     <div class="pad">
       <div class="lhead">
-        <h1 class="title">{items && caps ? `${items.length} of ${caps.limits.media_items} items` : 'Media'}</h1>
+        <h1 class="title">Media</h1>
         {input('pri', 'Upload')}
       </div>
-      {caps && <QuotaBar used={caps.media_used.bytes} total={caps.limits.media_bytes} label={`${mb(caps.media_used.bytes)} of ${mb(caps.limits.media_bytes)}`} />}
+      {caps && (caps.media_used.free_bytes != null
+        ? <QuotaBar used={caps.media_used.bytes} total={caps.media_used.bytes + caps.media_used.free_bytes} label={`${mbr(caps.media_used.bytes)} used \u00b7 ${mbr(caps.media_used.free_bytes)} free`} />
+        : <p class="help">{mbr(caps.media_used.bytes)} used</p>)}
       {rows.map((r) => (
         <div key={r.key} class="uprow">
           <span class="mname">{r.name}</span>

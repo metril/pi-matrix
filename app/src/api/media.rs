@@ -35,7 +35,7 @@ pub struct UploadQuery {
     responses((status = 201, body = MediaInfo), (status = 401, body = ErrorBody),
         (status = 413, body = ErrorBody), (status = 422, body = FieldError),
         (status = 500, body = ErrorBody),
-        (status = 507, body = ErrorBody, description = "Media quota full")))]
+        (status = 507, body = ErrorBody, description = "Not enough free space")))]
 pub async fn upload_media(
     State(c): State<Shared>,
     Query(q): Query<UploadQuery>,

@@ -1,15 +1,17 @@
 import { useContext, useState } from 'preact/hooks';
 import { Button, Select, TextField } from '../components/controls';
+import { ModePicker, lwMode } from '../components/LwMode';
 import { ColourPicker } from '../components/ColourPicker';
 import { Sheet } from '../components/Sheet';
 import { Skeleton } from '../components/misc';
-import { buildContent, AppCtx, type Content, type Rgb } from '../lib/store';
+import { buildContent, AppCtx, useApp, type Content, type Rgb } from '../lib/store';
 import { useLibrary } from '../lib/library';
 import { putPanel } from '../lib/panel';
 import { href } from '../lib/router';
 
-const KINDS: [Content['type'], string][] = [
-  ['playlist', 'Playlist'], ['page', 'Page'], ['text', 'Text'], ['solid', 'Colour'], ['test_pattern', 'Test pattern'], ['blank', 'Blank'],
+type Kind = Content['type'] | 'lw';
+const KINDS: [Kind, string][] = [
+  ['page', 'Page'], ['playlist', 'Playlist'], ['lw', 'Living Window'], ['text', 'Text'], ['solid', 'Colour'], ['test_pattern', 'Test pattern'], ['blank', 'Blank'],
 ];
 const WHITE: Rgb = { r: 255, g: 255, b: 255 };
 
@@ -17,10 +19,13 @@ function Body({ onClose }: { onClose: () => void }) {
   const st = useContext(AppCtx);
   const cur = st.get().full?.panel.content;
   const lib = useLibrary(['pages', 'playlists']);
-  const [kind, setKind] = useState<Content['type']>(cur?.type ?? 'blank');
+  const lwOn = useApp((x) => !!x.full?.lw);
+  const curMode = cur?.type === 'playlist' ? lwMode(cur.id) : null;
+  const [kind, setKind] = useState<Kind>(curMode && lwOn ? 'lw' : cur?.type === 'playlist' && curMode ? 'page' : cur?.type ?? 'blank');
+  const [mode, setMode] = useState(curMode ?? 'auto');
   const [color, setColor] = useState<Rgb>(cur && 'color' in cur ? cur.color : WHITE);
   const [text, setText] = useState(cur?.type === 'text' ? cur.text : '');
-  const [id, setId] = useState(cur && 'id' in cur ? cur.id : '');
+  const [id, setId] = useState(cur && 'id' in cur && !curMode ? cur.id : '');
   const [busy, setBusy] = useState(false);
 
   const list = kind === 'page' ? lib.pages : kind === 'playlist' ? lib.playlists : undefined;
@@ -30,14 +35,15 @@ function Body({ onClose }: { onClose: () => void }) {
 
   async function show() {
     setBusy(true);
-    const ok = await putPanel(st, { content: buildContent(kind, { color, text, id: chosen || id }) });
+    const content: Content = kind === 'lw' ? { type: 'playlist', id: `lw-${mode}` } : buildContent(kind, { color, text, id: chosen || id });
+    const ok = await putPanel(st, { content });
     setBusy(false);
     if (ok) onClose();
   }
 
   return (
     <div>
-      <div class="pad"><Select label="Content" value={kind} onChange={(e) => setKind(e.currentTarget.value as Content['type'])}>{KINDS.map(([v, t]) => <option value={v}>{t}</option>)}</Select></div>
+      <div class="pad"><Select label="Content" value={kind} onChange={(e) => setKind(e.currentTarget.value as Kind)}>{KINDS.map(([v, t]) => <option value={v} disabled={v === 'lw' && !lwOn}>{t}</option>)}</Select>{!lwOn && <p class="help">Turn on Living Window to show it here.</p>}</div>
       <div class="pad">
         {picking && !list && !lib.error && <Skeleton rows={1} />}
         {picking && lib.error && <p class="help">Couldn't load the library. <button type="button" class="btn ghost" onClick={lib.reload}>Retry</button></p>}
@@ -49,6 +55,7 @@ function Body({ onClose }: { onClose: () => void }) {
             {list.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
           </Select>
         )}
+        {kind === 'lw' && <div class="field"><span class="fl">Mode</span><ModePicker name="sheet-mode" value={mode} onChange={setMode} /></div>}
         {kind === 'text' && <TextField label="Text" value={text} maxLength={200} onInput={(e) => setText(e.currentTarget.value)} />}
         {(kind === 'text' || kind === 'solid') && <ColourPicker value={color} onChange={setColor} />}
       </div>

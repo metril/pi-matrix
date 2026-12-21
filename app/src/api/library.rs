@@ -1,9 +1,20 @@
 use super::{ApiError, Body, ErrorBody, InUse, Shared};
-use crate::library::{LibError, Page, PageData, Playlist};
+use crate::library::{LibError, Page, PageData, Playlist, PlaylistItem};
 use crate::models::FieldError;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
+
+/// Playlist as sent to `PUT /playlists/{id}`.
+#[derive(serde::Deserialize, utoipa::ToSchema)]
+pub struct PlaylistIn {
+    pub id: String,
+    pub name: String,
+    pub items: Vec<PlaylistItem>,
+    /// Listed in Home Assistant's playlist select. Absent: an existing playlist keeps its
+    /// value and a new one is listed.
+    pub ha: Option<bool>,
+}
 
 async fn run<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, ApiError> {
     tokio::task::spawn_blocking(f)
@@ -60,7 +71,7 @@ pub async fn get_page(
         (status = 200, body = Page, description = "Replaced"),
         (status = 401, body = ErrorBody), (status = 422, body = FieldError),
         (status = 500, body = ErrorBody),
-        (status = 507, body = ErrorBody, description = "Page limit reached")))]
+        (status = 507, body = ErrorBody, description = "Library full")))]
 pub async fn put_page(
     State(c): State<Shared>,
     Path(id): Path<String>,
@@ -113,26 +124,34 @@ pub async fn list_playlists(State(c): State<Shared>) -> Json<Vec<Playlist>> {
 
 #[utoipa::path(put, path = "/playlists/{id}", tag = "library", security(("bearer" = [])),
     params(("id" = String, Path, description = "Playlist id, must equal the body id")),
-    request_body = Playlist,
+    request_body = PlaylistIn,
     responses((status = 201, body = Playlist, description = "Created"),
         (status = 200, body = Playlist, description = "Replaced"),
         (status = 401, body = ErrorBody), (status = 422, body = FieldError),
         (status = 500, body = ErrorBody),
-        (status = 507, body = ErrorBody, description = "Playlist limit reached")))]
+        (status = 507, body = ErrorBody, description = "Library full")))]
 pub async fn put_playlist(
     State(c): State<Shared>,
     Path(id): Path<String>,
-    Body(pl): Body<Playlist>,
+    Body(inp): Body<PlaylistIn>,
 ) -> Result<(StatusCode, Json<Playlist>), ApiError> {
-    same_id(&id, &pl.id)?;
+    same_id(&id, &inp.id)?;
     run(move || {
-        let new = !c
+        let old = c
             .state
             .library
             .get()
             .playlists
             .iter()
-            .any(|p| p.id == pl.id);
+            .find(|p| p.id == inp.id)
+            .map(|p| p.ha);
+        let new = old.is_none();
+        let pl = Playlist {
+            ha: inp.ha.or(old).unwrap_or(true),
+            id: inp.id,
+            name: inp.name,
+            items: inp.items,
+        };
         c.state.put_playlist(pl.clone())?;
         let code = if new {
             StatusCode::CREATED

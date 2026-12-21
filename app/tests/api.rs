@@ -324,7 +324,7 @@ async fn get_fan_returns_stored_settings() {
 async fn capabilities_lists_content_types() {
     let s = start().await;
     let t = s.token().await;
-    let v: Value = s
+    let mut v: Value = s
         .http
         .get(s.url("/capabilities"))
         .bearer_auth(&t)
@@ -334,6 +334,11 @@ async fn capabilities_lists_content_types() {
         .json()
         .await
         .unwrap();
+    assert!(v["media_used"]
+        .as_object_mut()
+        .unwrap()
+        .remove("free_bytes")
+        .is_some());
     assert_eq!(
         v,
         json!({
@@ -347,8 +352,7 @@ async fn capabilities_lists_content_types() {
             "unit_id": "unit-test",
             "settings_patch": true,
             "page_types": ["text", "value", "icon", "image", "progress", "graph", "clock"],
-            "limits": {"upload_bytes": 4194304, "media_items": 200, "media_bytes": 67108864,
-                "pages": 100, "playlists": 32, "playlist_items": 64, "notifications": 16},
+            "limits": {"upload_bytes": 4194304, "notifications": 16},
             "media_used": {"items": 0, "bytes": 0}
         })
     );

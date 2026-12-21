@@ -146,6 +146,7 @@ textarea.inp{height:auto;padding:10px 12px;resize:vertical;min-height:120px}
 .meter i{display:block;height:100%;width:var(--w);background:var(--accent);border-radius:3px}
 .meter.warn i{background:var(--warn)}.meter.danger i{background:var(--danger)}
 .chip{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 9px 0 7px;border-radius:999px;background:var(--surface-2);font:var(--t-micro);white-space:nowrap;flex:none}
+.chip svg{flex:none}.chip.ha{height:20px;padding:0 7px;color:var(--text-2);box-shadow:inset 0 0 0 1px var(--line);background:transparent}
 .chip.acc{background:color-mix(in srgb,var(--accent) 22%,transparent);color:var(--accent-text)}
 .sheet{padding:0}.sheet-in{padding:8px 16px 32px}@media (min-width:960px){.sheet-in{padding:8px 24px 24px}}
 .led-btn{display:block;width:100%;padding:0;border:0;background:none;cursor:zoom-in;border-radius:6px}
@@ -170,9 +171,8 @@ textarea.inp{height:auto;padding:10px 12px;resize:vertical;min-height:120px}
 .pb{width:72px;height:72px;border-radius:50%;border:0;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;cursor:pointer;padding:0;box-shadow:0 4px 14px color-mix(in srgb,var(--accent) 35%,transparent);transition:transform var(--d-toggle) var(--ease)}
 .pb:hover{transform:scale(1.04)}.pb:active{transform:scale(.95)}.pb:focus-visible{outline-offset:4px}
 .pb .f{fill:currentColor}
-.lower{min-height:80px;width:100%;display:flex;flex-direction:column;align-items:center;justify-content:center}
-.hint{font:var(--t-small);color:var(--text-2);text-align:center;margin:0}
-.adjw{display:flex;flex-direction:column;align-items:center}
+.lower{height:80px;width:100%;display:flex;flex-direction:column;align-items:center;justify-content:flex-start}
+.adjw{height:80px;display:flex;flex-direction:column;align-items:center;justify-content:center}
 .pill{display:inline-flex;align-items:center;width:min(320px,100%);height:44px;border-radius:var(--r-pill);border:1px solid var(--line);background:var(--surface-2);overflow:hidden}
 .sb,.mid{height:42px;border:0;background:transparent;color:var(--text);cursor:pointer;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:4px;font:var(--t-micro);font-variant-numeric:tabular-nums;white-space:nowrap;transition:background var(--d-toggle),opacity var(--d-toggle)}
 .sb{flex:none;width:84px}
