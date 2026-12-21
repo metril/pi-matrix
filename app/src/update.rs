@@ -201,6 +201,15 @@ impl OsRelease {
     }
 }
 
+/// Whether an `os-v*` release carries its uploaded bundle (a release without it is not installable).
+fn has_os_bundle(r: &serde_json::Value) -> bool {
+    r["assets"].as_array().is_some_and(|a| {
+        a.iter().any(|a| {
+            a["name"].as_str() == Some(OS_ASSET_LEGACY) && a["state"].as_str() == Some("uploaded")
+        })
+    })
+}
+
 /// Whether the releases list holds a published `os-vX.Y.Z` release.
 fn has_os_release(v: &[serde_json::Value]) -> bool {
     v.iter().filter(|r| published(r)).any(|r| {
@@ -208,6 +217,7 @@ fn has_os_release(v: &[serde_json::Value]) -> bool {
             .as_str()
             .and_then(|t| t.strip_prefix("os-v"))
             .is_some_and(|ver| exact(ver).is_some())
+            && has_os_bundle(r)
     })
 }
 
@@ -238,6 +248,9 @@ pub fn latest_os(json: &str) -> Option<OsRelease> {
         .filter_map(|r| {
             let tag = r["tag_name"].as_str()?;
             if let Some(ver) = tag.strip_prefix("os-v") {
+                if !has_os_bundle(r) {
+                    return None;
+                }
                 return Some((exact(ver)?, false, ver.to_string(), tag));
             }
             exact(tag.strip_prefix('v')?)?;
@@ -962,6 +975,18 @@ mod tests {
             );
         }
         assert_eq!(os(&[rel("os-v0.7.2-rc1", &[], false, false)]), None);
+        // An os-v release without its uploaded bundle is ignored (the older one with it wins).
+        let none = rel("os-v0.7.3", &[], false, false);
+        let other = rel("os-v0.7.3", &["notes.txt"], false, false);
+        let pending = r#"{"tag_name":"os-v0.7.3","draft":false,"prerelease":false,"assets":[{"name":"pi-matrix-rpi4.raucb","state":"starter"}]}"#.to_string();
+        let ok = rel("os-v0.7.2", &["pi-matrix-rpi4.raucb"], false, false);
+        for bad in [none, other, pending] {
+            assert_eq!(os(&[bad.clone()]), None);
+            assert_eq!(
+                os(&[bad, ok.clone()]),
+                Some(("0.7.2".into(), "os-v0.7.2".into()))
+            );
+        }
         let j = r#"[{"tag_name":"v0.1.70-rc1","draft":false,"prerelease":false},
           {"tag_name":"v0.1.69","draft":false,"prerelease":false}]"#;
         assert_eq!(latest_release(j, "v"), Some("0.1.69".into()));

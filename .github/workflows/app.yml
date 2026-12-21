@@ -4,6 +4,8 @@ name: app
 on:
   push:
     tags: ['v*']
+  # Re-run by os.yml once the OS this app needs is published: `gh workflow run app.yml --ref vX.Y.Z`.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,6 +18,10 @@ jobs:
   version-check:
     runs-on: ubuntu-latest
     steps:
+      - name: run is on a release tag
+        run: |
+          # Dispatching on a branch would release from it: only a vX.Y.Z tag ref is accepted.
+          [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "app.yml must run on a vX.Y.Z tag (got $GITHUB_REF); use --ref vX.Y.Z" >&2; exit 1; }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           sparse-checkout: app/Cargo.toml
@@ -121,7 +127,7 @@ jobs:
             --jq '.[] | select(.isDraft | not) | select(.isPrerelease | not) | .tagName | select(test("^os-v[0-9]+[.][0-9]+[.][0-9]+$")) | ltrimstr("os-v")' | sort -V | tail -n1)
           [ -n "$newest" ] || { echo "no published os-v* release found" >&2; exit 1; }
           echo "min_os $need, newest published OS $newest"
-          [ "$(printf '%s\n%s\n' "$need" "$newest" | sort -V | tail -n1)" = "$newest" ] || { echo "app/MIN_OS $need > newest published OS $newest: release the OS (os-v$need) first" >&2; exit 1; }
+          [ "$(printf '%s\n%s\n' "$need" "$newest" | sort -V | tail -n1)" = "$newest" ] || { echo "app/MIN_OS $need > newest published OS $newest: publish os-v$need first; this release is re-dispatched automatically once it is" >&2; exit 1; }
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}

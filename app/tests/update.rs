@@ -391,7 +391,7 @@ async fn old_os_needs_a_manual_install_for_app_release_bundles() {
 
 #[tokio::test]
 async fn legacy_os_release_is_still_installable() {
-    let legacy = r#"[{"tag_name":"os-v0.8.0","draft":false,"prerelease":false},
+    let legacy = r#"[{"tag_name":"os-v0.8.0","draft":false,"prerelease":false,"assets":[{"name":"pi-matrix-rpi4.raucb","state":"uploaded"}]},
       {"tag_name":"v0.1.0","draft":false,"prerelease":false}]"#;
     let s = srv(true, legacy, false, 12).await;
     let t = s.token().await;
