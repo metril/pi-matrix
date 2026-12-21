@@ -4,7 +4,7 @@
 setup() {
   S=$BATS_TEST_DIRNAME/../../.github/scripts
   R=$BATS_TEST_TMPDIR/repo
-  mkdir -p "$R/os" "$R/app/src"
+  mkdir -p "$R/os" "$R/app/src" "$R/.github/workflows"
   cd "$R"
   git init -q -b main
   git config user.email t@t; git config user.name t
@@ -34,6 +34,14 @@ commit() { git add -A; git commit -qm "$1"; }
   echo 0.7.3 >os/VERSION; commit bump
   run "$S/os-version-check.sh" main
   [ "$status" -eq 0 ]
+}
+
+@test "recipe change needs a bump and changes the key" {
+  k0=$("$S/os-key.sh" main)
+  echo r >.github/workflows/os.yml; commit recipe
+  [ "$("$S/os-key.sh")" != "$k0" ]
+  run "$S/os-version-check.sh" main
+  [ "$status" -eq 1 ]
 }
 
 @test "a lower version is not a bump" {

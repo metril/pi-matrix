@@ -2,9 +2,9 @@ name: os
 on:
   push:
     branches: [main]
-    paths: ['os/**', 'app/src/helper.rs', 'app/src/bin/pi-matrix-helper.rs', 'app/src/system.rs', 'app/src/appbundle.rs', 'app/src/lw/chrony.rs', '.github/workflows/os.yml']
+    paths: ['os/**', 'app/src/helper.rs', 'app/src/bin/pi-matrix-helper.rs', 'app/src/system.rs', 'app/src/appbundle.rs', 'app/src/lw/chrony.rs', 'app/src/lw/time.rs', 'app/src/privs.rs', 'app/src/watchdog.rs', '.github/workflows/os.yml', '.github/scripts/os-key.sh', '.github/scripts/os-paths.sh']
   pull_request:
-    paths: ['os/**', 'app/src/helper.rs', 'app/src/bin/pi-matrix-helper.rs', 'app/src/system.rs', 'app/src/appbundle.rs', 'app/src/lw/chrony.rs', '.github/workflows/os.yml']
+    paths: ['os/**', 'app/src/helper.rs', 'app/src/bin/pi-matrix-helper.rs', 'app/src/system.rs', 'app/src/appbundle.rs', 'app/src/lw/chrony.rs', 'app/src/lw/time.rs', 'app/src/privs.rs', 'app/src/watchdog.rs', '.github/workflows/os.yml', '.github/scripts/os-key.sh', '.github/scripts/os-paths.sh']
   workflow_dispatch:
 
 permissions:
