@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the Pi 4 card image in a Docker builder, as the calling user.
 #   os/build.sh --app <dir> [--keys <dir>] [--release] [--broken]
-# --release: image trusts only the release cert; bundle is throwaway-signed unless --keys is the release key.
+# --release: image trusts only the release cert; bundle is throwaway-signed unless --keys is the release key;
+#   the version is exactly os/VERSION (otherwise <VERSION>-dev.<sha>).
 set -euo pipefail
 
 usage() { echo "usage: $0 --app <dir> [--keys <dir>] [--release] [--broken]" >&2; exit 2; }
@@ -71,9 +72,15 @@ else
 fi
 cat "$keyring/keyring.pem" "$keys/cert.pem" >"$keyring/verify.pem"
 
-# OS releases are tagged os-vX.Y.Z (plain vX.Y.Z tags are app releases).
-version=$(git -C "$root" describe --tags --match 'os-v*' --always --dirty)
-version=${version#os-}
+# The OS version is os/VERSION (a release is tagged os-v<VERSION>; plain vX.Y.Z tags are app releases).
+# --release builds are the plain version (CI promotes main's build to the tag, so it must match). Other builds get
+# -dev.<sha>[.dirty]: a pre-release below the plain version for ver_ge in lib.sh and rauc-pre-install.
+version=$(tr -d '[:space:]' <"$os/VERSION")
+case $version in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "build: os/VERSION must be X.Y.Z, got '$version'" >&2; exit 1 ;; esac
+if [ "$release" != 1 ]; then
+  version=$version-dev.$(git -C "$root" rev-parse --short=9 HEAD 2>/dev/null || echo nogit)
+  [ -z "$(git -C "$root" status --porcelain 2>/dev/null)" ] || version=$version.dirty
+fi
 mkdir -p "$os/output" "$os/dl" "$os/ccache"
 
 image=pi-matrix-os-builder:$(id -u)
