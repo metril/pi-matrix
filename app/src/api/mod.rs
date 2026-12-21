@@ -12,6 +12,7 @@ mod notify;
 mod preview;
 mod routes;
 mod setup;
+mod tls;
 mod update;
 mod web;
 
@@ -74,6 +75,9 @@ pub(crate) struct Ctx {
     /// Extra allowed `Host` names (`PI_MATRIX_ALLOWED_HOSTS`).
     pub extra_hosts: Vec<String>,
     pub own_ips: host::OwnIps,
+    pub tls: Arc<crate::tls::TlsStore>,
+    /// Port the HTTPS listener answers on (for the port-80 redirect).
+    pub tls_port: u16,
 }
 
 pub(crate) type Shared = Arc<Ctx>;
@@ -199,11 +203,12 @@ impl Modify for Security {
 #[openapi(
     info(title = "pi-matrix", description = "Control API for the pi-matrix LED case. Malformed or invalid request bodies are answered with 422 and a FieldError."),
     paths(
-        routes::health, auth::pair_start, auth::pair, auth::revoke_token, auth::list_tokens, auth::delete_token, auth::challenge, routes::state, routes::capabilities,
+        routes::health, auth::pair_start, auth::pair, auth::revoke_token, auth::list_tokens, auth::delete_token, auth::create_tls_token, auth::challenge, routes::state, routes::capabilities,
         routes::put_panel, routes::put_strip, routes::get_fan, routes::put_fan, routes::put_power, routes::get_telemetry, routes::put_telemetry, routes::get_network_settings, routes::put_network_settings,
         events::events, routes::licenses, routes::reboot, routes::shutdown, update::get_update, update::post_update, update::put_update,
         setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key,
         setup::get_ssh_key, setup::get_network,
+        tls::get_tls, tls::put_tls, tls::delete_tls, tls::get_tls_certificate,
         library::list_pages, library::get_page, library::put_page, library::patch_page_data, library::delete_page,
         library::list_playlists, library::put_playlist, library::delete_playlist,
         media::list_media, media::upload_media, media::get_media, media::delete_media,
@@ -218,7 +223,7 @@ impl Modify for Security {
     components(schemas(
         crate::state::Event, crate::state::FullState, FieldError, ErrorBody,
         routes::Health, routes::Capabilities, routes::PanelSize,
-        auth::PairRequest, auth::PairResponse, auth::TokenInfo, auth::ChallengeResponse,
+        auth::PairRequest, auth::PairResponse, auth::TokenInfo, auth::Scope, auth::TlsTokenRequest, auth::TlsTokenResponse, auth::ChallengeResponse, tls::TlsUpload, crate::tls::TlsInfo,
         InUse, routes::Limits, routes::MediaUsage,
         crate::library::Page, crate::library::PageKind, crate::library::PageData,
         crate::library::Playlist, crate::library::PlaylistItem, crate::media::MediaInfo,
@@ -261,11 +266,41 @@ pub fn router(state: Arc<AppState>, cfg: ApiConfig) -> Router {
     router_and_watcher(state, cfg).0
 }
 
+/// The routers and shared handles of one unit.
+pub struct Parts {
+    /// Serves HTTPS (and tests): no redirect.
+    pub https: Router,
+    /// Port 80: like `https`, but sends browsers to HTTPS (see `host::redirect`).
+    pub http: Router,
+    pub watcher: SetupWatcher,
+    pub tls: Arc<crate::tls::TlsStore>,
+}
+
 /// The router plus the setup watcher. Call `SetupWatcher::spawn` from inside the runtime;
 /// without it the setup screen never appears and the setup code is never made.
 pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, SetupWatcher) {
+    let p = router_parts(state, cfg, 443);
+    (p.https, p.watcher)
+}
+
+/// All of it. `tls_port` is where the port-80 redirect points.
+pub fn router_parts(state: Arc<AppState>, cfg: ApiConfig, tls_port: u16) -> Parts {
     backup::sweep(&cfg.data_dir);
     let tokens = auth::Tokens::load(&cfg.data_dir);
+    let (name, ips) = (
+        crate::system::current_hostname(&cfg.os),
+        host::interface_ips(),
+    );
+    let tls = Arc::new(
+        match crate::tls::TlsStore::open(&cfg.data_dir, &name, &ips) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("tls: cannot prepare {}/tls: {e}", cfg.data_dir.display());
+                // Keep the unit reachable: an in-memory self-signed certificate.
+                crate::tls::TlsStore::in_memory(&name, &ips)
+            }
+        },
+    );
     let ctx: Shared = Arc::new(Ctx {
         state,
         cfg,
@@ -284,6 +319,8 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
             .filter(|h| !h.is_empty())
             .collect(),
         own_ips: Default::default(),
+        tls: tls.clone(),
+        tls_port,
     });
     let protected = Router::new()
         .route("/state", get(routes::state))
@@ -370,6 +407,15 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         )
         .route("/system/network", get(setup::get_network))
         .route(
+            "/system/tls",
+            get(tls::get_tls)
+                .put(tls::put_tls)
+                .delete(tls::delete_tls)
+                .layer(DefaultBodyLimit::max(crate::tls::MAX_BODY)),
+        )
+        .route("/system/tls/certificate", get(tls::get_tls_certificate))
+        .route("/auth/tokens/tls", post(auth::create_tls_token))
+        .route(
             "/lw/state",
             get(lw::get_state).put(lw::put_state).patch(lw::patch_state),
         )
@@ -394,13 +440,23 @@ pub fn router_and_watcher(state: Arc<AppState>, cfg: ApiConfig) -> (Router, Setu
         .route("/pair/start", post(auth::pair_start))
         .route("/pair", post(auth::pair))
         .route("/setup", post(setup::post_setup));
-    let app = Router::new()
-        .nest("/api/v1", open.merge(protected))
-        .route("/", get(web::index))
-        .route("/setup", get(web::index))
-        .route("/assets/{name}", get(web::asset))
-        .fallback(setup::fallback)
-        .layer(middleware::from_fn_with_state(ctx.clone(), host::check))
-        .with_state(ctx.clone());
-    (app, SetupWatcher(ctx))
+    let build = |redirect: bool| {
+        let mut app = Router::new()
+            .nest("/api/v1", open.clone().merge(protected.clone()))
+            .route("/", get(web::index))
+            .route("/setup", get(web::index))
+            .route("/assets/{name}", get(web::asset))
+            .fallback(setup::fallback);
+        if redirect {
+            app = app.layer(middleware::from_fn_with_state(ctx.clone(), host::redirect));
+        }
+        app.layer(middleware::from_fn_with_state(ctx.clone(), host::check))
+            .with_state(ctx.clone())
+    };
+    Parts {
+        https: build(false),
+        http: build(true),
+        watcher: SetupWatcher(ctx),
+        tls,
+    }
 }
