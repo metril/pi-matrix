@@ -53,7 +53,7 @@ If no slot loads, both tries reset to 3 and the board resets.
 bootloader state is the `bootstate` partition, read by `fw_printenv`/`fw_setenv` through
 `/etc/fw_env.config` (CRC32 + data, 0x4000 bytes, same blob as U-Boot's `env import/export -c`).
 
-- `pi-matrix-update <bundle-url>` streams a bundle (the app passes `.../releases/download/os-vX.Y.Z/pi-matrix-rpi4.raucb`)
+- `pi-matrix-update <bundle-url>` streams a bundle (the app passes `.../releases/download/vX.Y.Z/pi-matrix-rpi4-os-<OS version>.raucb`)
   into the inactive slot and reboots.
 - `rauc-post-install` writes `/var/lib/pi-matrix-os/update-pending` (the new slot's name).
 - `rauc-mark-good.service` runs `mark-good` after boot: app and fan services active and `/api/v1/health`
@@ -84,12 +84,14 @@ The app ships separately from the OS (no Buildroot build): the image carries a f
   without the secret or if it does not match the committed public key. `os/build.sh` makes a throwaway
   key pair in `os/keys/dev` for dev builds without a committed public key (`--release` requires it).
 - Legacy bridge: OS 0.1.x units fetch `releases/latest/download/pi-matrix-rpi4.raucb`, and `latest` is now an
-  app release, so `app.yml` copies the newest `os-v*` bundle onto every `v*` release (skipped with a warning if
-  none exists yet). Remove this once no 0.1.x units remain.
+  app release, so the `os-assets` job of `app.yml` also attaches the release's OS bundle as
+  `pi-matrix-rpi4.raucb`. Remove this once no 0.1.x units remain.
 - `/usr/share/pi-matrix/app-version` (the Cargo version baked into the image) makes `app-exec` ignore a
   `/data/app/current` older than the image's own build.
-- Release tags: `vX.Y.Z` app (`app.yml`), `os-vX.Y.Z` OS (`os.yml`). OS units from 0.1.x need one manual
-  `rauc install https://github.com/metril/pi-matrix/releases/download/os-v0.3.0/pi-matrix-rpi4.raucb` first.
+- One release stream: `vX.Y.Z` tags (`app.yml`) carry the app bundle and the OS assets (see Release below).
+  HACS offers the newest release, so OS releases must not be separate. OS units from 0.1.x need one manual
+  `rauc install https://github.com/metril/pi-matrix/releases/download/os-v0.3.0/pi-matrix-rpi4.raucb` first
+  (legacy tag, still published).
 
 ## Tests
 
@@ -100,24 +102,36 @@ shellcheck -x os/build.sh os/board/*.sh os/scripts/*.sh os/board/rootfs-overlay/
 
 ## CI (`.github/workflows/os.yml`)
 
-Runs on pushes to `main`, PRs, `os-v*` tags and manual dispatch, only when `os/**` or the
+Runs on pushes to `main`, PRs and manual dispatch, only when `os/**` or the
 workflow change. Jobs: `os-test` (shellcheck, bats, `mkimage`, no private keys), `image` (full build on
 main and PRs; uploads artifact `pi-matrix-rpi4` with `SHA256SUMS`, 30 days on main, 3 on PRs; main builds
-use `--release`: version = `os/VERSION`, release cert only, throwaway signature), `gate`/`promote`/`sign`
-(`os-v*` tags only, no rebuild) and the `os` aggregator.
+use `--release`: version = `os/VERSION`, release cert only, throwaway signature) and the `os` aggregator.
+There are no OS release tags.
 
-Release: bump `os/VERSION`, merge to main, wait for main's `os` run, then push tag `os-v<VERSION>` on that commit.
-`gate` needs the commit on main with green checks, `promote` needs the tag to equal `os-v$(cat os/VERSION)`
-and finds main's successful `os` run for the exact SHA, `sign` (environment `release`) downloads its artifact,
-checks `SHA256SUMS` and the bundle's manifest version, re-signs with the release key and publishes
-(`pi-matrix-rpi4.img.xz`, `pi-matrix-rpi4.raucb`; not marked latest). If the artifact expired (30 days) or
-the commit had no main `os` run, re-run that run on main (or push an `os/**` change) and tag again.
+## OS release (`.github/workflows/app.yml`, job `os-assets`)
+
+Bump `os/VERSION`, merge to main, wait for main's `os` run, then tag `vX.Y.Z` (the app release) on a commit
+whose `os/` tree is the one main built. `gate` waits for every main check at the tag SHA (including that
+commit's `os` run, if `os/**` changed in it). `os-assets` (environment `release`, `.github/scripts/os-find.sh`):
+
+1. Reads `os/VERSION` at the tag SHA.
+2. Picks the newest successful main `os.yml` push run whose commit has the same `os/` tree as the tag commit
+   and whose `pi-matrix-rpi4` artifact has not expired; checks `SHA256SUMS`, the image name and the bundle's
+   manifest version, re-signs the bundle with the release key.
+3. Otherwise reuses the assets of the newest earlier published `v*` release that carries
+   `pi-matrix-rpi4-os-<version>.raucb` (already release-signed; checked against its `os.json` and the release
+   cert). If there is none, it fails: re-run main's `os` run (Actions, Re-run all jobs), then re-run the release.
+4. Attaches `pi-matrix-rpi4-os-<version>.raucb`, `pi-matrix-rpi4-os-<version>.img.xz`, `os.json` and the
+   legacy `pi-matrix-rpi4.raucb` to the `v` release.
+
+Units pick the OS from the newest release carrying a `pi-matrix-rpi4-os-<version>.raucb` asset
+(legacy `os-v*` releases still count).
 
 - `os` is path-filtered, so do not add it to required checks (it would never report on PRs that
   skip it). `ci.yml` is unaffected.
 - A cold image build took about 1h45 locally; the job limit is 340 min. `os/dl` and `os/ccache` are
   cached (ccache capped at 2G) so later runs are much faster.
-- CI builds sign with a throwaway key; the `sign` job re-signs a promoted main build with the repo secrets.
+- CI builds sign with a throwaway key; `os-assets` re-signs a main build with the repo secrets.
 
 ### Release setup (one-time, user step)
 
