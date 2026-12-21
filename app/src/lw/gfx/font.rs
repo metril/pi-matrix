@@ -110,27 +110,20 @@ struct Grid {
     d: Vec<u8>,
 }
 
-fn glyph_of(f: &Font, ch: char) -> &Glyph {
-    if (ch as u32) < 128 {
-        &f.list[f.asc[ch as usize] as usize]
-    } else {
-        resolve(&f.g, f.up, ch)
-            .and_then(|c| f.g.get(&c))
-            .unwrap_or(&f.list[0])
-    }
-}
-
-/// Unscaled pixel width of `chars`, without rasterizing.
-fn advance(f: &Font, chars: impl Iterator<Item = char>) -> usize {
-    chars
-        .enumerate()
-        .map(|(i, ch)| glyph_of(f, ch).w + if i > 0 { f.tr } else { 0 })
-        .sum()
-}
-
 fn grid(f: &Font, s: &str, sc: usize) -> Grid {
-    let glyph = |ch| glyph_of(f, ch);
-    let w = advance(f, s.chars());
+    let glyph = |ch: char| -> &Glyph {
+        if (ch as u32) < 128 {
+            &f.list[f.asc[ch as usize] as usize]
+        } else {
+            resolve(&f.g, f.up, ch)
+                .and_then(|c| f.g.get(&c))
+                .unwrap_or(&f.list[0])
+        }
+    };
+    let mut w = 0;
+    for (i, ch) in s.chars().enumerate() {
+        w += glyph(ch).w + if i > 0 { f.tr } else { 0 };
+    }
     let h = f.h;
     let mut d = vec![0u8; (w * h).max(1)];
     let mut x = 0;
@@ -180,17 +173,7 @@ fn font_by_index(i: usize) -> &'static Font {
 }
 
 pub fn measure(id: FontId, s: &str, sc: usize) -> usize {
-    advance(font(id), s.chars()) * sc.max(1)
-}
-
-/// Width of `s` with every digit as wide as `0`, so it holds still while digits change.
-pub fn measure_stable(id: FontId, s: &str) -> usize {
-    let zero = |c: char| if c.is_ascii_digit() { '0' } else { c };
-    advance(font(id), s.chars().map(zero))
-}
-
-pub fn height(id: FontId) -> usize {
-    font(id).h
+    grid(font(id), s, sc.max(1)).w
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -432,22 +415,6 @@ fn hour_str(hh: i32, k: &ClockCfg) -> String {
     } else {
         h.to_string()
     }
-}
-
-/// Stable layout box (width, height) of an unscaled [`draw_clock`].
-pub fn clock_box(hh: i32, k: &ClockCfg) -> (usize, usize) {
-    let two = k.lead0 || hour_val(hh, k) >= 10;
-    let sw = measure(FontId::Slab, if two { "00:00" } else { "0:00" }, 1);
-    let mut ex = 0;
-    let mut h = height(FontId::Slab);
-    if k.h12 {
-        ex = measure(FontId::Mote, "PM", 1);
-    }
-    if k.seconds {
-        ex = ex.max(measure(FontId::Glyph, "00", 1));
-        h = h.max(8 + height(FontId::Glyph));
-    }
-    (sw + if ex > 0 { 3 + ex } else { 0 }, h)
 }
 
 fn colon_on(k: &ClockCfg, t: f64, force: bool) -> bool {

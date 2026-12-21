@@ -2250,34 +2250,13 @@ EVD.reef = [
 
 /* time/temp/caption overlay stays on top of every world */
 var WXN = { clear: 'CLEAR', cloudy: 'CLOUDY', rain: 'RAIN NOW', snow: 'SNOW NOW', storm: 'STORM NOW' };
-/* coral, tide, flow, lamp: background softly darkened around the text actually drawn (port: weather.rs) */
-var SOFT_DIM = { coral: 1, tide: 1, flow: 1, lamp: 1 }, DIM_MIN = 0.6, DIM_R = 6, DIM_CORNER = 4;
-function textBox(x, y, w, h) { return w > 0 ? [x - 1, y - 1, x + w + 1, y + h + 1] : null; }
-function stableW(font, str) { return str ? measure(font, String(str).replace(/\d/g, '0')) : 0; }
-function softDim(boxes) {
-  for (var i = 0; i < W * H; i++) {
-    var x = i % W, y = (i / W) | 0, d = DIM_R;
-    for (var n = 0; n < boxes.length; n++) {
-      var b = boxes[n]; if (!b) continue;
-      var xa = b[0], ya = b[1], xb = b[2] - 1, yb = b[3] - 1, r = Math.min(DIM_CORNER, (xb - xa) / 2, (yb - ya) / 2);
-      var dx = Math.max(xa + r - x, x - (xb - r), 0), dy = Math.max(ya + r - y, y - (yb - r), 0);
-      d = Math.min(d, Math.max(Math.sqrt(dx * dx + dy * dy) - r, 0));
-    }
-    if (d >= DIM_R) continue;
-    var u = 1 - d / DIM_R, k = 1 - (1 - DIM_MIN) * u * u;
-    for (var j = i * 3; j < i * 3 + 3; j++) fb[j] = (fb[j] * k + 0.5) | 0;
-  }
-}
+/* coral, tide, flow, lamp: no caption backing rect (port: weather.rs; its hi/lo edge applies to real data only, the mock is outlined) */
+var SOFT_DIM = { coral: 1, tide: 1, flow: 1, lamp: 1 };
 function drawOverlay(c, o, id) {
   var s = c.s, T = TOD[o.tod] || TOD.day, W0 = WX[o.wx] || WX.clear, k = kf(s), tmp = W0.t + T.dt;
   var cap = o.wx === 'clear' && o.fx === 'rain' ? 'RAIN 3PM' : WXN[o.wx];
   var temp = tmp + '°', hl = W0.hl.replace(/H(-?\d+) L(-?\d+)/, function (m, h, l) { return 'H' + (+h + T.dt) + ' L' + (+l + T.dt); });
-  if (SOFT_DIM[id]) {
-    var rb = function (font, str, y) { var w = stableW(font, str); return textBox(124 - w, y, w, FONTS[font].h); };
-    var two = k.lead0 || (k.h12 ? T.hh % 12 || 12 : T.hh) >= 10, ex = k.h12 ? measure('mote', 'PM') : 0, ch = FONTS.slab.h;
-    if (k.seconds) { ex = Math.max(ex, measure('glyph', '00')); ch = Math.max(ch, 8 + FONTS.glyph.h); }
-    softDim([textBox(4, 4, measure('slab', two ? '00:00' : '0:00') + (ex ? 3 + ex : 0), ch), rb('slab', temp, 4), rb('mote', hl, 22), o.fx ? rb('mote', '+3H', 38) : null, textBox(4, 57, stableW('mote', cap.trim() ? cap : ''), FONTS.mote.h)]);
-  } else rect(2, 55, measure('mote', cap) + 4, 9, '#000000', 0.38);
+  if (!SOFT_DIM[id] && cap) rect(2, 55, measure('mote', cap) + 4, 9, '#000000', 0.38);
   drawClock(4, 4, T.hh, T.mm, (36 + Math.floor(c.t)) % 60, k, c.t, P.text, { fx: { outline: '#000000' } });
   text('slab', temp, 124, 4, tempColor(tmp), { align: 'r', outline: '#000000' });
   text('mote', hl, 124, 22, P.text, { align: 'r', outline: '#000000' });
