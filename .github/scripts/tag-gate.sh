@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release gate: the tagged commit must be on origin/main and the checks of its main-branch workflow runs must be green.
-# Only check runs of Actions runs with head_branch=main are considered. This excludes this tag run and the sibling
-# tag run (app.yml vs os.yml gates on the same SHA), so gates never wait on each other, and PR-branch runs.
+# Only check runs of Actions runs with head_branch=main are considered. This excludes this tag run
+# (so the gate never waits on itself) and PR-branch runs. main's os.yml run for the SHA, if any, is waited for.
 # Waits (poll 60 s, up to GATE_TIMEOUT seconds, default 6 h) until none is queued/in_progress, then decides:
 # success|skipped|neutral pass; anything else, or zero checks, fails closed. Needs GH_TOKEN (checks+actions: read),
 # GH_REPO, GITHUB_SHA and a checkout with full history.

@@ -6,15 +6,15 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// OS 0.3.0 and app 99.0.0 are newer than the test OS (0.2.0) and this crate.
-const HDR: &str = r#"[{"tag_name":"os-v0.3.0","draft":false,"prerelease":false},
-  {"tag_name":"v99.0.0","draft":false,"prerelease":false},
+/// OS 0.8.0 and app 99.0.0 are newer than the test OS (0.7.2) and this crate.
+const HDR: &str = r#"[{"tag_name":"v99.0.0","draft":false,"prerelease":false,
+   "assets":[{"name":"pi-matrix-rpi4-os-0.8.0.raucb","state":"uploaded"},{"name":"pi-matrix-app-aarch64.tar.gz"}]},
   {"tag_name":"v0.1.0","draft":false,"prerelease":false}]"#;
 
 fn rauc(bad: bool) -> String {
     let b = if bad { "bad" } else { "good" };
     format!(
-        r#"{{"booted":"A","slots":[{{"rootfs.0":{{"state":"booted","bootname":"A","boot_status":"good","slot_status":{{"bundle":{{"version":"v0.2.0"}}}}}}}},{{"rootfs.1":{{"state":"inactive","bootname":"B","boot_status":"{b}","slot_status":{{"bundle":{{"version":"v0.3.0"}}}}}}}}]}}"#
+        r#"{{"booted":"A","slots":[{{"rootfs.0":{{"state":"booted","bootname":"A","boot_status":"good","slot_status":{{"bundle":{{"version":"v0.7.2"}}}}}}}},{{"rootfs.1":{{"state":"inactive","bootname":"B","boot_status":"{b}","slot_status":{{"bundle":{{"version":"v0.8.0"}}}}}}}}]}}"#
     )
 }
 
@@ -38,12 +38,17 @@ fn at(hour: u8) -> UpdaterOpts {
 const PUB: &str = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAAHkktVH2P5RfgbUfsO1Su3FM7jNougSsbvtrg1lBumI=\n-----END PUBLIC KEY-----\n";
 
 async fn srv(release: bool, latest: &str, bad: bool, hour: u8) -> Srv {
+    srv_os(release, latest, bad, hour, "0.7.2").await
+}
+
+async fn srv_os(release: bool, latest: &str, bad: bool, hour: u8, installed: &str) -> Srv {
     let latest = latest.to_string();
+    let installed = format!("VERSION_ID=\"v{installed}\"\n");
     start_full(
         |f| f,
         move |ops, os| {
             if release {
-                std::fs::write(&os.os_release, "VERSION_ID=\"v0.2.0\"\n").unwrap();
+                std::fs::write(&os.os_release, &installed).unwrap();
                 std::fs::write(&os.app_pub, PUB).unwrap();
             }
             let mut o = ops.outputs.lock().unwrap();
@@ -104,8 +109,8 @@ async fn get_reports_versions() {
     let s = srv(true, HDR, false, 12).await;
     let t = s.token().await;
     let v = until_latest(&s, &t).await;
-    assert_eq!(v["os"]["installed"], "0.2.0");
-    assert_eq!(v["os"]["latest"], "0.3.0");
+    assert_eq!(v["os"]["installed"], "0.7.2");
+    assert_eq!(v["os"]["latest"], "0.8.0");
     assert_eq!(v["os"]["state"], "idle");
     assert_eq!(v["auto"], true);
     assert!(v["os"]["failed"].is_null());
@@ -237,7 +242,7 @@ async fn unconfirmed_slot_refuses_install() {
     let s = start_full(
         |f| f,
         |ops, os| {
-            std::fs::write(&os.os_release, "VERSION_ID=0.2.0\n").unwrap();
+            std::fs::write(&os.os_release, "VERSION_ID=0.7.2\n").unwrap();
             std::fs::create_dir_all(&os.state).unwrap();
             std::fs::write(os.state.join("update-pending"), "B\n").unwrap();
             ops.outputs
@@ -310,7 +315,7 @@ async fn rollback_is_reported_and_not_retried_nightly() {
     let s = srv(true, HDR, true, 3).await;
     let t = s.token().await;
     let v = until_latest(&s, &t).await;
-    assert_eq!(v["os"]["failed"], "0.3.0");
+    assert_eq!(v["os"]["failed"], "0.8.0");
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(installs(&s), 0);
 }
@@ -336,7 +341,7 @@ async fn get_reports_both_channels() {
     assert_eq!(v["app"]["installed"], env!("CARGO_PKG_VERSION"));
     assert_eq!(v["app"]["latest"], "99.0.0");
     assert_eq!(v["app"]["state"], "idle");
-    assert_eq!(v["os"]["latest"], "0.3.0");
+    assert_eq!(v["os"]["latest"], "0.8.0");
 }
 
 #[tokio::test]
@@ -353,11 +358,60 @@ async fn os_install_passes_versioned_bundle_url() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    {
+        let calls = s.ops.calls.lock().unwrap();
+        let c = calls.iter().find(|c| c[0] == "pi-matrix-update").unwrap();
+        assert_eq!(
+            c[1],
+            "https://github.com/metril/pi-matrix/releases/download/v99.0.0/pi-matrix-rpi4-os-0.8.0.raucb"
+        );
+    }
+    // The status names the release that carries each channel's latest (release notes link).
+    let v = get(&s, &t).await;
+    assert_eq!(v["os"]["release_tag"], "v99.0.0");
+    assert_eq!(v["app"]["release_tag"], "v99.0.0");
+}
+
+#[tokio::test]
+async fn old_os_needs_a_manual_install_for_app_release_bundles() {
+    let s = srv_os(true, HDR, false, 3, "0.7.1").await;
+    let t = s.token().await;
+    let v = until_latest(&s, &t).await;
+    assert!(v["os"]["note"]
+        .as_str()
+        .unwrap()
+        .contains("manual install once"));
+    assert_eq!(
+        post(&s, &t, Some(json!({"target": "os"}))).await.status(),
+        409
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(installs(&s), 0, "no nightly OS install either");
+}
+
+#[tokio::test]
+async fn legacy_os_release_is_still_installable() {
+    let legacy = r#"[{"tag_name":"os-v0.8.0","draft":false,"prerelease":false},
+      {"tag_name":"v0.1.0","draft":false,"prerelease":false}]"#;
+    let s = srv(true, legacy, false, 12).await;
+    let t = s.token().await;
+    let v = until_latest(&s, &t).await;
+    assert_eq!(v["os"]["release_tag"], "os-v0.8.0");
+    assert_eq!(
+        post(&s, &t, Some(json!({"target": "os"}))).await.status(),
+        202
+    );
+    for _ in 0..100 {
+        if installs(&s) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let calls = s.ops.calls.lock().unwrap();
     let c = calls.iter().find(|c| c[0] == "pi-matrix-update").unwrap();
     assert_eq!(
         c[1],
-        "https://github.com/metril/pi-matrix/releases/download/os-v0.3.0/pi-matrix-rpi4.raucb"
+        "https://github.com/metril/pi-matrix/releases/download/os-v0.8.0/pi-matrix-rpi4.raucb"
     );
 }
 
@@ -391,7 +445,7 @@ async fn app_updates_off_without_public_key() {
     let s = start_full(
         |f| f,
         |ops, os| {
-            std::fs::write(&os.os_release, "VERSION_ID=\"v0.2.0\"\n").unwrap();
+            std::fs::write(&os.os_release, "VERSION_ID=\"v0.7.2\"\n").unwrap();
             ops.outputs
                 .lock()
                 .unwrap()
@@ -415,7 +469,7 @@ async fn unconfirmed_app_refuses_app_but_not_os() {
     let s = start_full(
         |f| f,
         |ops, os| {
-            std::fs::write(&os.os_release, "VERSION_ID=\"v0.2.0\"\n").unwrap();
+            std::fs::write(&os.os_release, "VERSION_ID=\"v0.7.2\"\n").unwrap();
             std::fs::write(&os.app_pub, PUB).unwrap();
             std::fs::create_dir_all(&os.app).unwrap();
             std::fs::write(os.app.join("pending"), "98.0.0\n").unwrap();
@@ -475,7 +529,7 @@ async fn failed_check_retries_then_waits() {
     assert!(get(&s, &t).await["os"]["latest"].is_null());
     set(Ok(HDR.into()));
     let v = until_latest(&s, &t).await;
-    assert_eq!(v["os"]["latest"], "0.3.0");
+    assert_eq!(v["os"]["latest"], "0.8.0");
     // Success: back to the long cadence, no more checks.
     tokio::time::sleep(Duration::from_millis(100)).await;
     let n = curl_calls(&s);
