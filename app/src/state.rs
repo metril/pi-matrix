@@ -1117,7 +1117,11 @@ impl AppState {
         same.item_remaining_ms = st.item_remaining_ms;
         // A rise means the item restarted (a single-item playlist repeats, or the same item was
         // re-selected), which clients would otherwise never learn of.
-        let restarted = st.item_remaining_ms > l.display.item_remaining_ms;
+        // Jitter in the countdown must not count: require a real jump.
+        let restarted = match (st.item_remaining_ms, l.display.item_remaining_ms) {
+            (Some(new), Some(old)) => new > old.saturating_add(500),
+            _ => false,
+        };
         if same != st || restarted {
             l.display = st.clone();
             self.publish(Event::Display(st));
@@ -2536,6 +2540,25 @@ mod tests {
             sub.recv_timeout(T),
             Some(Event::Display(d)) if d.item_remaining_ms == Some(2000)
         ));
+    }
+
+    #[test]
+    fn display_no_event_for_small_rise() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let sub = s.subscribe();
+        sub.recv_timeout(T);
+        let st = |ms| DisplayStatus {
+            source: Source::Playlist,
+            page: Some("a".into()),
+            playlist: Some("l".into()),
+            item_remaining_ms: Some(ms),
+            ..DisplayStatus::idle()
+        };
+        s.set_display_status(st(2000));
+        assert!(matches!(sub.recv_timeout(T), Some(Event::Display(_))));
+        s.set_display_status(st(2001));
+        assert!(sub.try_iter().next().is_none());
     }
 
     #[test]

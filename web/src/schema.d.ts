@@ -5766,7 +5766,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        /** @description A tar from GET /system/backup, or a legacy (format 1) JSON backup; at most 80 MiB */
+        /** @description A tar from GET /system/backup, or a legacy (format 1) JSON backup; at most 128 MiB */
         requestBody: {
             content: {
                 "application/x-tar": number[];
@@ -5788,7 +5788,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Over 80 MiB */
+            /** @description Over 128 MiB, or the restored media exceed the 128 MiB cap */
             413: {
                 headers: {
                     [name: string]: unknown;
