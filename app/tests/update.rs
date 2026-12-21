@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// OS 0.3.0 and app 99.0.0 are newer than the test OS (0.2.0) and this crate.
-const HDR: &str = r#"[{"tag_name":"os-v0.3.0","draft":false,"prerelease":false},
-  {"tag_name":"v99.0.0","draft":false,"prerelease":false},
+const HDR: &str = r#"[{"tag_name":"v99.0.0","draft":false,"prerelease":false,
+   "assets":[{"name":"pi-matrix-rpi4-os-0.3.0.raucb"},{"name":"pi-matrix-app-aarch64.tar.gz"}]},
   {"tag_name":"v0.1.0","draft":false,"prerelease":false}]"#;
 
 fn rauc(bad: bool) -> String {
@@ -343,6 +343,38 @@ async fn get_reports_both_channels() {
 async fn os_install_passes_versioned_bundle_url() {
     let s = srv(true, HDR, false, 12).await;
     let t = s.token().await;
+    assert_eq!(
+        post(&s, &t, Some(json!({"target": "os"}))).await.status(),
+        202
+    );
+    for _ in 0..100 {
+        if installs(&s) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    {
+        let calls = s.ops.calls.lock().unwrap();
+        let c = calls.iter().find(|c| c[0] == "pi-matrix-update").unwrap();
+        assert_eq!(
+            c[1],
+            "https://github.com/metril/pi-matrix/releases/download/v99.0.0/pi-matrix-rpi4-os-0.3.0.raucb"
+        );
+    }
+    // The status names the release that carries each channel's latest (release notes link).
+    let v = get(&s, &t).await;
+    assert_eq!(v["os"]["release_tag"], "v99.0.0");
+    assert_eq!(v["app"]["release_tag"], "v99.0.0");
+}
+
+#[tokio::test]
+async fn legacy_os_release_is_still_installable() {
+    let legacy = r#"[{"tag_name":"os-v0.3.0","draft":false,"prerelease":false},
+      {"tag_name":"v0.1.0","draft":false,"prerelease":false}]"#;
+    let s = srv(true, legacy, false, 12).await;
+    let t = s.token().await;
+    let v = until_latest(&s, &t).await;
+    assert_eq!(v["os"]["release_tag"], "os-v0.3.0");
     assert_eq!(
         post(&s, &t, Some(json!({"target": "os"}))).await.status(),
         202

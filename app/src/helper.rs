@@ -16,7 +16,7 @@ pub const DEFAULT_SOCK: &str = "/run/pi-matrix/helper.sock";
 pub const UNAVAILABLE: &str = "helper unavailable";
 const MAX_DEADLINE: Duration = Duration::from_secs(1800);
 const MAX_LINE: u64 = 64 * 1024;
-const OS_URL_PREFIX: &str = "https://github.com/metril/pi-matrix/releases/download/os-v";
+const OS_URL_PREFIX: &str = "https://github.com/metril/pi-matrix/releases/download/";
 const CONN_NAMES: [&str; 4] = ["wifi", "wifi-new", "wifi-new2", "setup-ap"];
 const SYSTEMCTL: [&[&str]; 9] = [
     &["reboot"],
@@ -602,6 +602,9 @@ mod tests {
         let u = |s: &str| Req::OsUpdate { url: s.into() }.validate(&p).is_ok();
         assert!(u(
             "https://github.com/metril/pi-matrix/releases/download/os-v0.5.0/pi-matrix-rpi4.raucb"
+        ));
+        assert!(u(
+            "https://github.com/metril/pi-matrix/releases/download/v0.1.70/pi-matrix-rpi4-os-0.7.1.raucb"
         ));
         assert!(!u("https://evil.example/os-v0.5.0/x"));
         assert!(!u(
