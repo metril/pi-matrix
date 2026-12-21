@@ -981,7 +981,7 @@ mod tests {
         let pending = r#"{"tag_name":"os-v0.7.3","draft":false,"prerelease":false,"assets":[{"name":"pi-matrix-rpi4.raucb","state":"starter"}]}"#.to_string();
         let ok = rel("os-v0.7.2", &["pi-matrix-rpi4.raucb"], false, false);
         for bad in [none, other, pending] {
-            assert_eq!(os(&[bad.clone()]), None);
+            assert_eq!(os(std::slice::from_ref(&bad)), None);
             assert_eq!(
                 os(&[bad, ok.clone()]),
                 Some(("0.7.2".into(), "os-v0.7.2".into()))
