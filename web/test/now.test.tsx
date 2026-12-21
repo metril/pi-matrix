@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { render } from 'preact-render-to-string';
-import { Now, adjustBody, canStep, pauseBody } from '../src/screens/Now';
+import { Now, adjustBody, canStep, isLw, nowLabel, pauseBody, stepBody } from '../src/screens/Now';
 import { ContentSheet } from '../src/screens/ContentSheet';
 import { AppCtx, createStore } from '../src/lib/store';
 import { nameMaps } from '../src/lib/library';
@@ -110,7 +110,7 @@ test('previous and next stay but are disabled when there is nothing to step', ()
   expect(one).toContain('aria-label="Next"');
   expect(one).toContain('aria-disabled="true"');
   expect(one).toContain('Not available: only one page is showing');
-  expect(html(disp({}))).not.toContain('aria-disabled="true"');
+  expect(html(disp({}))).toContain('aria-label="Next" aria-disabled="false"');
   expect(canStep({ source: 'notification', queued: 0 })).toBe(true);
   expect(canStep({ source: 'playlist', playlist: 'lw-auto', queued: 0 })).toBe(true);
   expect(canStep({ source: 'override', page_count: 3, queued: 0 })).toBe(false);
@@ -121,4 +121,39 @@ test('no limit sends no minutes', () => {
   expect(pauseBody(true, 30)).toEqual({ on: true, minutes: 30 });
   expect(pauseBody(false, 30)).toEqual({ on: false });
   expect(adjustBody(-15)).toEqual({ on: true, delta_minutes: -15 });
+});
+
+const names = { pages: { p1: 'Weather' }, playlists: { pl: 'Home' } };
+const base: Record<string, unknown> = { queued: 0 };
+
+test('content row is one labelled button with a chevron', () => {
+  const h = html(disp({ item_remaining_ms: 6000, paused: true }));
+  expect(h).toContain('aria-label="Choose what\'s shown"');
+  expect(h).toContain('class="trw tr-c"');
+  expect(h).not.toContain('>Change<');
+  expect(h).toContain('Playlist</span><span>pl</span>');
+  expect(h).toContain('1 of 3');
+  expect(h).toContain('6\u2009s left');
+});
+
+test('two-line labels per state', () => {
+  const l = (o: Record<string, unknown>, scene?: string, kind?: string, left: number | null = null) => nowLabel({ ...base, ...o } as never, names, scene, kind, left);
+  expect(l({ source: 'playlist', playlist: 'pl', page: 'p1', page_index: 1, page_count: 5 }, undefined, undefined, 6)).toEqual({ name: 'Home', sub: 'Weather \u00b7 2 of 5 \u00b7 6\u2009s left' });
+  expect(l({ source: 'playlist', playlist: 'lw-auto' }, 'weather')).toEqual({ name: 'Weather', sub: 'Auto mode' });
+  expect(l({ source: 'playlist', playlist: 'lw-ride' })).toEqual({ name: 'Living Window', sub: 'Ride mode' });
+  expect(l({ source: 'page', page: 'p1' })).toEqual({ name: 'Weather', sub: 'Single page' });
+  expect(l({ source: 'content' }, undefined, 'text')).toEqual({ name: 'Custom content', sub: 'Text' });
+});
+
+test('step under Living Window targets the scene', () => {
+  const lw = { source: 'playlist', playlist: 'lw-home', queued: 0 } as never;
+  expect(isLw(lw)).toBe(true);
+  expect(stepBody('next', lw)).toEqual({ direction: 'next', target: 'scene' });
+  expect(stepBody('prev', { source: 'playlist', playlist: 'pl', queued: 0 } as never)).toEqual({ direction: 'prev' });
+});
+
+test('living window chip', () => {
+  const h = html(full({ display: { source: 'playlist', playlist: 'lw-night', queued: 0 }, lw: { scene: 'night' } }));
+  expect(h).toContain('Living Window</span><span>Night</span>');
+  expect(h).toContain('Night mode');
 });

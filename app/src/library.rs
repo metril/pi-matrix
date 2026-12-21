@@ -12,13 +12,16 @@ use thiserror::Error;
 use utoipa::ToSchema;
 
 const FILE: &str = "library.json";
-pub const MAX_PAGES: usize = 100;
-pub const MAX_PLAYLISTS: usize = 32;
-pub const MAX_ITEMS: usize = 64;
+/// The serialized library may not grow past this (it is loaded whole and rewritten on every edit).
+pub const MAX_LIBRARY_BYTES: usize = 4 << 20;
 pub const MAX_POINTS: usize = 128;
 pub const PAGE_TYPES: [&str; 7] = [
     "text", "value", "icon", "image", "progress", "graph", "clock",
 ];
+
+fn default_true() -> bool {
+    true
+}
 
 fn default_duration() -> u16 {
     10
@@ -98,6 +101,9 @@ pub struct Playlist {
     pub id: String,
     pub name: String,
     pub items: Vec<PlaylistItem>,
+    /// Listed in Home Assistant's playlist select. Playlists saved before this field existed count as shown.
+    #[serde(default = "default_true")]
+    pub ha: bool,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug, Default)]
@@ -304,8 +310,8 @@ fn validate_playlist(l: &Playlist, lib: &Library) -> Result<(), LibError> {
     if l.name.chars().count() > 64 || l.name.chars().any(char::is_control) {
         return Err(bad("name", "at most 64 characters, no control characters"));
     }
-    if !(1..=MAX_ITEMS).contains(&l.items.len()) {
-        return Err(bad("items", "1-64 items"));
+    if l.items.is_empty() {
+        return Err(bad("items", "at least 1 item"));
     }
     for (i, it) in l.items.iter().enumerate() {
         if let Some(d) = it.duration_s {
@@ -319,9 +325,6 @@ fn validate_playlist(l: &Playlist, lib: &Library) -> Result<(), LibError> {
 }
 
 pub fn validate_library(l: &Library, media_exists: &dyn Fn(&str) -> bool) -> Result<(), LibError> {
-    if l.pages.len() > MAX_PAGES || l.playlists.len() > MAX_PLAYLISTS {
-        return Err(LibError::Full);
-    }
     for p in &l.pages {
         validate_page(p, media_exists)?;
     }
@@ -427,6 +430,12 @@ impl LibraryStore {
         let base = lock(&self.inner).lib.clone();
         let mut next = (*base).clone();
         f(&mut next)?;
+        // A change that shrinks the library is always allowed, so a full one can be trimmed.
+        let size = |l: &Library| serde_json::to_vec(l).map_or(0, |b| b.len());
+        let grown = size(&next);
+        if grown > MAX_LIBRARY_BYTES && grown > size(&base) {
+            return Err(LibError::Full);
+        }
         write_json_atomic(&self.dir, FILE, &next).map_err(|e| {
             eprintln!("library: write failed: {e}");
             LibError::Io(e.to_string())
@@ -472,7 +481,6 @@ impl LibraryStore {
         self.commit(|lib| {
             match lib.pages.iter().position(|p| p.id == page.id) {
                 Some(i) => lib.pages[i] = page,
-                None if lib.pages.len() >= MAX_PAGES => return Err(LibError::Full),
                 None => lib.pages.push(page),
             }
             Ok(())
@@ -506,7 +514,6 @@ impl LibraryStore {
             validate_playlist(&pl, lib)?;
             match lib.playlists.iter().position(|p| p.id == pl.id) {
                 Some(i) => lib.playlists[i] = pl,
-                None if lib.playlists.len() >= MAX_PLAYLISTS => return Err(LibError::Full),
                 None => lib.playlists.push(pl),
             }
             Ok(())
@@ -632,6 +639,7 @@ mod tests {
                     duration_s: None,
                 })
                 .collect(),
+            ha: false,
         }
     }
     fn any(_: &str) -> bool {
@@ -729,8 +737,7 @@ mod tests {
         z.duration_s = 0;
         assert_eq!(field(s.put_page(z, &any).unwrap_err()), "duration_s");
         s.put_page(text("a"), &any).unwrap();
-        let names = vec!["a"; 65];
-        assert_eq!(field(s.put_playlist(pl("l", &names)).unwrap_err()), "items");
+        assert_eq!(field(s.put_playlist(pl("l", &[])).unwrap_err()), "items");
         assert_eq!(s.get().pages.len(), 1);
     }
 
@@ -873,24 +880,60 @@ mod tests {
     }
 
     #[test]
-    fn page_101st_full() {
+    fn counts_are_not_limited() {
         let (_d, s) = store();
-        for i in 0..100 {
+        for i in 0..120 {
             s.put_page(text(&format!("p{i}")), &any).unwrap();
         }
-        assert_eq!(s.put_page(text("extra"), &any).unwrap_err(), LibError::Full);
-        s.put_page(text("p5"), &any).unwrap();
-        assert_eq!(s.get().pages.len(), 100);
+        for i in 0..40 {
+            s.put_playlist(pl(&format!("l{i}"), &["p0"])).unwrap();
+        }
+        let many: Vec<&str> = (0..100).map(|_| "p0").collect();
+        s.put_playlist(pl("big", &many)).unwrap();
+        assert_eq!(s.get().pages.len(), 120);
+        assert_eq!(s.get().playlists.len(), 41);
     }
 
     #[test]
-    fn playlist_33rd_full() {
+    fn library_size_guard_is_library_full() {
+        let (_d, s) = store();
+        let mut big = text("b");
+        if let PageKind::Text { text, .. } = &mut big.kind {
+            *text = "x".repeat(200);
+        }
+        let lib = Library {
+            pages: (0..MAX_LIBRARY_BYTES / 150)
+                .map(|i| Page {
+                    id: format!("p{i}"),
+                    ..big.clone()
+                })
+                .collect(),
+            playlists: vec![],
+        };
+        assert_eq!(s.replace(lib).unwrap_err(), LibError::Full);
+        assert!(s.get().pages.is_empty());
+        s.put_page(text("a"), &any).unwrap();
+    }
+
+    #[test]
+    fn ha_flag_defaults_true_when_missing_and_roundtrips() {
+        let old: Playlist = serde_json::from_str(
+            r#"{"id":"a","name":"A","items":[{"page":"p","duration_s":null}]}"#,
+        )
+        .unwrap();
+        assert!(old.ha);
+        let lib: Library =
+            serde_json::from_str(r#"{"pages":[],"playlists":[{"id":"a","name":"A","items":[]}]}"#)
+                .unwrap();
+        assert!(lib.playlists[0].ha);
         let (_d, s) = store();
         s.put_page(text("a"), &any).unwrap();
-        for i in 0..32 {
-            s.put_playlist(pl(&format!("l{i}"), &["a"])).unwrap();
-        }
-        assert_eq!(s.put_playlist(pl("x", &["a"])).unwrap_err(), LibError::Full);
+        s.put_playlist(pl("x", &["a"])).unwrap();
+        assert!(!s.get().playlists[0].ha);
+        let mut p = pl("x", &["a"]);
+        p.ha = true;
+        s.put_playlist(p).unwrap();
+        assert!(s.get().playlists[0].ha);
     }
 
     #[test]

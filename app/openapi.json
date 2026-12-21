@@ -1234,7 +1234,7 @@
             }
           },
           "507": {
-            "description": "Media quota full",
+            "description": "Not enough free space",
             "content": {
               "application/json": {
                 "schema": {
@@ -1692,7 +1692,7 @@
             }
           },
           "507": {
-            "description": "Page limit reached",
+            "description": "Library full",
             "content": {
               "application/json": {
                 "schema": {
@@ -2109,7 +2109,7 @@
             }
           },
           "507": {
-            "description": "Playlist limit reached",
+            "description": "Library full",
             "content": {
               "application/json": {
                 "schema": {
@@ -3865,6 +3865,15 @@
           "queued"
         ],
         "properties": {
+          "item_remaining_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Milliseconds left of the current playlist item, as of this status (frozen while paused).\nOnly playlists report it. It is not republished as it counts down: clients count on from\nthe moment the status arrived, and a new status comes with every page change or pause change.",
+            "minimum": 0
+          },
           "notification": {
             "type": [
               "integer",
@@ -4511,40 +4520,10 @@
         "type": "object",
         "required": [
           "upload_bytes",
-          "media_items",
-          "media_bytes",
-          "pages",
-          "playlists",
-          "playlist_items",
           "notifications"
         ],
         "properties": {
-          "media_bytes": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "media_items": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
-          },
           "notifications": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
-          },
-          "pages": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
-          },
-          "playlist_items": {
-            "type": "integer",
-            "format": "int32",
-            "minimum": 0
-          },
-          "playlists": {
             "type": "integer",
             "format": "int32",
             "minimum": 0
@@ -7494,6 +7473,15 @@
             "format": "int64",
             "minimum": 0
           },
+          "free_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Free bytes on the data volume (uploads keep 64 MiB of it unused); absent if unreadable.",
+            "minimum": 0
+          },
           "items": {
             "type": "integer",
             "format": "int32",
@@ -8138,6 +8126,10 @@
           "items"
         ],
         "properties": {
+          "ha": {
+            "type": "boolean",
+            "description": "Listed in Home Assistant's playlist select. Playlists saved before this field existed count as shown."
+          },
           "id": {
             "type": "string"
           },

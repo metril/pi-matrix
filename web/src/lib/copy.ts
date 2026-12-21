@@ -20,7 +20,7 @@ export function errorText(ctx: Ctx, status: number | 'network', unit: string, ex
     case 'media:413': return 'Too large';
     case 'media:422': return `Not an image ${unit} can show (use PNG, GIF or JPEG)`;
     case 'media:507': return 'Storage full. Delete something first.';
-    case 'restore:413': return 'That file is over 80 MB.';
+    case 'restore:413': return 'That file is too large to restore.';
     case 'restore:422': return "That file isn't a pi-matrix backup. Nothing was changed.";
     case 'restore:429': return 'A backup or restore is already running.';
     case 'restore:507': return `The backup doesn't fit ${unit}'s storage limits.`;

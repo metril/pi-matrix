@@ -60,7 +60,7 @@ pub async fn get_page(
         (status = 200, body = Page, description = "Replaced"),
         (status = 401, body = ErrorBody), (status = 422, body = FieldError),
         (status = 500, body = ErrorBody),
-        (status = 507, body = ErrorBody, description = "Page limit reached")))]
+        (status = 507, body = ErrorBody, description = "Library full")))]
 pub async fn put_page(
     State(c): State<Shared>,
     Path(id): Path<String>,
@@ -118,7 +118,7 @@ pub async fn list_playlists(State(c): State<Shared>) -> Json<Vec<Playlist>> {
         (status = 200, body = Playlist, description = "Replaced"),
         (status = 401, body = ErrorBody), (status = 422, body = FieldError),
         (status = 500, body = ErrorBody),
-        (status = 507, body = ErrorBody, description = "Playlist limit reached")))]
+        (status = 507, body = ErrorBody, description = "Library full")))]
 pub async fn put_playlist(
     State(c): State<Shared>,
     Path(id): Path<String>,

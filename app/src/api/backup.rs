@@ -11,9 +11,9 @@ use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
-/// Media quota (64 MiB) plus room for the manifest and tar headers. Larger uploads are refused
-/// before they fill the disk.
-pub const MAX_RESTORE: u64 = 80 << 20;
+/// Largest restore upload: media has no count limit, so this bounds the staging space instead.
+/// Larger uploads are refused before they fill the disk.
+pub const MAX_RESTORE: u64 = 128 << 20;
 const CHUNK: usize = 64 << 10;
 const SEND_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 /// Upload staging lives inside the data dir, the only place the app may write.

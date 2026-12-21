@@ -110,7 +110,9 @@ impl From<LibError> for ApiError {
             LibError::Invalid(f) => ApiError::Field(f),
             LibError::NotFound => ApiError::Status(StatusCode::NOT_FOUND),
             LibError::InUse(r) => ApiError::InUse(r),
-            LibError::Full => ApiError::Full,
+            LibError::Full => {
+                ApiError::StatusMsg(StatusCode::INSUFFICIENT_STORAGE, "library full".into())
+            }
             LibError::Io(m) => ApiError::Server(m),
         }
     }

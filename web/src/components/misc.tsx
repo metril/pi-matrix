@@ -1,5 +1,5 @@
 import type { ComponentChildren } from 'preact';
-import { IconBell, IconLayers, IconList, IconLock, IconPlay, IconWarning } from '../icons';
+import { IconBell, IconLayers, IconList, IconLock, IconPlay, IconSun, IconWarning } from '../icons';
 import { TS } from '../lib/format';
 import type { components } from '../schema.d.ts';
 
@@ -69,7 +69,8 @@ const SRC: Record<Source, [string, (p: { size?: number }) => preact.JSX.Element]
   override: ['Override', IconPlay],
   content: ['Fixed content', IconLock],
 };
-export function SourceChip({ source }: { source: Source }) {
-  const [text, Ic] = SRC[source];
+/** `lw`: the playlist is a Living Window mode. */
+export function SourceChip({ source, lw }: { source: Source; lw?: boolean }) {
+  const [text, Ic] = lw && source === 'playlist' ? (['Living Window', IconSun] as const) : SRC[source];
   return <span class="chip acc"><Ic size={14} />{text}</span>;
 }

@@ -1112,9 +1112,14 @@ impl AppState {
         d.hold_tick(now);
         (st.paused, st.paused_until) = d.held(now, utc_now_s());
         let mut l = lock(&self.live);
-        if l.display != st {
+        // The countdown alone is not an event; GET /state and the next change carry the fresh value.
+        let mut same = l.display.clone();
+        same.item_remaining_ms = st.item_remaining_ms;
+        if same != st {
             l.display = st.clone();
             self.publish(Event::Display(st));
+        } else {
+            l.display.item_remaining_ms = st.item_remaining_ms;
         }
     }
 
