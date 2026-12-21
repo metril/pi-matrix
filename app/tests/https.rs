@@ -86,7 +86,7 @@ async fn put_swaps_cert_for_new_handshakes_and_persists() {
     assert!(!again.info().self_signed);
     use std::os::unix::fs::PermissionsExt;
     for f in ["fullchain.pem", "privkey.pem"] {
-        let m = std::fs::metadata(dir.join("tls").join(f)).unwrap();
+        let m = std::fs::metadata(dir.join("tls/current").join(f)).unwrap();
         assert_eq!(m.permissions().mode() & 0o777, 0o600, "{f}");
     }
     assert_eq!(
