@@ -352,7 +352,15 @@ fn scene_inputs(
         ov: Some(ov),
         ..WeatherCtx::default()
     };
-    let almanac = site.map(|s| AlmanacView::compute(wall.utc_s, tz_offset_s(wall), s.lat, s.lon));
+    let almanac = site.map(|s| {
+        AlmanacView::compute(
+            wall.utc_s,
+            tz_offset_s(wall),
+            s.lat,
+            s.lon,
+            inp.settings.clock.h12,
+        )
+    });
     let l = wall.local;
     let night = NightClock {
         hh: i32::from(l.hour),
