@@ -53,6 +53,9 @@ impl MediaInfo {
 /// Free space that persistent uploads must leave on the data volume.
 pub const SPACE_RESERVE: u64 = 64 << 20;
 
+/// Hard cap on the re-encoded media a restore may hold in memory.
+const MAX_RESTORE_MEDIA: u64 = 128 << 20;
+
 /// Free bytes on the volume holding `path`; `None` when it cannot be read.
 pub fn free_space(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
@@ -730,6 +733,11 @@ impl MediaStore {
         free_space(&self.space.0)
     }
 
+    /// Free bytes available to uploads: free space minus the reserve.
+    pub fn usable_free_bytes(&self) -> Option<u64> {
+        self.free_bytes().map(|f| f.saturating_sub(self.space.1))
+    }
+
     /// Whether `add` more bytes (while `freed` bytes go) still leave the reserve free.
     fn fits(&self, add: u64, freed: u64) -> bool {
         self.free_bytes()
@@ -776,6 +784,12 @@ impl MediaStore {
     ) -> Result<Prepared, MediaError> {
         let mut seen = HashSet::new();
         let mut total = 0u64;
+        let mut fresh = 0u64;
+        let live: HashSet<String> = lock(&self.shared.inner)
+            .items
+            .iter()
+            .map(|i| format!("{}.{}", i.id, i.ext()))
+            .collect();
         let mut out = Vec::new();
         for (n, item) in items.into_iter().enumerate() {
             let (info, bytes) = item?;
@@ -819,11 +833,18 @@ impl MediaStore {
                 (i, stored)
             };
             total += stored.0.bytes;
+            if total > MAX_RESTORE_MEDIA {
+                return Err(MediaError::TooLarge);
+            }
+            // Old files are removed only at commit, so nothing is freed; files that are
+            // already live are not rewritten.
+            if !live.contains(&format!("{}.{}", stored.0.id, stored.0.ext())) {
+                fresh += stored.0.bytes;
+                if !self.fits(fresh, 0) {
+                    return Err(MediaError::Full);
+                }
+            }
             out.push(stored);
-        }
-        // The old files go when the restore commits, so they count as free.
-        if !self.fits(total, self.usage().1) {
-            return Err(MediaError::Full);
         }
         Ok(Prepared(out))
     }

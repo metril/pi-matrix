@@ -119,7 +119,7 @@ export function Now() {
       <div class="nowl">
         <LedPreview src={{ mode: 'live' }} names={{ ...names.pages, ...names.playlists }} />
         <Group>
-          <button type="button" class="row rowbtn pick" aria-label="Choose what's shown" onClick={() => setSheet(true)}>
+          <button type="button" class="row rowbtn pick" aria-label={`Choose what's shown. Now: ${label.name}, ${label.sub}`} onClick={() => setSheet(true)}>
             <span class="lbl">
               <span class="l1"><SourceChip source={display.source} lw={isLw(display)} /><span>{label.name}</span></span>
               <span class="sec">{label.sub}</span>

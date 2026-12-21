@@ -44,7 +44,8 @@
 .mtile{display:flex;flex-direction:column;gap:4px;padding:6px;border-radius:10px}.mtile.sel{outline:2px solid var(--accent)}
 .unsaved{position:sticky;bottom:72px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)}.unsaved span{flex:1 1 120px;font-weight:500}
 .libed{margin-top:16px}.has-id .libl{display:none}
-@media (min-width:960px){.libgrid.has-id{display:grid;grid-template-columns:5fr 7fr;gap:32px;align-items:start}.has-id .libl{display:block}.libed{margin-top:0}.unsaved{bottom:16px}}
+@media (min-width:960px){.libgrid.has-id{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:32px;align-items:start}.has-id .libl{display:block}.libed{margin-top:0}.unsaved{bottom:16px}}
+.libl .lbl>span:not(.nl),.plitem .lbl>span{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .unsaved.flash{outline:2px solid var(--warn);outline-offset:2px}
 .plitem{gap:8px}.plitem .lbl{min-width:0;flex:1}.plitem .inp.num{width:72px;flex:none}.plitem .thumbw{width:64px}
 .lhead.sec{font:var(--t-small);color:var(--text-2);margin:16px 0 8px}.lhead.sec .num{margin-left:auto}

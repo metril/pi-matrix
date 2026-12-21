@@ -2697,7 +2697,8 @@ export interface components {
             bytes: number;
             /**
              * Format: int64
-             * @description Free bytes on the data volume (uploads keep 64 MiB of it unused); absent if unreadable.
+             * @description Bytes still available for uploads (free space on the data volume minus the reserve
+             *     that uploads leave unused, never negative); absent if unreadable.
              */
             free_bytes?: number | null;
             /** Format: int32 */
@@ -2936,6 +2937,17 @@ export interface components {
         Playlist: {
             /** @description Listed in Home Assistant's playlist select. Playlists saved before this field existed count as shown. */
             ha?: boolean;
+            id: string;
+            items: components["schemas"]["PlaylistItem"][];
+            name: string;
+        };
+        /** @description Playlist as sent to `PUT /playlists/{id}`. */
+        PlaylistIn: {
+            /**
+             * @description Listed in Home Assistant's playlist select. Absent: an existing playlist keeps its
+             *     value and a new one is listed.
+             */
+            ha?: boolean | null;
             id: string;
             items: components["schemas"]["PlaylistItem"][];
             name: string;
@@ -5125,7 +5137,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Playlist"];
+                "application/json": components["schemas"]["PlaylistIn"];
             };
         };
         responses: {

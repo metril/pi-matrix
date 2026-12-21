@@ -126,6 +126,13 @@ pub async fn restore(
     if declared.is_some_and(|n| n > MAX_RESTORE) {
         return Err(ApiError::TooLarge);
     }
+    let reserve_ok = |n: u64| {
+        crate::media::free_space(&c.cfg.data_dir)
+            .is_none_or(|f| f >= n.saturating_add(crate::media::SPACE_RESERVE))
+    };
+    if !reserve_ok(declared.unwrap_or(0)) {
+        return Err(ApiError::Full);
+    }
     let dir = c.cfg.data_dir.join(TMP_DIR);
     // Holding the lock means nothing else is using the directory.
     let _ = std::fs::remove_dir_all(&dir);
@@ -142,6 +149,9 @@ pub async fn restore(
         total += chunk.len() as u64;
         if total > MAX_RESTORE {
             return Err(ApiError::TooLarge);
+        }
+        if !reserve_ok(total) {
+            return Err(ApiError::Full);
         }
         f.write_all(&chunk)
             .await

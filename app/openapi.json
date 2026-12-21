@@ -2054,7 +2054,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Playlist"
+                "$ref": "#/components/schemas/PlaylistIn"
               }
             }
           },
@@ -7479,7 +7479,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Free bytes on the data volume (uploads keep 64 MiB of it unused); absent if unreadable.",
+            "description": "Bytes still available for uploads (free space on the data volume minus the reserve\nthat uploads leave unused, never negative); absent if unreadable.",
             "minimum": 0
           },
           "items": {
@@ -8129,6 +8129,36 @@
           "ha": {
             "type": "boolean",
             "description": "Listed in Home Assistant's playlist select. Playlists saved before this field existed count as shown."
+          },
+          "id": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlaylistItem"
+            }
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "PlaylistIn": {
+        "type": "object",
+        "description": "Playlist as sent to `PUT /playlists/{id}`.",
+        "required": [
+          "id",
+          "name",
+          "items"
+        ],
+        "properties": {
+          "ha": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Listed in Home Assistant's playlist select. Absent: an existing playlist keeps its\nvalue and a new one is listed."
           },
           "id": {
             "type": "string"

@@ -179,7 +179,7 @@ pub fn import_file(s: &AppState, path: &Path) -> Result<(), BackupError> {
 }
 
 /// Blocking. Streams the archive: one source file in memory at a time, plus the re-encoded
-/// media (bounded by the media quota) until the swap.
+/// media (hard-capped at 128 MiB and by free space) until the swap.
 pub fn import_tar<R: Read>(s: &AppState, r: R) -> Result<(), BackupError> {
     let mut ar = tar::Archive::new(r);
     let mut entries = ar
