@@ -57,7 +57,7 @@ pub(crate) fn allowed(
         || extra.iter().any(|e| e == host)
 }
 
-fn interface_ips() -> Vec<IpAddr> {
+pub(crate) fn interface_ips() -> Vec<IpAddr> {
     let mut out = Vec::new();
     let mut ifa: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: getifaddrs fills a list we free with freeifaddrs; entries are only read.
@@ -151,6 +151,80 @@ impl OwnIps {
                 (v, d)
             }
         }
+    }
+}
+
+/// Hostname and own addresses, for a self-signed certificate.
+pub(crate) fn self_names(c: &Shared) -> (String, Vec<IpAddr>) {
+    (crate::system::current_hostname(&c.cfg.os), interface_ips())
+}
+
+/// Names a replacement certificate may cover (at least one of them must be): the hostname,
+/// `<hostname>.local`, `<hostname>.<search domain>`, `network.allowed_hosts` and own IPs.
+pub(crate) fn candidates(c: &Shared) -> Vec<String> {
+    let name = crate::system::current_hostname(&c.cfg.os);
+    let (ips, search) = c.own_ips.get();
+    let mut out = vec![name.clone(), format!("{name}.local")];
+    out.extend(search.iter().map(|d| format!("{name}.{d}")));
+    out.extend(c.extra_hosts.iter().cloned());
+    out.extend(
+        c.state
+            .settings
+            .get_arc()
+            .network
+            .allowed_hosts
+            .iter()
+            .cloned(),
+    );
+    out.extend(
+        ips.iter()
+            .filter(|ip| !ip.is_loopback())
+            .map(IpAddr::to_string),
+    );
+    out
+}
+
+/// Address of the setup hotspot (NetworkManager shared mode).
+const HOTSPOT_IP: &str = "10.42.0.1";
+
+/// Port 80 only: send browsers to HTTPS. Not for loopback callers (the OS health checks), not
+/// while the setup hotspot is up or when the hotspot address was asked for. Runs after
+/// `check`, so only allowed hosts get here. 307 keeps the method and body and is not cached.
+pub(crate) async fn redirect(State(c): State<Shared>, req: Request, next: Next) -> Response {
+    let Some(h) = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+    else {
+        return next.run(req).await;
+    };
+    let host = host_of(h);
+    let info = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<super::LocalAddr>>()
+        .map(|i| i.0);
+    let exempt = host.is_empty()
+        || host == HOTSPOT_IP
+        || c.setup.active()
+        || info.is_some_and(|i| i.1.ip().is_loopback() || i.0.ip().to_string() == HOTSPOT_IP);
+    if exempt {
+        return next.run(req).await;
+    }
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host
+    };
+    let port = if c.tls_port == 443 {
+        String::new()
+    } else {
+        format!(":{}", c.tls_port)
+    };
+    let path = req.uri().path_and_query().map_or("/", |p| p.as_str());
+    let loc = format!("https://{host}{port}{path}");
+    match axum::http::HeaderValue::from_str(&loc) {
+        Ok(v) => (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, v)]).into_response(),
+        Err(_) => ApiError::Status(StatusCode::BAD_REQUEST).into_response(),
     }
 }
 
