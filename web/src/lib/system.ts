@@ -34,6 +34,16 @@ export function updateView(u: ChannelStatus, installed: string, unit = 'this uni
   return { kind: 'uptodate', text: 'Up to date' };
 }
 
+/** Backend error set when the release check itself fails. */
+export const CHECK_ERROR = "couldn't check for updates";
+
+/** One-line result of a manual update check. */
+export function checkResult(u: UpdateStatus, installed: string, unit = 'this unit'): string {
+  const k = [updateView(u.app, installed, unit).kind, updateView(u.os, '', unit).kind];
+  if (u.last_check_ok === false || k.includes('unknown')) return "Couldn't check for updates";
+  return k.some((x) => x === 'available' || x === 'manual') ? 'Update available' : 'Up to date';
+}
+
 export function capWarning(cap: number): string | null {
   return cap > 50
     ? 'Above 50 % the panels can draw more than the J1 power input is rated for. Raise this only if your case is wired for it.'

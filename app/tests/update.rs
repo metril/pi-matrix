@@ -2,6 +2,7 @@ mod common;
 use common::*;
 use pi_matrix::pages::LocalTime;
 use pi_matrix::state::Event;
+use pi_matrix::system::{FakeOps, SystemOps};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -546,4 +547,197 @@ async fn app_install_waits_for_a_pending_os_update() {
     assert_eq!(r.status(), 409);
     assert!(r.text().await.unwrap().contains("OS update"));
     assert_eq!(installs(&s), 0);
+}
+
+async fn check(s: &Srv, t: &str) -> reqwest::Response {
+    s.http
+        .post(s.url("/system/update/check"))
+        .bearer_auth(t)
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn check_requires_auth() {
+    let s = srv(true, HDR, false, 12).await;
+    let r = s
+        .http
+        .post(s.url("/system/update/check"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+}
+
+#[tokio::test]
+async fn check_fetches_and_returns_status() {
+    let s = srv(true, HDR, false, 12).await;
+    let t = s.token().await;
+    until_latest(&s, &t).await;
+    let before = curl_calls(&s);
+    let r = check(&s, &t).await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.json::<Value>().await.unwrap()["os"]["latest"], "0.8.0");
+    assert!(curl_calls(&s) > before);
+}
+
+#[tokio::test]
+async fn check_failure_is_status_error_then_clears() {
+    let o = at(12);
+    let s = start_full(
+        |f| f,
+        |ops, os| {
+            std::fs::write(&os.os_release, "VERSION_ID=\"v0.7.2\"\n").unwrap();
+            std::fs::write(&os.app_pub, PUB).unwrap();
+            let mut x = ops.outputs.lock().unwrap();
+            x.push(("curl".into(), Ok("nope".into())));
+            x.push(("rauc".into(), Ok(rauc(false))));
+        },
+        o,
+    )
+    .await;
+    let t = s.token().await;
+    let r = check(&s, &t).await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert!(v["os"]["latest"].is_null());
+    assert_eq!(v["os"]["error"], "couldn't check for updates");
+    assert_eq!(v["app"]["error"], "couldn't check for updates");
+    assert_eq!(v["last_check_ok"], false);
+}
+
+#[tokio::test]
+async fn failed_check_error_clears_on_next_background_refresh() {
+    let o = at(12);
+    let s = start_full(
+        |f| f,
+        |ops, os| {
+            std::fs::write(&os.os_release, "VERSION_ID=\"v0.7.2\"\n").unwrap();
+            std::fs::write(&os.app_pub, PUB).unwrap();
+            let mut x = ops.outputs.lock().unwrap();
+            x.push(("curl".into(), Ok("nope".into())));
+            x.push(("rauc".into(), Ok(rauc(false))));
+        },
+        o,
+    )
+    .await;
+    let t = s.token().await;
+    let v: Value = check(&s, &t).await.json().await.unwrap();
+    assert_eq!(v["os"]["error"], "couldn't check for updates");
+    // The backoff retry (no manual check involved) now succeeds and clears it.
+    s.ops.outputs.lock().unwrap()[0].1 = Ok(HDR.into());
+    let v = until_latest(&s, &t).await;
+    assert!(v["os"]["error"].is_null());
+    assert!(v["app"]["error"].is_null());
+    assert_eq!(v["last_check_ok"], true);
+}
+
+/// Makes every `curl` take long enough for concurrent callers to overlap.
+struct SlowCurl(Arc<FakeOps>);
+
+impl SystemOps for SlowCurl {
+    fn run(&self, argv: &[&str]) -> Result<(), String> {
+        self.0.run(argv)
+    }
+    fn output(&self, argv: &[&str]) -> Result<String, String> {
+        if argv[0] == "curl" {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        self.0.output(argv)
+    }
+}
+
+#[tokio::test]
+async fn concurrent_checks_share_one_fetch() {
+    let s = start_full(
+        |f| Arc::new(SlowCurl(f)),
+        |ops, os| {
+            std::fs::write(&os.os_release, "VERSION_ID=\"v0.7.2\"\n").unwrap();
+            std::fs::write(&os.app_pub, PUB).unwrap();
+            let mut o = ops.outputs.lock().unwrap();
+            o.push(("curl".into(), Ok(HDR.into())));
+            o.push(("rauc".into(), Ok(rauc(false))));
+        },
+        at(12),
+    )
+    .await;
+    let t = s.token().await;
+    until_latest(&s, &t).await;
+    let before = curl_calls(&s);
+    let (a, b) = tokio::join!(check(&s, &t), check(&s, &t));
+    assert_eq!(a.status(), 200);
+    assert_eq!(b.status(), 200);
+    assert_eq!(curl_calls(&s) - before, 1);
+}
+
+fn etag_resp(status: u16, etag: &str, body: &str) -> String {
+    format!("HTTP/2 {status} \r\netag: {etag}\r\ncontent-type: application/json\r\n\r\n{body}")
+}
+
+fn inm_calls(s: &Srv) -> Vec<bool> {
+    s.ops
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c[0] == "curl")
+        .map(|c| c.iter().any(|a| a == "If-None-Match: \"e1\""))
+        .collect()
+}
+
+async fn etag_srv() -> Srv {
+    let o = at(12);
+    start_full(
+        |f| f,
+        |ops, os| {
+            std::fs::write(&os.os_release, "VERSION_ID=\"v0.7.2\"\n").unwrap();
+            std::fs::write(&os.app_pub, PUB).unwrap();
+            let mut x = ops.outputs.lock().unwrap();
+            x.push(("curl".into(), Ok(etag_resp(200, "\"e1\"", HDR))));
+            x.push(("rauc".into(), Ok(rauc(false))));
+        },
+        o,
+    )
+    .await
+}
+
+fn set_curl(s: &Srv, r: Result<String, String>) {
+    s.ops.outputs.lock().unwrap()[0].1 = r;
+}
+
+#[tokio::test]
+async fn etag_sent_and_304_reuses_cached_body() {
+    let s = etag_srv().await;
+    let t = s.token().await;
+    until_latest(&s, &t).await;
+    set_curl(&s, Ok("HTTP/2 304 \r\netag: \"e1\"\r\n\r\n".into()));
+    let v: Value = check(&s, &t).await.json().await.unwrap();
+    assert_eq!(v["os"]["latest"], "0.8.0");
+    assert!(v["os"]["error"].is_null());
+    let c = inm_calls(&s);
+    assert!(!c[0]);
+    assert!(c.last().copied().unwrap());
+}
+
+#[tokio::test]
+async fn new_200_replaces_cache_and_failure_keeps_it() {
+    let s = etag_srv().await;
+    let t = s.token().await;
+    until_latest(&s, &t).await;
+    // A failed fetch leaves the cache alone.
+    set_curl(&s, Err("boom".into()));
+    let v: Value = check(&s, &t).await.json().await.unwrap();
+    assert_eq!(v["os"]["error"], "couldn't check for updates");
+    set_curl(&s, Ok("HTTP/2 304 \r\n\r\n".into()));
+    let v: Value = check(&s, &t).await.json().await.unwrap();
+    assert_eq!(v["os"]["latest"], "0.8.0");
+    // A changed ETag with a new body replaces it.
+    let newer = HDR.replace("0.8.0", "0.9.0");
+    set_curl(&s, Ok(etag_resp(200, "\"e2\"", &newer)));
+    let v: Value = check(&s, &t).await.json().await.unwrap();
+    assert_eq!(v["os"]["latest"], "0.9.0");
+    set_curl(&s, Ok("HTTP/2 304 \r\n\r\n".into()));
+    let v: Value = check(&s, &t).await.json().await.unwrap();
+    assert_eq!(v["os"]["latest"], "0.9.0");
 }

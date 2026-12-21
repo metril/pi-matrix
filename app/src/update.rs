@@ -13,9 +13,10 @@ use crate::state::AppState;
 use crate::system::{OsPaths, SystemOps};
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use utoipa::ToSchema;
 
@@ -40,6 +41,8 @@ const CHECK_EVERY: Duration = Duration::from_secs(3600);
 /// First retry delay after a failed check (no clock or network yet at boot); doubles up to `CHECK_EVERY`.
 const RETRY_BASE: Duration = Duration::from_secs(60);
 const NIGHT_HOUR: u8 = 3;
+/// Error shown on both channels when a manual check couldn't reach the releases.
+const CHECK_ERR: &str = "couldn't check for updates";
 const REUSE_CHECK: Duration = Duration::from_secs(300);
 const INSTALL_DEADLINE: Duration = Duration::from_secs(1800);
 const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(700);
@@ -90,6 +93,8 @@ pub struct UpdateStatus {
     pub auto: bool,
     pub app: ChannelStatus,
     pub os: ChannelStatus,
+    /// Whether the last release check worked; absent before any check.
+    pub last_check_ok: Option<bool>,
 }
 
 impl UpdateStatus {
@@ -219,6 +224,21 @@ fn has_os_release(v: &[serde_json::Value]) -> bool {
             .is_some_and(|ver| exact(ver).is_some())
             && has_os_bundle(r)
     })
+}
+
+/// Splits `curl -i` output into status code, ETag and body. Output without a status line counts as a bare 200 body.
+fn parse_response(raw: &str) -> Option<(u16, Option<String>, String)> {
+    if !raw.starts_with("HTTP/") {
+        return Some((200, None, raw.to_string()));
+    }
+    let (head, body) = raw.split_once("\r\n\r\n")?;
+    let mut lines = head.split("\r\n");
+    let status = lines.next()?.split(' ').nth(1)?.parse().ok()?;
+    let etag = lines.find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.eq_ignore_ascii_case("etag").then(|| v.trim().to_string())
+    });
+    Some((status, etag, body.to_string()))
 }
 
 /// Reads releases page by page (`fetch(page)` returns the page's JSON or None) until an `os-v*` release has
@@ -374,10 +394,66 @@ struct Inner {
     now: Arc<dyn Fn() -> LocalTime + Send + Sync>,
     retry_base: Duration,
     every: Duration,
+    /// Single-flight guard for `refresh`.
+    flight: SingleFlight,
+}
+
+#[derive(Default)]
+struct Flight {
+    running: bool,
+    /// Bumped when a run finishes; waiters watch it.
+    done: u64,
+    last_ok: bool,
+}
+
+#[derive(Default)]
+struct SingleFlight {
+    state: Mutex<Flight>,
+    done: Condvar,
+}
+
+/// Ends a run on drop, so waiters wake even if the run panics (counted as failed).
+struct FlightEnd<'a> {
+    sf: &'a SingleFlight,
+    ok: bool,
+}
+
+impl Drop for FlightEnd<'_> {
+    fn drop(&mut self) {
+        let mut f = self.sf.state.lock().unwrap_or_else(PoisonError::into_inner);
+        f.running = false;
+        f.done += 1;
+        f.last_ok = self.ok;
+        self.sf.done.notify_all();
+    }
+}
+
+impl SingleFlight {
+    /// Run `f` unless a run is in progress; then wait for that one and share its result.
+    fn run(&self, f: impl FnOnce() -> bool) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if st.running {
+            let seen = st.done;
+            while st.done == seen {
+                st = self.done.wait(st).unwrap_or_else(PoisonError::into_inner);
+            }
+            return st.last_ok;
+        }
+        st.running = true;
+        drop(st);
+        let mut end = FlightEnd {
+            sf: self,
+            ok: false,
+        };
+        end.ok = f();
+        end.ok
+    }
 }
 
 #[derive(Default)]
 struct Book {
+    /// Release-list pages by URL: the last 200's ETag and body, for conditional requests.
+    etags: HashMap<String, (String, String)>,
     last_check: Option<Instant>,
     /// Consecutive failed release checks.
     failures: u32,
@@ -456,6 +532,7 @@ impl Updater {
             book: Mutex::default(),
             now: opts.now,
             retry_base: opts.retry_base,
+            flight: SingleFlight::default(),
             every: opts.every,
         });
         if os_supported || app_supported {
@@ -541,27 +618,51 @@ impl Inner {
         }
     }
 
-    /// Re-read the releases and rollback state. Returns whether the release check worked.
+    /// Re-read the releases and rollback state. Returns whether the release check worked. Only one
+    /// refresh runs at a time: a caller arriving mid-refresh waits for it and shares its result.
     fn refresh(&self) -> bool {
-        lock(&self.book).last_check = Some(Instant::now());
-        let releases = collect_releases(|page| {
-            let url = format!("{RELEASES_URL}?per_page={RELEASES_PER_PAGE}&page={page}");
-            self.ops
-                .output(&[
-                    "curl",
-                    "-fsS",
-                    "--proto",
-                    "=https",
-                    "--max-filesize",
-                    "4194304",
-                    "--max-time",
-                    "20",
-                    "-H",
-                    "Accept: application/vnd.github+json",
-                    &url,
-                ])
-                .ok()
-        });
+        self.flight.run(|| self.do_refresh())
+    }
+
+    /// One release-list page, using the cached copy when GitHub answers 304 to our ETag.
+    fn fetch_page(&self, page: usize) -> Option<String> {
+        let url = format!("{RELEASES_URL}?per_page={RELEASES_PER_PAGE}&page={page}");
+        let cached = lock(&self.book).etags.get(&url).cloned();
+        let inm = cached.as_ref().map(|(e, _)| format!("If-None-Match: {e}"));
+        let mut argv = vec![
+            "curl",
+            "-fsS",
+            "-i",
+            "--proto",
+            "=https",
+            "--max-filesize",
+            "4194304",
+            "--max-time",
+            "20",
+            "-H",
+            "Accept: application/vnd.github+json",
+        ];
+        if let Some(h) = &inm {
+            argv.extend(["-H", h]);
+        }
+        argv.push(&url);
+        let (status, etag, body) = parse_response(&self.ops.output(&argv).ok()?)?;
+        match (status, cached) {
+            (304, Some((_, body))) => Some(body),
+            (200, _) => {
+                let mut b = lock(&self.book);
+                match etag {
+                    Some(e) => b.etags.insert(url, (e, body.clone())),
+                    None => b.etags.remove(&url),
+                };
+                Some(body)
+            }
+            _ => None,
+        }
+    }
+
+    fn do_refresh(&self) -> bool {
+        let releases = collect_releases(|page| self.fetch_page(page));
         let rauc = self
             .ops
             .output(&["rauc", "status", "--output-format=json"])
@@ -569,6 +670,7 @@ impl Inner {
         let ok = releases.is_some();
         {
             let mut b = lock(&self.book);
+            b.last_check = Some(Instant::now());
             b.failures = if ok { 0 } else { b.failures.saturating_add(1) };
         }
         let app_failed = appbundle::failed(&self.app_dir);
@@ -589,6 +691,14 @@ impl Inner {
                     .filter(|f| u.os.installed.as_deref().is_none_or(|i| is_newer(f, i)));
             }
             u.app.failed = app_failed;
+            u.last_check_ok = Some(ok);
+            for c in [&mut u.app, &mut u.os] {
+                if !ok && c.state == UpdateState::Idle && c.error.is_none() {
+                    c.error = Some(CHECK_ERR.into());
+                } else if ok && c.error.as_deref() == Some(CHECK_ERR) {
+                    c.error = None;
+                }
+            }
         });
         ok
     }
@@ -728,6 +838,16 @@ impl UpdaterHandle {
 
     pub fn status(&self) -> UpdateStatus {
         self.0.state.update_status()
+    }
+
+    /// Check for releases now (blocking); joins a check already running. A failed check is
+    /// reported in each channel's `error`; the next good check clears it.
+    pub fn check(&self) -> UpdateStatus {
+        let i = &self.0;
+        if !i.installing.load(SeqCst) {
+            i.refresh();
+        }
+        i.state.update_status()
     }
 
     pub fn patch_settings(&self, p: serde_json::Value) -> Result<UpdateStatus, SettingsError> {
@@ -1061,6 +1181,15 @@ mod tests {
         let ok = j.replace("\"bad\"", "\"good\"");
         assert_eq!(rolled_back(&ok), None);
         assert_eq!(rolled_back("nope"), None);
+    }
+
+    #[test]
+    fn single_flight_recovers_from_panic() {
+        let sf = SingleFlight::default();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sf.run(|| panic!("x"))));
+        assert!(r.is_err());
+        assert!(!sf.state.lock().unwrap().running);
+        assert!(sf.run(|| true));
     }
 
     #[test]
