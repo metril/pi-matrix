@@ -2,6 +2,7 @@ mod common;
 use common::*;
 use pi_matrix::pages::LocalTime;
 use pi_matrix::state::Event;
+use pi_matrix::system::{FakeOps, SystemOps};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -630,13 +631,38 @@ async fn failed_check_error_clears_on_next_background_refresh() {
     assert!(v["app"]["error"].is_null());
 }
 
+/// Makes every `curl` take long enough for concurrent callers to overlap.
+struct SlowCurl(Arc<FakeOps>);
+
+impl SystemOps for SlowCurl {
+    fn run(&self, argv: &[&str]) -> Result<(), String> {
+        self.0.run(argv)
+    }
+    fn output(&self, argv: &[&str]) -> Result<String, String> {
+        if argv[0] == "curl" {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        self.0.output(argv)
+    }
+}
+
 #[tokio::test]
 async fn concurrent_checks_share_one_fetch() {
-    let s = srv(true, HDR, false, 12).await;
+    let s = start_full(
+        |f| Arc::new(SlowCurl(f)),
+        |ops, os| {
+            std::fs::write(&os.os_release, "VERSION_ID=\"v0.7.2\"\n").unwrap();
+            std::fs::write(&os.app_pub, PUB).unwrap();
+            let mut o = ops.outputs.lock().unwrap();
+            o.push(("curl".into(), Ok(HDR.into())));
+            o.push(("rauc".into(), Ok(rauc(false))));
+        },
+        at(12),
+    )
+    .await;
     let t = s.token().await;
     until_latest(&s, &t).await;
     let before = curl_calls(&s);
-    *s.ops.curl_delay.lock().unwrap() = Duration::from_millis(400);
     let (a, b) = tokio::join!(check(&s, &t), check(&s, &t));
     assert_eq!(a.status(), 200);
     assert_eq!(b.status(), 200);
