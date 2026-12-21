@@ -106,9 +106,9 @@ impl Drop for Staged {
 
 #[utoipa::path(post, path = "/system/restore", tag = "system", security(("bearer" = [])),
     request_body(content = Vec<u8>, content_type = "application/x-tar",
-        description = "A tar from GET /system/backup, or a legacy (format 1) JSON backup; at most 80 MiB"),
+        description = "A tar from GET /system/backup, or a legacy (format 1) JSON backup; at most 128 MiB"),
     responses((status = 204, description = "Replaced settings, library and media"),
-        (status = 401, body = ErrorBody), (status = 413, body = ErrorBody, description = "Over 80 MiB"),
+        (status = 401, body = ErrorBody), (status = 413, body = ErrorBody, description = "Over 128 MiB, or the restored media exceed the 128 MiB cap"),
         (status = 422, body = FieldError, description = "Nothing was changed"),
         (status = 429, body = ErrorBody, description = "Another backup or restore is running"),
         (status = 500, body = ErrorBody),
@@ -150,7 +150,7 @@ pub async fn restore(
         if total > MAX_RESTORE {
             return Err(ApiError::TooLarge);
         }
-        if !reserve_ok(total) {
+        if !reserve_ok(chunk.len() as u64) {
             return Err(ApiError::Full);
         }
         f.write_all(&chunk)
