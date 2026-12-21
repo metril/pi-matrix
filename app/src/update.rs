@@ -41,7 +41,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(3600);
 const RETRY_BASE: Duration = Duration::from_secs(60);
 const NIGHT_HOUR: u8 = 3;
 /// Manual checks within this long of the last check reuse its result.
-const MANUAL_REUSE: Duration = Duration::from_secs(30);
+const MANUAL_REUSE: Duration = Duration::from_secs(120);
 /// Error shown on both channels when a manual check couldn't reach the releases.
 const CHECK_ERR: &str = "couldn't check for updates";
 const REUSE_CHECK: Duration = Duration::from_secs(300);
@@ -552,7 +552,6 @@ impl Inner {
 
     /// Re-read the releases and rollback state. Returns whether the release check worked.
     fn refresh(&self) -> bool {
-        lock(&self.book).last_check = Some(Instant::now());
         let releases = collect_releases(|page| {
             let url = format!("{RELEASES_URL}?per_page={RELEASES_PER_PAGE}&page={page}");
             self.ops
@@ -578,6 +577,7 @@ impl Inner {
         let ok = releases.is_some();
         {
             let mut b = lock(&self.book);
+            b.last_check = Some(Instant::now());
             b.failures = if ok { 0 } else { b.failures.saturating_add(1) };
         }
         let app_failed = appbundle::failed(&self.app_dir);
@@ -598,6 +598,13 @@ impl Inner {
                     .filter(|f| u.os.installed.as_deref().is_none_or(|i| is_newer(f, i)));
             }
             u.app.failed = app_failed;
+            for c in [&mut u.app, &mut u.os] {
+                if !ok && c.state == UpdateState::Idle && c.error.is_none() {
+                    c.error = Some(CHECK_ERR.into());
+                } else if ok && c.error.as_deref() == Some(CHECK_ERR) {
+                    c.error = None;
+                }
+            }
         });
         ok
     }
@@ -739,7 +746,7 @@ impl UpdaterHandle {
         self.0.state.update_status()
     }
 
-    /// Check for releases now (blocking), reusing a check under 30 s old. A failed check is
+    /// Check for releases now (blocking), reusing a check under 2 min old. A failed check is
     /// reported in each channel's `error`; the next good check clears it.
     pub fn check(&self) -> UpdateStatus {
         let i = &self.0;
@@ -747,16 +754,7 @@ impl UpdaterHandle {
             .last_check
             .is_some_and(|c| c.elapsed() < i.manual_reuse);
         if !fresh && !i.installing.load(SeqCst) {
-            let ok = i.refresh();
-            i.state.modify_update(|u| {
-                for c in [&mut u.app, &mut u.os] {
-                    if !ok && c.state == UpdateState::Idle && c.error.is_none() {
-                        c.error = Some(CHECK_ERR.into());
-                    } else if ok && c.error.as_deref() == Some(CHECK_ERR) {
-                        c.error = None;
-                    }
-                }
-            });
+            i.refresh();
         }
         i.state.update_status()
     }

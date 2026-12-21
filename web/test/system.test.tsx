@@ -1,7 +1,7 @@
 import { expect, test, vi } from 'vitest';
 import { render } from 'preact-render-to-string';
 import { System, connText, ptpText, sshText } from '../src/screens/System';
-import { checkResult } from '../src/lib/system';
+import { CHECK_ERROR, checkResult } from '../src/lib/system';
 import { AppCtx, createStore } from '../src/lib/store';
 
 const health = { hostname: 'unit', ok: true, setup_mode: false, unit_id: 'u1', version: '1.4.0' } as never;
@@ -86,5 +86,8 @@ test('updates group has a check button and summarises results', () => {
   const u = (a: string, o: string, extra = {}) => ({ auto: true, app: { state: 'idle', installed: '1.4.0', latest: a }, os: { state: 'idle', installed: '0.2.0', latest: o }, ...extra }) as never;
   expect(checkResult(u('1.4.0', '0.2.0'), '1.4.0')).toBe('Up to date');
   expect(checkResult(u('1.5.0', '0.2.0'), '1.4.0')).toBe('Update available');
-  expect(checkResult({ auto: true, app: { state: 'idle', error: 'x' }, os: { state: 'idle' } } as never, '1.4.0')).toBe("Couldn't check for updates");
+  const ch = (o: object) => ({ auto: true, app: { state: 'idle', installed: '1.4.0', latest: '1.4.0', ...o }, os: { state: 'idle', installed: '0.2.0', latest: '0.2.0' } }) as never;
+  expect(checkResult(ch({ error: CHECK_ERROR }), '1.4.0')).toBe("Couldn't check for updates");
+  expect(checkResult(ch({ error: 'download failed' }), '1.4.0')).toBe('Up to date');
+  expect(checkResult({ auto: true, app: { state: 'idle' }, os: { state: 'idle' } } as never, '1.4.0')).toBe("Couldn't check for updates");
 });
