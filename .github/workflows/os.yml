@@ -254,14 +254,3 @@ jobs:
             # PRs/main: tag-only jobs are skipped; image must have run (workflow_dispatch included)
             [ "$(r image)" = success ] || { echo "image: $(r image)" >&2; exit 1; }
           fi
-
-  os:
-    if: always()
-    needs: [os-test, image, promote, sign]
-    runs-on: ubuntu-latest
-    steps:
-      - run: |
-          echo '${{ toJSON(needs) }}'
-          test "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = false
-          # tags skip image; everything else skips promote/sign
-          test "${{ needs.os-test.result }}" = success
