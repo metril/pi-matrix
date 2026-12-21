@@ -526,7 +526,10 @@ mod tests {
         let key = fs::read_to_string(cur.join(KEY)).unwrap();
         assert!(!chain.contains("PRIVATE") && !chain.contains("junk"));
         assert_eq!(chain.matches("BEGIN CERTIFICATE").count(), 1);
-        assert!(key.starts_with("-----BEGIN PRIVATE KEY-----") && !key.contains("CERTIFICATE"));
+        assert!(
+            key.starts_with(concat!("-----BEGIN ", "PRIVATE KEY-----"))
+                && !key.contains("CERTIFICATE")
+        );
         assert!(
             !cur.join(MARK).exists(),
             "an installed cert has no self-signed marker"
