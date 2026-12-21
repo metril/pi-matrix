@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck bats jq parallel u-boot-tools device-tree-compiler
       - name: shellcheck
         run: |
@@ -43,7 +43,7 @@ jobs:
       checks: read
       actions: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 }
       - name: tag is on main and its checks are green
         env:
@@ -63,7 +63,7 @@ jobs:
     outputs:
       run_id: ${{ steps.find.outputs.run_id }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: tag matches os/VERSION and main built this SHA
         id: find
         env:
@@ -79,27 +79,28 @@ jobs:
           [ "$n" -gt 0 ] || { echo "artifact pi-matrix-rpi4 of main run $id expired (30 d); re-run that workflow run on main (Actions, Re-run all jobs) and re-push the tag" >&2; exit 1; }
           echo "run_id=$id" >>"$GITHUB_OUTPUT"
 
-  # main only (PRs build a dev image too, but only main's is promotable).
+  # Built once, on main (the promotable build). PRs run os-test only; to try an image before merging, run this
+  # workflow by hand on the branch (workflow_dispatch builds a -dev image).
   image:
     needs: [os-test]
-    if: ${{ !startsWith(github.ref, 'refs/tags/os-v') }}
+    if: ${{ github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/os-v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 340
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: free disk
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
           docker system prune -af || true
           df -h /
       - run: docker build --target out -o app/dist app
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: os/dl
           key: os-dl-${{ hashFiles('os/configs/**', 'os/package/**', 'os/Dockerfile') }}
           restore-keys: os-dl-
       # ccache: per-branch key, falls back to main's; only main saves.
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: os/ccache
           key: os-ccache-${{ github.ref_name }}-${{ hashFiles('os/configs/**') }}-${{ github.run_id }}
@@ -123,12 +124,12 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends ccache >/dev/null
           CCACHE_DIR="$PWD/os/ccache" ccache -M 2G && CCACHE_DIR="$PWD/os/ccache" ccache -c || true
-      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         with:
           path: os/ccache
           key: os-ccache-${{ github.ref_name }}-${{ hashFiles('os/configs/**') }}-${{ github.run_id }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pi-matrix-rpi4
           if-no-files-found: error
@@ -149,13 +150,13 @@ jobs:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
             os/board/rauc/release-cert.pem
             os/VERSION
           sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pi-matrix-rpi4
           path: out
@@ -223,7 +224,7 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 }
       - name: re-run app releases on this commit that did not succeed
         env:
@@ -257,7 +258,10 @@ jobs:
           if [ "$IS_TAG" = true ]; then
             # tags promote main's build (no image build): gate, promote and sign must all have run
             for j in gate promote sign redispatch; do [ "$(r $j)" = success ] || { echo "$j: $(r $j)" >&2; exit 1; }; done
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # PRs: os-test only; the image is built once, on main
+            [ "$(r image)" = skipped ] || { echo "image: $(r image)" >&2; exit 1; }
           else
-            # PRs/main: tag-only jobs are skipped; image must have run (workflow_dispatch included)
+            # main and workflow_dispatch: tag-only jobs are skipped; image must have run
             [ "$(r image)" = success ] || { echo "image: $(r image)" >&2; exit 1; }
           fi
