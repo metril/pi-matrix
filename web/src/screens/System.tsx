@@ -47,6 +47,7 @@ function Channel({ title, target, c, unit, fallback, onInstalling }: { title: st
   const [ask, setAsk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const st = useContext(AppCtx);
   const v = updateView(c, fallback, unit);
   const inst = c.installed || fallback;
   const install = async () => {
@@ -58,6 +59,9 @@ function Channel({ title, target, c, unit, fallback, onInstalling }: { title: st
       else { setAsk(false); setErr(errorText('update', r.response.status, unit)); }
     } catch { setErr(errorText('update', 'network', unit)); }
     setBusy(false);
+  };
+  const copyCmd = async (t: string) => {
+    try { await navigator.clipboard.writeText(t); st.set({ toast: 'Command copied' }); } catch { st.set({ toast: "Couldn't copy" }); }
   };
   return (
     <>
@@ -71,6 +75,17 @@ function Channel({ title, target, c, unit, fallback, onInstalling }: { title: st
       {v.kind === 'failed' && <div class="pad"><div class="alert warn"><IconWarning /><p>{v.text}</p></div></div>}
       {c.error && <div class="pad"><p class="help">{c.error}</p></div>}
       {(v.kind === 'unsupported' || v.kind === 'unknown') && <div class="pad"><p class="help">{v.text}</p></div>}
+      {v.kind === 'manual' && (
+        <div class="pad">
+          <div class="alert warn"><IconWarning /><p>{v.text}</p></div>
+          {v.cmd && (
+            <div class="cmdrow">
+              <code class="cmd">{v.cmd}</code>
+              <button type="button" class="iconbtn" aria-label="Copy command" title="Copy command" onClick={() => void copyCmd(v.cmd!)}><IconCopy /></button>
+            </div>
+          )}
+        </div>
+      )}
       {v.kind === 'available' && c.latest && (
         <div class="pad"><Button kind="primary" block onClick={() => setAsk(true)}>Install {title} {c.latest}</Button></div>
       )}
