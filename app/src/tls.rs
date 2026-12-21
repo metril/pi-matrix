@@ -20,6 +20,7 @@ use x509_parser::extensions::GeneralName;
 const CHAIN: &str = "fullchain.pem";
 const KEY: &str = "privkey.pem";
 const MARK: &str = "self-signed.json";
+const CURRENT: &str = "current";
 /// Largest accepted `fullchain` + `key` request (bytes).
 pub const MAX_BODY: usize = 64 * 1024;
 const MAX_CHAIN: usize = 10;
@@ -65,8 +66,37 @@ impl From<io::Error> for TlsError {
 struct Loaded {
     key: Arc<CertifiedKey>,
     info: TlsInfo,
+    /// Rebuilt from the parsed certificates, never the uploaded text.
     chain_pem: String,
+    /// Rebuilt from the parsed key, never the uploaded text.
+    key_pem: String,
+    /// Hostname a self-signed certificate was made for; None for an installed one.
+    marker: Option<String>,
 }
+
+/// PEM text of one DER object (64-column base64).
+fn pem_encode(label: &str, der: &[u8]) -> String {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+    let mut out = format!("-----BEGIN {label}-----\n");
+    for c in b64.as_bytes().chunks(64) {
+        out.push_str(std::str::from_utf8(c).unwrap_or_default());
+        out.push('\n');
+    }
+    out.push_str(&format!("-----END {label}-----\n"));
+    out
+}
+
+fn key_label(k: &PrivateKeyDer<'_>) -> &'static str {
+    match k {
+        PrivateKeyDer::Pkcs1(_) => "RSA PRIVATE KEY",
+        PrivateKeyDer::Sec1(_) => "EC PRIVATE KEY",
+        _ => "PRIVATE KEY",
+    }
+}
+
+/// Clock skew tolerated for a certificate that is not valid yet.
+const SKEW: i64 = 300;
 
 /// Hot-swappable certificate; also the rustls certificate resolver.
 pub struct TlsStore {
@@ -168,18 +198,30 @@ fn parse(chain_pem: &str, key_pem: &str, strict: bool) -> Result<Loaded, TlsErro
     if strict && not_after.timestamp() < now_unix() {
         return Err(TlsError::bad("fullchain", "certificate has expired"));
     }
+    if strict && leaf.validity().not_before.timestamp() > now_unix() + SKEW {
+        return Err(TlsError::bad("fullchain", "certificate is not valid yet"));
+    }
     Ok(Loaded {
         key: Arc::new(ck),
         info,
-        chain_pem: chain_pem.to_string(),
+        chain_pem: ders.iter().map(|d| pem_encode("CERTIFICATE", d)).collect(),
+        key_pem: pem_encode(key_label(&key_der), key_der.secret_der()),
+        marker: None,
     })
 }
 
-/// What is already on disk: an expired certificate still serves.
+/// What is already on disk (`current/`): an expired certificate still serves.
 fn load_disk(dir: &Path) -> Option<Loaded> {
-    let chain = fs::read_to_string(dir.join(CHAIN)).ok()?;
-    let key = fs::read_to_string(dir.join(KEY)).ok()?;
-    parse(&chain, &key, false).ok()
+    let cur = dir.join(CURRENT);
+    let chain = fs::read_to_string(cur.join(CHAIN)).ok()?;
+    let key = fs::read_to_string(cur.join(KEY)).ok()?;
+    let mut l = parse(&chain, &key, false).ok()?;
+    l.marker = fs::read(cur.join(MARK))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Marker>(&b).ok())
+        .map(|m| m.hostname);
+    l.info.self_signed = l.marker.is_some();
+    Some(l)
 }
 
 /// Fresh self-signed certificate and key (PEM) for `hostname`, `hostname.local` and `ips`.
@@ -217,18 +259,61 @@ pub fn usable_ips(all: Vec<IpAddr>) -> Vec<IpAddr> {
         .collect()
 }
 
-fn write_private(dir: &Path, name: &str, data: &[u8]) -> io::Result<PathBuf> {
+fn write_new(dir: &Path, name: &str, data: &[u8]) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    let tmp = dir.join(format!("{name}.tmp"));
-    let _ = fs::remove_file(&tmp);
     let mut f = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&tmp)?;
+        .open(dir.join(name))?;
     f.write_all(data)?;
-    f.sync_all()?;
-    Ok(tmp)
+    f.sync_all()
+}
+
+/// Makes `l` the certificate on disk, all or nothing: the pair and its marker are written to
+/// a fresh directory, which then becomes `current` through one atomic symlink rename. A
+/// crash leaves either the old state or the new one, never a mix.
+fn commit(dir: &Path, l: &Loaded) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let name = format!(
+        "g-{:x}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
+    let gen_dir = dir.join(&name);
+    fs::DirBuilder::new().mode(0o700).create(&gen_dir)?;
+    let res = (|| {
+        write_new(&gen_dir, CHAIN, l.chain_pem.as_bytes())?;
+        write_new(&gen_dir, KEY, l.key_pem.as_bytes())?;
+        if let Some(h) = &l.marker {
+            let m = serde_json::to_vec(&Marker {
+                hostname: h.clone(),
+            })
+            .map_err(io::Error::other)?;
+            write_new(&gen_dir, MARK, &m)?;
+        }
+        fs::File::open(&gen_dir)?.sync_all()?;
+        let link = dir.join("current.tmp");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(&name, &link)?;
+        fs::rename(&link, dir.join(CURRENT))?;
+        fs::File::open(dir)?.sync_all()
+    })();
+    if let Err(e) = res {
+        let _ = fs::remove_dir_all(&gen_dir);
+        return Err(e);
+    }
+    // Older generations (and leftovers of a crashed write) are no longer needed.
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let n = e.file_name();
+            if n.to_string_lossy().starts_with("g-") && n.to_string_lossy() != name {
+                let _ = fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    Ok(())
 }
 
 impl TlsStore {
@@ -242,29 +327,16 @@ impl TlsStore {
             .recursive(true)
             .mode(0o700)
             .create(&dir)?;
-        let mark = marker_host(&dir);
-        let loaded = load_disk(&dir)
-            .filter(|_| mark.as_deref().is_none_or(|h| h == hostname))
-            .map(|mut l| {
-                l.info.self_signed = mark.is_some();
-                l
-            });
-        let store = match loaded {
-            Some(l) => TlsStore {
-                dir,
-                cur: ArcSwap::from_pointee(l),
-                write: Mutex::new(()),
-            },
-            None => {
-                let l = make_self_signed(&dir, hostname, ips)?;
-                TlsStore {
-                    dir,
-                    cur: ArcSwap::from_pointee(l),
-                    write: Mutex::new(()),
-                }
-            }
+        let loaded = load_disk(&dir).filter(|l| l.marker.as_deref().is_none_or(|h| h == hostname));
+        let l = match loaded {
+            Some(l) => l,
+            None => make_self_signed(&dir, hostname, ips)?,
         };
-        Ok(store)
+        Ok(TlsStore {
+            dir,
+            cur: ArcSwap::from_pointee(l),
+            write: Mutex::new(()),
+        })
     }
 
     /// Not persisted anywhere (when `<data>/tls` cannot be used); replacing it fails.
@@ -273,6 +345,7 @@ impl TlsStore {
             .expect("self-signed certificate");
         let mut l = parse(&c, &k, true).expect("generated certificate parses");
         l.info.self_signed = true;
+        l.marker = Some(hostname.into());
         TlsStore {
             dir: PathBuf::from("/nonexistent/tls"),
             cur: ArcSwap::from_pointee(l),
@@ -292,7 +365,8 @@ impl TlsStore {
     /// For a self-signed certificate made for another hostname: regenerate. True if it did.
     pub fn ensure_hostname(&self, hostname: &str, ips: &[IpAddr]) -> io::Result<bool> {
         let _g = self.write.lock().unwrap_or_else(PoisonError::into_inner);
-        match marker_host(&self.dir) {
+        let marker = self.cur.load().marker.clone();
+        match marker {
             Some(h) if h != hostname => {
                 let l = make_self_signed(&self.dir, hostname, ips)?;
                 self.cur.store(Arc::new(l));
@@ -330,50 +404,20 @@ impl TlsStore {
             ));
         }
         let _g = self.write.lock().unwrap_or_else(PoisonError::into_inner);
-        let nl = |s: &str| format!("{}\n", s.trim_end());
-        let (ct, kt) = (
-            write_private(&self.dir, CHAIN, nl(chain_pem).as_bytes())?,
-            write_private(&self.dir, KEY, nl(key_pem).as_bytes())?,
-        );
-        let _ = fs::remove_file(self.dir.join(MARK));
-        fs::rename(&ct, self.dir.join(CHAIN))?;
-        fs::rename(&kt, self.dir.join(KEY))?;
-        fs::File::open(&self.dir)?.sync_all()?;
+        commit(&self.dir, &l)?;
         let info = l.info.clone();
         self.cur.store(Arc::new(l));
         Ok(info)
     }
 }
 
-fn marker_host(dir: &Path) -> Option<String> {
-    let b = fs::read(dir.join(MARK)).ok()?;
-    serde_json::from_slice::<Marker>(&b)
-        .ok()
-        .map(|m| m.hostname)
-}
-
 fn make_self_signed(dir: &Path, hostname: &str, ips: &[IpAddr]) -> io::Result<Loaded> {
     let (cert, key) =
         generate_self_signed(hostname, &usable_ips(ips.to_vec())).map_err(io::Error::other)?;
     let mut l = parse(&cert, &key, true).map_err(|e| io::Error::other(format!("{e:?}")))?;
-    let _ = fs::remove_file(dir.join(MARK));
-    let (ct, kt) = (
-        write_private(dir, CHAIN, cert.as_bytes())?,
-        write_private(dir, KEY, key.as_bytes())?,
-    );
-    fs::rename(&ct, dir.join(CHAIN))?;
-    fs::rename(&kt, dir.join(KEY))?;
-    let m = write_private(
-        dir,
-        MARK,
-        &serde_json::to_vec(&Marker {
-            hostname: hostname.into(),
-        })
-        .map_err(io::Error::other)?,
-    )?;
-    fs::rename(&m, dir.join(MARK))?;
-    fs::File::open(dir)?.sync_all()?;
     l.info.self_signed = true;
+    l.marker = Some(hostname.into());
+    commit(dir, &l)?;
     Ok(l)
 }
 
@@ -397,7 +441,7 @@ mod tests {
         }
         assert!(!covers(&i.names, "127.0.0.1") || i.names.iter().any(|n| n == "localhost"));
         let mode = |f: &str| {
-            fs::metadata(d.path().join("tls").join(f))
+            fs::metadata(d.path().join("tls/current").join(f))
                 .unwrap()
                 .permissions()
                 .mode()
@@ -437,7 +481,7 @@ mod tests {
         let fp = s.info().fingerprint_sha256;
         // Key of another certificate: a torn replacement.
         let (_, k2) = generate_self_signed("lyssa", &[]).unwrap();
-        fs::write(d.path().join("tls").join(KEY), k2).unwrap();
+        fs::write(d.path().join("tls/current").join(KEY), k2).unwrap();
         let s = TlsStore::open(d.path(), "lyssa", &ips()).unwrap();
         assert_ne!(s.info().fingerprint_sha256, fp);
         assert!(s.info().self_signed);
@@ -466,6 +510,87 @@ mod tests {
             before
         );
         assert!(s.install(&c, &k, &names).is_ok());
+    }
+
+    #[test]
+    fn combined_upload_never_leaks_the_key_into_the_chain() {
+        let d = tempfile::tempdir().unwrap();
+        let s = TlsStore::open(d.path(), "lyssa", &ips()).unwrap();
+        let (c, k) = generate_self_signed("lyssa", &[]).unwrap();
+        // The "chain" field also carries the private key (and junk between blocks).
+        let combined = format!("junk\n{c}\n{k}\ntrailing\n");
+        s.install(&combined, &k, &["lyssa".into()]).unwrap();
+        assert!(!s.chain_pem().contains("PRIVATE KEY"));
+        let cur = d.path().join("tls/current");
+        let chain = fs::read_to_string(cur.join(CHAIN)).unwrap();
+        let key = fs::read_to_string(cur.join(KEY)).unwrap();
+        assert!(!chain.contains("PRIVATE") && !chain.contains("junk"));
+        assert_eq!(chain.matches("BEGIN CERTIFICATE").count(), 1);
+        assert!(key.starts_with("-----BEGIN PRIVATE KEY-----") && !key.contains("CERTIFICATE"));
+        assert!(
+            !cur.join(MARK).exists(),
+            "an installed cert has no self-signed marker"
+        );
+        // Key and certificate in one text for the key field: only the key is kept.
+        let both = format!("{c}\n{k}");
+        s.install(&c, &both, &["lyssa".into()]).unwrap();
+        let key = fs::read_to_string(cur.join(KEY)).unwrap();
+        assert!(!key.contains("CERTIFICATE"));
+        // Reload from disk serves the same.
+        let again = TlsStore::open(d.path(), "lyssa", &[]).unwrap();
+        assert_eq!(again.info(), s.info());
+    }
+
+    #[test]
+    fn commit_is_whole_or_nothing_and_cleans_up() {
+        let d = tempfile::tempdir().unwrap();
+        let s = TlsStore::open(d.path(), "lyssa", &ips()).unwrap();
+        let (c, k) = generate_self_signed("lyssa", &[]).unwrap();
+        s.install(&c, &k, &["lyssa".into()]).unwrap();
+        s.reset_self_signed("lyssa", &ips()).unwrap();
+        let gens = fs::read_dir(d.path().join("tls"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("g-"))
+            .count();
+        assert_eq!(gens, 1, "old generations are removed");
+        // The marker lives with the pair: after reset it is self-signed again, on disk too.
+        assert!(
+            TlsStore::open(d.path(), "lyssa", &ips())
+                .unwrap()
+                .info()
+                .self_signed
+        );
+        // A failed commit (unwritable directory) leaves the old certificate in place.
+        let before = s.info();
+        let bad = TlsStore {
+            dir: PathBuf::from("/nonexistent/tls"),
+            cur: ArcSwap::from(s.cur.load_full()),
+            write: Mutex::new(()),
+        };
+        assert!(bad.install(&c, &k, &["lyssa".into()]).is_err());
+        assert_eq!(bad.info(), before);
+    }
+
+    #[test]
+    fn not_yet_valid_beyond_skew_is_refused() {
+        let mk = |offset: i64| {
+            let mut p = rcgen::CertificateParams::new(vec!["lyssa".to_string()]).unwrap();
+            let now = time::OffsetDateTime::now_utc();
+            p.not_before = now + time::Duration::seconds(offset);
+            p.not_after = now + time::Duration::days(30);
+            let k = rcgen::KeyPair::generate().unwrap();
+            (p.self_signed(&k).unwrap().pem(), k.serialize_pem())
+        };
+        let d = tempfile::tempdir().unwrap();
+        let s = TlsStore::open(d.path(), "lyssa", &ips()).unwrap();
+        let (c, k) = mk(120);
+        assert!(s.install(&c, &k, &["lyssa".into()]).is_ok(), "within 5 min");
+        let (c, k) = mk(3600);
+        assert!(matches!(
+            s.install(&c, &k, &["lyssa".into()]),
+            Err(TlsError::Invalid("fullchain", _))
+        ));
     }
 
     #[test]
