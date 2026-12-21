@@ -79,10 +79,11 @@ jobs:
           [ "$n" -gt 0 ] || { echo "artifact pi-matrix-rpi4 of main run $id expired (30 d); re-run that workflow run on main (Actions, Re-run all jobs) and re-push the tag" >&2; exit 1; }
           echo "run_id=$id" >>"$GITHUB_OUTPUT"
 
-  # main only (PRs build a dev image too, but only main's is promotable).
+  # Built once, on main (the promotable build). PRs run os-test only; to try an image before merging, run this
+  # workflow by hand on the branch (workflow_dispatch builds a -dev image).
   image:
     needs: [os-test]
-    if: ${{ !startsWith(github.ref, 'refs/tags/os-v') }}
+    if: ${{ github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/os-v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 340
     steps:
