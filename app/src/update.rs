@@ -1,8 +1,9 @@
 //! App and OS update status, manual trigger and the nightly auto-update, all through `SystemOps`.
 //!
 //! Two channels: the app (signed bundle in `/data/app`, tags `vX.Y.Z`) and the OS (RAUC bundle).
-//! Both are discovered from the GitHub releases list. One release stream: the OS bundle is an asset
-//! (`pi-matrix-rpi4-os-X.Y.Z.raucb`) of an app release; legacy `os-vX.Y.Z` releases still count.
+//! Both are discovered from the GitHub releases list. Separate streams: the OS bundle is an asset
+//! (`pi-matrix-rpi4.raucb`) of an `os-vX.Y.Z` release; the OS bundle of a `vX.Y.Z` app release
+//! (`pi-matrix-rpi4-os-X.Y.Z.raucb`, v0.1.70 to v0.1.7x) still counts.
 
 use crate::appbundle;
 use crate::models::UpdateSettings;
@@ -18,7 +19,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use utoipa::ToSchema;
 
-const RELEASES_URL: &str = "https://api.github.com/repos/metril/pi-matrix/releases?per_page=30";
+const RELEASES_URL: &str = "https://api.github.com/repos/metril/pi-matrix/releases";
+/// Releases per page, and the most pages read while looking for the newest `os-v*` release (app releases
+/// are more frequent and can push it off the first page).
+const RELEASES_PER_PAGE: usize = 100;
+const RELEASES_MAX_PAGES: usize = 3;
 const DOWNLOAD_URL: &str = "https://github.com/metril/pi-matrix/releases/download";
 const APP_ASSET: &str = "pi-matrix-app-aarch64.tar.gz";
 /// Bundle asset of a legacy `os-v*` release.
@@ -196,8 +201,44 @@ impl OsRelease {
     }
 }
 
-/// Newest OS: from published `v*` releases that carry a `pi-matrix-rpi4-os-X.Y.Z.raucb` asset, or
-/// legacy `os-vX.Y.Z` releases. Highest version wins; at equal versions the app release does.
+/// Whether an `os-v*` release carries its uploaded bundle (a release without it is not installable).
+fn has_os_bundle(r: &serde_json::Value) -> bool {
+    r["assets"].as_array().is_some_and(|a| {
+        a.iter().any(|a| {
+            a["name"].as_str() == Some(OS_ASSET_LEGACY) && a["state"].as_str() == Some("uploaded")
+        })
+    })
+}
+
+/// Whether the releases list holds a published `os-vX.Y.Z` release.
+fn has_os_release(v: &[serde_json::Value]) -> bool {
+    v.iter().filter(|r| published(r)).any(|r| {
+        r["tag_name"]
+            .as_str()
+            .and_then(|t| t.strip_prefix("os-v"))
+            .is_some_and(|ver| exact(ver).is_some())
+            && has_os_bundle(r)
+    })
+}
+
+/// Reads releases page by page (`fetch(page)` returns the page's JSON or None) until an `os-v*` release has
+/// been seen, a page is short or `RELEASES_MAX_PAGES` is reached. Returns the pages joined into one JSON
+/// array; None if any page fails or is not a list (a partial list could hide the newest OS).
+pub fn collect_releases(mut fetch: impl FnMut(usize) -> Option<String>) -> Option<String> {
+    let mut all: Vec<serde_json::Value> = Vec::new();
+    for page in 1..=RELEASES_MAX_PAGES {
+        let v: Vec<serde_json::Value> = serde_json::from_str(&fetch(page)?).ok()?;
+        let n = v.len();
+        all.extend(v);
+        if n < RELEASES_PER_PAGE || has_os_release(&all) {
+            break;
+        }
+    }
+    serde_json::to_string(&all).ok()
+}
+
+/// Newest OS: from published `os-vX.Y.Z` releases, or `v*` releases that carry a `pi-matrix-rpi4-os-X.Y.Z.raucb`
+/// asset (v0.1.70 to v0.1.7x). Highest version wins; at equal versions the app release does.
 pub fn latest_os(json: &str) -> Option<OsRelease> {
     let v: Vec<serde_json::Value> = serde_json::from_str(json).ok()?;
     // Newest listed first, and `max_by_key` keeps the last of equals: reverse so the newest release wins a tie.
@@ -207,6 +248,9 @@ pub fn latest_os(json: &str) -> Option<OsRelease> {
         .filter_map(|r| {
             let tag = r["tag_name"].as_str()?;
             if let Some(ver) = tag.strip_prefix("os-v") {
+                if !has_os_bundle(r) {
+                    return None;
+                }
                 return Some((exact(ver)?, false, ver.to_string(), tag));
             }
             exact(tag.strip_prefix('v')?)?;
@@ -500,23 +544,24 @@ impl Inner {
     /// Re-read the releases and rollback state. Returns whether the release check worked.
     fn refresh(&self) -> bool {
         lock(&self.book).last_check = Some(Instant::now());
-        let releases = self
-            .ops
-            .output(&[
-                "curl",
-                "-fsS",
-                "--proto",
-                "=https",
-                "--max-filesize",
-                "4194304",
-                "--max-time",
-                "20",
-                "-H",
-                "Accept: application/vnd.github+json",
-                RELEASES_URL,
-            ])
-            .ok()
-            .filter(|j| is_releases(j));
+        let releases = collect_releases(|page| {
+            let url = format!("{RELEASES_URL}?per_page={RELEASES_PER_PAGE}&page={page}");
+            self.ops
+                .output(&[
+                    "curl",
+                    "-fsS",
+                    "--proto",
+                    "=https",
+                    "--max-filesize",
+                    "4194304",
+                    "--max-time",
+                    "20",
+                    "-H",
+                    "Accept: application/vnd.github+json",
+                    &url,
+                ])
+                .ok()
+        });
         let rauc = self
             .ops
             .output(&["rauc", "status", "--output-format=json"])
@@ -742,6 +787,83 @@ mod tests {
         latest_os(&format!("[{}]", list.join(","))).map(|o| (o.version, o.tag))
     }
 
+    fn page(tags: &[String]) -> String {
+        format!("[{}]", tags.join(","))
+    }
+
+    fn app_pages(n: usize) -> Vec<String> {
+        (0..n)
+            .map(|i| {
+                rel(
+                    &format!("v0.1.{i}"),
+                    &["pi-matrix-app-aarch64.tar.gz"],
+                    false,
+                    false,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pagination_stops_once_an_os_release_is_seen() {
+        let mut calls = Vec::new();
+        let got = collect_releases(|p| {
+            calls.push(p);
+            Some(match p {
+                1 => page(&app_pages(RELEASES_PER_PAGE)),
+                _ => {
+                    let mut l = app_pages(5);
+                    l.push(rel("os-v0.7.2", &["pi-matrix-rpi4.raucb"], false, false));
+                    page(&l)
+                }
+            })
+        })
+        .unwrap();
+        assert_eq!(calls, vec![1, 2]);
+        let o = latest_os(&got).unwrap();
+        assert_eq!((o.version.as_str(), o.tag.as_str()), ("0.7.2", "os-v0.7.2"));
+    }
+
+    #[test]
+    fn pagination_is_capped_short_stops_and_fails_closed() {
+        // Never an os-v release and always full pages: at most RELEASES_MAX_PAGES requests.
+        let mut n = 0;
+        let got = collect_releases(|_| {
+            n += 1;
+            Some(page(&app_pages(RELEASES_PER_PAGE)))
+        })
+        .unwrap();
+        assert_eq!(n, RELEASES_MAX_PAGES);
+        assert_eq!(latest_os(&got), None);
+        // A short first page ends the walk.
+        let mut n = 0;
+        collect_releases(|_| {
+            n += 1;
+            Some(page(&app_pages(3)))
+        })
+        .unwrap();
+        assert_eq!(n, 1);
+        // A draft or malformed os-v tag does not count as seen.
+        let mut n = 0;
+        collect_releases(|_| {
+            n += 1;
+            let mut l = app_pages(RELEASES_PER_PAGE - 2);
+            l.push(rel("os-v0.9.0", &[], true, false));
+            l.push(rel("os-v0.9.0-rc1", &[], false, false));
+            Some(page(&l))
+        });
+        assert_eq!(n, RELEASES_MAX_PAGES);
+        // A failing or non-list page fails the whole check.
+        assert_eq!(
+            collect_releases(|p| (p == 1).then(|| page(&app_pages(RELEASES_PER_PAGE)))),
+            None
+        );
+        assert_eq!(
+            collect_releases(|_| Some("{\"message\":\"x\"}".into())),
+            None
+        );
+    }
+
     #[test]
     fn os_from_app_release_assets() {
         let new = |t: &str, v: &str| {
@@ -853,6 +975,18 @@ mod tests {
             );
         }
         assert_eq!(os(&[rel("os-v0.7.2-rc1", &[], false, false)]), None);
+        // An os-v release without its uploaded bundle is ignored (the older one with it wins).
+        let none = rel("os-v0.7.3", &[], false, false);
+        let other = rel("os-v0.7.3", &["notes.txt"], false, false);
+        let pending = r#"{"tag_name":"os-v0.7.3","draft":false,"prerelease":false,"assets":[{"name":"pi-matrix-rpi4.raucb","state":"starter"}]}"#.to_string();
+        let ok = rel("os-v0.7.2", &["pi-matrix-rpi4.raucb"], false, false);
+        for bad in [none, other, pending] {
+            assert_eq!(os(std::slice::from_ref(&bad)), None);
+            assert_eq!(
+                os(&[bad, ok.clone()]),
+                Some(("0.7.2".into(), "os-v0.7.2".into()))
+            );
+        }
         let j = r#"[{"tag_name":"v0.1.70-rc1","draft":false,"prerelease":false},
           {"tag_name":"v0.1.69","draft":false,"prerelease":false}]"#;
         assert_eq!(latest_release(j, "v"), Some("0.1.69".into()));
