@@ -1,6 +1,6 @@
 name: app
 # A `vX.Y.Z` tag is an app release: the signed bundle the units install on their own, no OS build.
-# The OS image and bundle (os/VERSION) are attached to the same release (os-assets job): one release stream.
+# The OS ships separately: an `os-vX.Y.Z` tag (os.yml). The release's min_os must not exceed the newest published os-v*.
 on:
   push:
     tags: ['v*']
@@ -81,7 +81,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          sparse-checkout: os/board/rootfs-overlay/etc/pi-matrix/app-signing.pub
+          sparse-checkout: |
+            os/board/rootfs-overlay/etc/pi-matrix/app-signing.pub
+            app/MIN_OS
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { name: app-tarball, path: out }
@@ -107,6 +109,19 @@ jobs:
           openssl pkey -pubin -in os/board/rootfs-overlay/etc/pi-matrix/app-signing.pub -noout
           openssl pkeyutl -verify -rawin -pubin -inkey os/board/rootfs-overlay/etc/pi-matrix/app-signing.pub \
             -in out/pi-matrix-app-aarch64.tar.gz -sigfile out/pi-matrix-app-aarch64.tar.gz.sig
+      - name: the OS this app needs is published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Fail closed: the app's min_os must not exceed the newest published os-v* release.
+          set -euo pipefail
+          need=$(tr -d '[:space:]' <app/MIN_OS)
+          newest=$(gh release list --limit 200 --json tagName,isDraft,isPrerelease \
+            --jq '.[] | select(.isDraft | not) | select(.isPrerelease | not) | .tagName | select(test("^os-v[0-9]+[.][0-9]+[.][0-9]+$")) | ltrimstr("os-v")' | sort -V | tail -n1)
+          [ -n "$newest" ] || { echo "no published os-v* release found" >&2; exit 1; }
+          echo "min_os $need, newest published OS $newest"
+          [ "$(printf '%s\n%s\n' "$need" "$newest" | sort -V | tail -n1)" = "$newest" ] || { echo "app/MIN_OS $need > newest published OS $newest: release the OS (os-v$need) first" >&2; exit 1; }
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -115,93 +130,4 @@ jobs:
           # `gh release list` includes drafts (a re-run finds the draft of an earlier run).
           gh release list --limit 200 --json tagName --jq '.[].tagName' | grep -qxF "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --generate-notes
           gh release upload "$GITHUB_REF_NAME" --clobber out/pi-matrix-app-aarch64.tar.gz out/pi-matrix-app-aarch64.tar.gz.sig
-
-  # Holds the RAUC release key: attaches the OS image and bundle (version os/VERSION) to this release. Gated by the
-  # `release` environment. No rebuild: reuses main's os run for the same OS key, else an earlier release's assets.
-  # The release stays a draft (created by `sign`) until this job has attached everything, then it is published.
-  os-assets:
-    needs: [gate, sign]
-    runs-on: ubuntu-latest
-    timeout-minutes: 150 # os-find.sh waits up to OS_WAIT (120 min) for main's os run
-    environment: release
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with: { fetch-depth: 0 }
-      - name: find the OS build
-        id: find
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: .github/scripts/os-find.sh
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        if: steps.find.outputs.source == 'run'
-        with:
-          name: pi-matrix-rpi4
-          path: in
-          run-id: ${{ steps.find.outputs.run_id }}
-          github-token: ${{ github.token }}
-      - name: reuse an earlier release's assets
-        if: steps.find.outputs.source == 'release'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PREV: ${{ steps.find.outputs.tag }}
-          KEY: ${{ steps.find.outputs.key }}
-        run: |
-          set -euo pipefail
-          v=$(tr -d '[:space:]' <os/VERSION)
-          gh release download "$PREV" --dir in --pattern "pi-matrix-rpi4-os-$v.raucb" --pattern "pi-matrix-rpi4-os-$v.img.xz" --pattern os.json
-          # Already release-signed; check them against the manifest they were published with.
-          jq -e --arg v "$v" --arg k "$KEY" '.version == $v and .tree == $k' in/os.json >/dev/null
-          jq -r '.sha256 | to_entries[] | "\(.value)  in/\(.key)"' in/os.json | sha256sum -c -
-      - name: verify and re-sign with the release key
-        env:
-          RAUC_KEY_PEM: ${{ secrets.RAUC_KEY_PEM }}
-          RAUC_CERT_PEM: ${{ secrets.RAUC_CERT_PEM }}
-          SOURCE: ${{ steps.find.outputs.source }}
-          KEY: ${{ steps.find.outputs.key }}
-        run: |
-          set -euo pipefail
-          v=$(tr -d '[:space:]' <os/VERSION)
-          raucb="pi-matrix-rpi4-os-$v.raucb" img="pi-matrix-rpi4-os-$v.img.xz"
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends rauc
-          mkdir out
-          if [ "$SOURCE" = run ]; then
-            (cd in && sha256sum -c SHA256SUMS)
-            [ -f "in/pi-matrix-rpi4-$v.img.xz" ] || { echo "image is not version $v" >&2; ls in >&2; exit 1; }
-            [ "$(ls in/pi-matrix-rpi4-*.img.xz | wc -l)" = 1 ]
-            bv=$(rauc info --no-verify --output-format=shell in/pi-matrix-rpi4.raucb | sed -n "s/^RAUC_MF_VERSION='\(.*\)'\$/\1/p")
-            [ "$bv" = "$v" ] || { echo "bundle version '$bv' != os/VERSION $v" >&2; exit 1; }
-            umask 077
-            key="$RUNNER_TEMP/key.pem" cert="$RUNNER_TEMP/cert.pem"
-            trap 'rm -f "$key" "$cert"' EXIT
-            printf '%s\n' "$RAUC_KEY_PEM" >"$key"
-            printf '%s\n' "$RAUC_CERT_PEM" >"$cert"
-            fp() { openssl x509 -noout -fingerprint -sha256 -in "$1"; }
-            [ "$(fp "$cert")" = "$(fp os/board/rauc/release-cert.pem)" ] || { echo "RAUC_CERT_PEM is not the committed release cert" >&2; exit 1; }
-            umask 022
-            rauc resign --no-verify --cert "$cert" --key "$key" in/pi-matrix-rpi4.raucb "out/$raucb"
-            mv "in/pi-matrix-rpi4-$v.img.xz" "out/$img"
-          else
-            mv "in/$raucb" "in/$img" out/
-          fi
-          rauc info --keyring os/board/rauc/release-cert.pem "out/$raucb"
-          bv=$(rauc info --output-format=shell --keyring os/board/rauc/release-cert.pem "out/$raucb" | sed -n "s/^RAUC_MF_VERSION='\(.*\)'\$/\1/p")
-          [ "$bv" = "$v" ] || { echo "bundle version '$bv' != os/VERSION $v" >&2; exit 1; }
-          jq -n --arg v "$v" --arg tree "$KEY" --arg raucb "$raucb" --arg img "$img" \
-            --arg sr "$(sha256sum "out/$raucb" | cut -d' ' -f1)" --arg si "$(sha256sum "out/$img" | cut -d' ' -f1)" \
-            '{version: $v, tree: $tree, raucb: $raucb, img: $img, sha256: {($raucb): $sr, ($img): $si}}' >out/os.json
-          cat out/os.json
-          # OS 0.1.x units install releases/latest/download/pi-matrix-rpi4.raucb.
-          cp "out/$raucb" out/pi-matrix-rpi4.raucb
-      - name: attach to the release and publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          gh release upload "$GITHUB_REF_NAME" --clobber out/*
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest
