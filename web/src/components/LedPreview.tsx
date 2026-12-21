@@ -149,25 +149,33 @@ function Canvas({ src, size, names, label, paused }: { src: LedSource; size: 'he
       onError: () => !dead && setStatus('error'),
       onUnsupported: () => {
         if (dead) return;
-        live = poller;
-        stream.stop();
+        fallback = true;
         poller.start();
         sync();
       },
+      onResume: () => {
+        fallback = false;
+        poller.stop();
+      },
       visible: () => !document.hidden,
     });
-    let live: { start(): void; stop(): void; setVisible(v: boolean): void } = stream;
+    let fallback = false;
     let onScreen = true;
-    const sync = () => live.setVisible(onScreen && !document.hidden && !offRefs.current.offline && !offRefs.current.paused);
+    const sync = () => {
+      const v = onScreen && !document.hidden && !offRefs.current.offline && !offRefs.current.paused;
+      stream.setVisible(v);
+      poller.setVisible(v && fallback);
+    };
     syncRef.current = sync;
     const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver((es) => { onScreen = es[es.length - 1].isIntersecting; sync(); }) : null;
     if (cv.current) io?.observe(cv.current);
     document.addEventListener('visibilitychange', sync);
     sync();
-    live.start();
+    stream.start();
     return () => {
       dead = true;
-      live.stop();
+      stream.stop();
+      poller.stop();
       io?.disconnect();
       document.removeEventListener('visibilitychange', sync);
     };

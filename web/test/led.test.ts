@@ -139,10 +139,27 @@ describe('createStream', () => {
   it('503 reports unsupported and does not retry', async () => {
     const open = vi.fn(async () => resp([], 503).r);
     const un = vi.fn();
-    const s = createStream({ open, onFrame: vi.fn(), onError: vi.fn(), onUnsupported: un, visible: () => true, retryMs: 5 });
+    const s = createStream({ open, onFrame: vi.fn(), onError: vi.fn(), onUnsupported: un, visible: () => true, retryMs: 5, unsupportedRetryMs: 1000 });
     s.start();
     await vi.waitFor(() => expect(un).toHaveBeenCalledTimes(1));
     await vi.advanceTimersByTimeAsync(40);
     expect(open).toHaveBeenCalledTimes(1);
+    s.stop();
+  });
+
+  it('retries a 503 later and resumes streaming', async () => {
+    let n = 0;
+    const open = vi.fn(async () => (++n === 1 ? resp([], 503).r : resp([part('z')], 200, true).r));
+    const un = vi.fn();
+    const resume = vi.fn();
+    const frames: string[] = [];
+    const s = createStream({ open, onFrame: async (b) => frames.push(await text(b)), onError: vi.fn(), onUnsupported: un, onResume: resume, visible: () => true, unsupportedRetryMs: 100 });
+    s.start();
+    await vi.waitFor(() => expect(un).toHaveBeenCalledTimes(1));
+    expect(open).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(100);
+    await vi.waitFor(() => expect(frames).toEqual(['z']));
+    expect(resume).toHaveBeenCalledTimes(1);
+    s.stop();
   });
 });
