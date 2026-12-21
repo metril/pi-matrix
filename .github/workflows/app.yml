@@ -126,7 +126,7 @@ jobs:
   os-assets:
     needs: [gate, sign]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 150 # os-find.sh waits up to OS_WAIT (120 min) for main's os run
     environment: release
     permissions:
       contents: write

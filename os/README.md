@@ -110,10 +110,10 @@ There are no OS release tags.
 
 ## OS release (`.github/workflows/app.yml`, job `os-assets`)
 
-Bump `os/VERSION` (the `os-version` check in `ci.yml` fails a PR that changes `os/` or the helper sources
+Bump `os/VERSION` (the `os-version` check in `ci.yml` fails a PR that changes `os/`, the helper sources or the build recipe (`os.yml`, `os-key.sh`, `os-paths.sh`)
 without a bump), merge to main, wait for main's `os` run, then tag `vX.Y.Z` (the app release). `gate` waits for
 every main check at the tag SHA. The OS key is `.github/scripts/os-key.sh`: sha256 over the git tree of `os/` and
-the helper sources listed in `.github/scripts/os-paths.sh` (also in the path filter of `os.yml`).
+the helper sources and recipe files listed in `.github/scripts/os-paths.sh` (also in the path filter of `os.yml`).
 `os-assets` (environment `release`, `.github/scripts/os-find.sh`):
 
 1. Reads `os/VERSION` and the OS key at the tag SHA.

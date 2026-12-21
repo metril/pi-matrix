@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# PR check: a change to os/ or to the helper sources needs an os/VERSION bump (against the merge base).
+# PR check: a change to os/, the helper sources or the build recipe needs an os/VERSION bump (against the merge base).
 # Usage: os-version-check.sh <base-ref>   (e.g. origin/main; needs full history)
 set -euo pipefail
 here=$(dirname "$0")
 # shellcheck source=os-paths.sh
 . "$here/os-paths.sh"
 base=$(git merge-base "$1" HEAD)
-changed=$(git diff --name-only "$base" HEAD -- os "${HELPER_PATHS[@]}" ':!os/VERSION' ':!os/README.md')
+changed=$(git diff --name-only "$base" HEAD -- os "${HELPER_PATHS[@]}" "${RECIPE_PATHS[@]}" ':!os/VERSION' ':!os/README.md')
 [ -n "$changed" ] || { echo "no OS or helper change"; exit 0; }
 old=$(git show "$base:os/VERSION" | tr -d '[:space:]')
 new=$(tr -d '[:space:]' <os/VERSION)

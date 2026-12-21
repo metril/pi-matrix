@@ -33,7 +33,8 @@ scan() {
         [ "$n" -gt 0 ] && { echo "run $id"; return; } ;;
     esac
   done < <(gh api "repos/$GH_REPO/actions/workflows/os.yml/runs?branch=main&per_page=50" \
-    --jq '.workflow_runs[] | "\(.id) \(.head_sha) \(.status) \(.conclusion)"')
+    --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")
+      | select(.head_repository.full_name == "'"$GITHUB_REPOSITORY"'") | "\(.id) \(.head_sha) \(.status) \(.conclusion)"')
 }
 
 deadline=$((SECONDS + ${OS_WAIT:-7200}))
