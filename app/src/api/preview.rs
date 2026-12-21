@@ -90,7 +90,9 @@ fn to_png(f: &Frame, k: usize) -> Result<Response, ApiError> {
 }
 
 const JPEG_QUALITY: u8 = 90;
-const MAX_STREAMS: usize = 4;
+const MAX_STREAMS: usize = 6;
+/// A part the client has not taken within this long ends the stream.
+const SEND_TIMEOUT: Duration = Duration::from_secs(15);
 static MIN_GAP_MS: AtomicU64 = AtomicU64::new(200);
 static HEARTBEAT_MS: AtomicU64 = AtomicU64::new(5000);
 
@@ -207,7 +209,7 @@ impl Stream {
     responses((status = 200, content_type = "multipart/x-mixed-replace", body = Vec<u8>,
             description = "Frames after white balance, before the power limit"),
         (status = 401, body = ErrorBody), (status = 422, body = FieldError),
-        (status = 503, body = ErrorBody, description = "Already 4 preview streams open")))]
+        (status = 503, body = ErrorBody, description = "Already 6 preview streams open")))]
 pub async fn get_stream(
     State(c): State<Shared>,
     headers: HeaderMap,
@@ -244,9 +246,25 @@ pub async fn get_stream(
         part: Bytes::new(),
         sent_at: tokio::time::Instant::now(),
     };
-    let body = futures_util::stream::unfold(st, |mut st| async move {
-        let part = st.next_part().await?;
-        Some((Ok::<_, std::convert::Infallible>(part), st))
+    // A producer task behind a one-part channel: a client that stops reading (or half-open
+    // TCP) fills it, the send times out and the task ends, freeing the slot.
+    let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(1);
+    tokio::spawn(async move {
+        let mut st = st;
+        loop {
+            let part = tokio::select! {
+                p = st.next_part() => p,
+                () = tx.closed() => None,
+            };
+            let Some(part) = part else { break };
+            if tx.send_timeout(part, SEND_TIMEOUT).await.is_err() {
+                break;
+            }
+        }
+    });
+    let body = futures_util::stream::unfold(rx, |mut rx| async move {
+        let part = rx.recv().await?;
+        Some((Ok::<_, std::convert::Infallible>(part), rx))
     });
     Ok((
         [

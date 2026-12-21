@@ -1307,7 +1307,7 @@ async fn stream_503_over_cap() {
     let s = start().await;
     let t = s.token().await;
     let mut open = vec![];
-    for _ in 0..4 {
+    for _ in 0..6 {
         let r = open_stream(&s, &t, "").await;
         assert_eq!(r.status(), 200);
         open.push(r);

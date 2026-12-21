@@ -5229,7 +5229,7 @@ export interface operations {
                     "application/json": components["schemas"]["FieldError"];
                 };
             };
-            /** @description Already 4 preview streams open */
+            /** @description Already 6 preview streams open */
             503: {
                 headers: {
                     [name: string]: unknown;

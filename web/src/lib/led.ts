@@ -172,6 +172,10 @@ export interface StreamOpts {
   onError: () => void;
   /** The device refused (503, stream slots full): the caller falls back to polling. */
   onUnsupported: () => void;
+  /** The stream works again after an unsupported spell: stop polling. */
+  onResume?: () => void;
+  /** Retry after a 503 this often while visible (default 60 s). */
+  unsupportedRetryMs?: number;
   visible: () => boolean;
   /** Abort a silent connection after this long (the device re-sends every 5 s). */
   idleMs?: number;
@@ -181,6 +185,8 @@ export interface StreamOpts {
 export function createStream(o: StreamOpts) {
   const idle = o.idleMs ?? 15000;
   const base = o.retryMs ?? 1000;
+  const again = o.unsupportedRetryMs ?? 60000;
+  let degraded = false;
   let on = false;
   let vis = true;
   let ac: AbortController | undefined;
@@ -211,13 +217,25 @@ export function createStream(o: StreamOpts) {
       const r = await o.open(mine.signal);
       if (r.status === 503) {
         fatal = true;
-        if (gen === me) o.onUnsupported();
+        void r.body?.cancel().catch(() => {});
+        if (gen === me) {
+          degraded = true;
+          o.onUnsupported();
+          timer = setTimeout(run, again);
+        }
         return;
       }
-      if (!r.ok || !r.body) throw new Error(`stream ${r.status}`);
+      if (!r.ok || !r.body) {
+        void r.body?.cancel().catch(() => {});
+        throw new Error(`stream ${r.status}`);
+      }
       const parse = createPartParser((type, body) => {
         if (gen !== me) return;
         fails = 0;
+        if (degraded) {
+          degraded = false;
+          o.onResume?.();
+        }
         o.onFrame(new Blob([body as BlobPart], { type }));
       });
       const rd = r.body.getReader();
