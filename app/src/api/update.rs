@@ -41,6 +41,10 @@ pub async fn post_update(
             StatusCode::CONFLICT,
             "OS update available; install it first",
         )),
+        Err(UpdateError::ManualInstall) => Err(err(
+            StatusCode::CONFLICT,
+            "this unit needs a manual OS install once (see the update note)",
+        )),
         Err(UpdateError::NothingNewer) => Err(err(StatusCode::CONFLICT, "nothing newer")),
         Err(UpdateError::Unsupported) => {
             Err(err(StatusCode::SERVICE_UNAVAILABLE, "updates unsupported"))
