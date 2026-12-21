@@ -1,6 +1,7 @@
 import createClient, { type Middleware } from 'openapi-fetch';
 import type { paths } from '../schema.d.ts';
 import { getToken, onUnauthorized } from './auth';
+import { setSkew, skewFromDate } from './pause';
 
 export const client = createClient<paths>({ baseUrl: '/api/v1' });
 
@@ -14,6 +15,8 @@ export const authMiddleware: Middleware = {
     return request;
   },
   onResponse({ request, response }) {
+    const sk = skewFromDate(response.headers.get('date'), Date.now());
+    if (sk !== null) setSkew(sk);
     if (response.status === 401 && !OPEN.test(new URL(request.url).pathname)) onUnauthorized();
     return response;
   },

@@ -1,4 +1,4 @@
-//! Controller: settings, fans link, render engine and the HTTP API and web UI on `PI_MATRIX_PORT` (default 8080).
+//! Controller: settings, fans link, render engine and the HTTP API and web UI on `PI_MATRIX_PORT` (default 80).
 
 use pi_matrix::api::{router_and_watcher, ApiConfig};
 use pi_matrix::engine::Engine;
@@ -78,16 +78,16 @@ fn parse_unit_id(raw: &[u8]) -> String {
     }
 }
 
-/// Main listener port from `PI_MATRIX_PORT`: u16 > 0, else 8080.
+/// Main listener port from `PI_MATRIX_PORT`: u16 > 0, else 80.
 fn listen_port(v: Option<&str>) -> u16 {
     match v.map(|v| (v, v.parse::<u16>())) {
-        None => 8080,
+        None => 80,
         Some((_, Ok(p))) if p > 0 => p,
         Some((v, r)) => {
             if r.is_err() {
-                eprintln!("pi-matrix: bad PI_MATRIX_PORT {v}, using 8080");
+                eprintln!("pi-matrix: bad PI_MATRIX_PORT {v}, using 80");
             }
-            8080
+            80
         }
     }
 }
@@ -195,11 +195,6 @@ fn main() {
         }
     };
     // Everything that needs root is open now: bind the ports, then become `pi-matrix`.
-    let captive_port = std::env::var("PI_MATRIX_CAPTIVE_PORT")
-        .ok()
-        .and_then(|v| v.parse::<u16>().ok())
-        .unwrap_or(80);
-    let captive = bind_std(("0.0.0.0", captive_port));
     let main_l = match bind_std((
         "0.0.0.0",
         listen_port(std::env::var("PI_MATRIX_PORT").ok().as_deref()),
@@ -261,23 +256,6 @@ fn main() {
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let res = rt.block_on(async {
         watcher.spawn();
-        // Captive portal port; failing to bind is not fatal.
-        match captive.and_then(tokio::net::TcpListener::from_std) {
-            Ok(l) => {
-                let app = app.clone();
-                tokio::spawn(async move {
-                    if let Err(e) = axum::serve(
-                        l,
-                        app.into_make_service_with_connect_info::<pi_matrix::api::LocalAddr>(),
-                    )
-                    .await
-                    {
-                        eprintln!("pi-matrix: captive listener: {e}");
-                    }
-                });
-            }
-            Err(e) => eprintln!("pi-matrix: captive port {captive_port}: {e}"),
-        }
         let l = tokio::net::TcpListener::from_std(main_l)?;
         tokio::spawn(async {
             loop {
@@ -361,11 +339,11 @@ mod tests {
 
     #[test]
     fn port_env_parsing() {
-        assert_eq!(listen_port(None), 8080);
+        assert_eq!(listen_port(None), 80);
         assert_eq!(listen_port(Some("8091")), 8091);
-        assert_eq!(listen_port(Some("0")), 8080);
-        assert_eq!(listen_port(Some("x")), 8080);
-        assert_eq!(listen_port(Some("70000")), 8080);
+        assert_eq!(listen_port(Some("0")), 80);
+        assert_eq!(listen_port(Some("x")), 80);
+        assert_eq!(listen_port(Some("70000")), 80);
     }
 
     #[test]
