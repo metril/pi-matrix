@@ -13,7 +13,7 @@ import { countryOptions } from '../lib/country';
 import { TS } from '../lib/format';
 import { lines, putLw, type LwSettings } from '../lib/lw';
 import { AppCtx, useApp, useUnitName } from '../lib/store';
-import { backupName, cap1, updateView, type ChannelStatus, type UpdateStatus } from '../lib/system';
+import { backupName, cap1, checkResult, updateView, type ChannelStatus, type UpdateStatus } from '../lib/system';
 import { pairedTokens } from '../lib/tls';
 import type { components } from '../schema.d.ts';
 
@@ -104,6 +104,8 @@ function Updates({ unit, installed }: { unit: string; installed: string }) {
   const st = useContext(AppCtx);
   const live = useApp((s) => s.full?.update);
   const [u, setU] = useState<UpdateStatus | null>(live ?? null);
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState('');
   useEffect(() => { if (live) setU(live); }, [live]);
   useEffect(() => {
     void client.GET('/system/update').then((r) => r.data && setU(r.data)).catch(() => {});
@@ -116,11 +118,21 @@ function Updates({ unit, installed }: { unit: string; installed: string }) {
       else st.set({ toast: errorText('update', r.response.status, unit) });
     } catch { st.set({ toast: errorText('update', 'network', unit) }); }
   };
+  const check = async () => {
+    setChecking(true); setResult('');
+    try {
+      const r = await client.POST('/system/update/check');
+      if (r.data) { setU(r.data); setResult(checkResult(r.data, installed, unit)); }
+      else setResult("Couldn't check for updates");
+    } catch { setResult("Couldn't check for updates"); }
+    setChecking(false);
+  };
   const busy = (t: Target) => () => setU({ ...u, [t]: { ...u[t], state: 'installing' } });
   return (
     <Group title="Updates">
       <Channel title="App" target="app" c={u.app} unit={unit} fallback={installed} onInstalling={busy('app')} />
       <Channel title="OS" target="os" c={u.os} unit={unit} fallback="" onInstalling={busy('os')} />
+      <div class="pad acts"><Button busy={checking} onClick={() => void check()}>Check for updates</Button>{result && <span class="muted" role="status">{result}</span>}</div>
       <Row label="Install updates nightly"><Toggle label="Install updates nightly" checked={u.auto} disabled={u.app.state === 'unsupported' && u.os.state === 'unsupported'} reason="Not available on this system" onChange={(a) => void auto(a)} /></Row>
     </Group>
   );

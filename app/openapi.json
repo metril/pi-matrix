@@ -7,7 +7,7 @@
       "name": "GPL-2.0-only",
       "identifier": "GPL-2.0-only"
     },
-    "version": "0.1.72"
+    "version": "0.1.73"
   },
   "servers": [
     {
@@ -3468,6 +3468,40 @@
           },
           "503": {
             "description": "Not a real OS image",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/system/update/check": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Check for a new release now. A check under 30 s old is reused; a failed check comes back\nas the status with `error` set on each channel, not as an HTTP error.",
+        "operationId": "post_update_check",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateStatus"
+                }
+              }
+            }
+          },
+          "401": {
             "content": {
               "application/json": {
                 "schema": {

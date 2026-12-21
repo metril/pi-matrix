@@ -207,7 +207,7 @@ impl Modify for Security {
     paths(
         routes::health, auth::pair_start, auth::pair, auth::revoke_token, auth::list_tokens, auth::delete_token, auth::create_tls_token, auth::challenge, routes::state, routes::capabilities,
         routes::put_panel, routes::put_strip, routes::get_fan, routes::put_fan, routes::put_power, routes::get_telemetry, routes::put_telemetry, routes::get_network_settings, routes::put_network_settings,
-        events::events, routes::licenses, routes::reboot, routes::shutdown, update::get_update, update::post_update, update::put_update,
+        events::events, routes::licenses, routes::reboot, routes::shutdown, update::get_update, update::post_update, update::post_update_check, update::put_update,
         setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key,
         setup::get_ssh_key, setup::get_network,
         tls::get_tls, tls::put_tls, tls::delete_tls, tls::get_tls_certificate,
@@ -394,6 +394,7 @@ pub fn router_parts(state: Arc<AppState>, cfg: ApiConfig, tls_port: u16) -> Part
         .route("/system/licenses", get(routes::licenses))
         .route("/system/reboot", post(routes::reboot))
         .route("/system/shutdown", post(routes::shutdown))
+        .route("/system/update/check", post(update::post_update_check))
         .route(
             "/system/update",
             get(update::get_update)

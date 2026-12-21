@@ -13,6 +13,18 @@ pub async fn get_update(State(c): State<Shared>) -> Json<UpdateStatus> {
     Json(c.cfg.updater.status())
 }
 
+/// Check for a new release now. A check under 30 s old is reused; a failed check comes back
+/// as the status with `error` set on each channel, not as an HTTP error.
+#[utoipa::path(post, path = "/system/update/check", tag = "system", security(("bearer" = [])),
+    responses((status = 200, body = UpdateStatus), (status = 401, body = ErrorBody)))]
+pub async fn post_update_check(State(c): State<Shared>) -> Result<Json<UpdateStatus>, ApiError> {
+    let u = c.cfg.updater.clone();
+    tokio::task::spawn_blocking(move || u.check())
+        .await
+        .map(Json)
+        .map_err(|e| ApiError::Server(e.to_string()))
+}
+
 #[utoipa::path(post, path = "/system/update", tag = "system", security(("bearer" = [])),
     request_body(content = Option<InstallRequest>, description = "Which channel to install; defaults to the OS"),
     responses((status = 202, description = "Installing; the app restarts or the Pi reboots when done"),
