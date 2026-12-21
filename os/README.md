@@ -22,13 +22,13 @@ os/build.sh --app app/dist [--keys <dir>] [--release] [--broken]
 Pins: Buildroot 2025.02.20 (sha256 in `os/Dockerfile`), kernel `raspberrypi/linux` rpi-6.18.y at
 the commit in `configs/pi_matrix_rpi4_defconfig`, U-Boot `rpi_arm64`.
 
-The app's glibc comes from `app/Dockerfile` (Debian trixie, 2.41). The `pi-matrix` package fails the
+The app is built in `app/Dockerfile` (Debian trixie). The `pi-matrix` package fails the
 build if `MAX_GLIBC` is newer than the image's glibc (2.41 in Buildroot 2025.02). If it ever is, build
 the app on `debian:bookworm` instead (change the base in `app/Dockerfile`).
 
 ## Outputs (`os/output/images/`)
 
-- `pi-matrix-rpi4-<version>.img.xz`: the card image (`<version>` is `git describe --tags --match 'os-v*' --always --dirty` without the `os-`).
+- `pi-matrix-rpi4-<version>.img.xz`: the card image (`<version>` is `os/VERSION`; `--release` builds, i.e. main in CI, use it as is, other builds get `-dev.<sha>[.dirty]`, a pre-release below it).
 - `pi-matrix-rpi4.raucb`: signed verity update bundle (contains the EROFS root as `rootfs.img`; the kernel lives in the rootfs slot).
 
 ## Flash
@@ -100,16 +100,24 @@ shellcheck -x os/build.sh os/board/*.sh os/scripts/*.sh os/board/rootfs-overlay/
 
 ## CI (`.github/workflows/os.yml`)
 
-Runs on pushes to `main`, PRs, `os-v*` tags and manual dispatch, only when `os/**`, `app/**` or the
-workflow change. Jobs: `os-test` (shellcheck, bats, `mkimage`, no private keys), `image` (full build,
-uploads artifact `pi-matrix-rpi4`), `release` (`os-v*` tags only; not marked latest; uploads `pi-matrix-rpi4.img.xz` and
-`pi-matrix-rpi4.raucb` to the GitHub release), and the `os` aggregator.
+Runs on pushes to `main`, PRs, `os-v*` tags and manual dispatch, only when `os/**` or the
+workflow change. Jobs: `os-test` (shellcheck, bats, `mkimage`, no private keys), `image` (full build on
+main and PRs; uploads artifact `pi-matrix-rpi4` with `SHA256SUMS`, 30 days on main, 3 on PRs; main builds
+use `--release`: version = `os/VERSION`, release cert only, throwaway signature), `gate`/`promote`/`sign`
+(`os-v*` tags only, no rebuild) and the `os` aggregator.
+
+Release: bump `os/VERSION`, merge to main, wait for main's `os` run, then push tag `os-v<VERSION>` on that commit.
+`gate` needs the commit on main with green checks, `promote` needs the tag to equal `os-v$(cat os/VERSION)`
+and finds main's successful `os` run for the exact SHA, `sign` (environment `release`) downloads its artifact,
+checks `SHA256SUMS` and the bundle's manifest version, re-signs with the release key and publishes
+(`pi-matrix-rpi4.img.xz`, `pi-matrix-rpi4.raucb`; not marked latest). If the artifact expired (30 days) or
+the commit had no main `os` run, re-run that run on main (or push an `os/**` change) and tag again.
 
 - `os` is path-filtered, so do not add it to required checks (it would never report on PRs that
   skip it). `ci.yml` is unaffected.
 - A cold image build took about 1h45 locally; the job limit is 340 min. `os/dl` and `os/ccache` are
   cached (ccache capped at 2G) so later runs are much faster.
-- Non-tag builds sign with a throwaway key; tags build `--release` with the repo secrets.
+- CI builds sign with a throwaway key; the `sign` job re-signs a promoted main build with the repo secrets.
 
 ### Release setup (one-time, user step)
 
