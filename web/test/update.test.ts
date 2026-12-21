@@ -4,6 +4,7 @@ import { backupName, cap1, capWarning, newer, updateView } from '../src/lib/syst
 const base = { state: 'idle' as const, installed: '1.4.0', latest: '1.4.0' };
 test('up to date', () => expect(updateView(base, '1.4.0')).toEqual({ kind: 'uptodate', text: 'Up to date' }));
 test('available', () => expect(updateView({ ...base, latest: '1.5.0' }, '1.4.0').kind).toBe('available'));
+test('available with a note', () => expect(updateView({ ...base, latest: '1.5.0', note: 'needs a manual install once' }, '1.4.0').text).toBe('1.5.0 is available but needs a manual install once.'));
 test('installing', () => expect(updateView({ ...base, latest: '1.5.0', state: 'installing' }, '1.4.0', 'unit').text).toBe('Installing 1.5.0. Unit will restart.'));
 test('failed uses rollback copy', () => {
   const v = updateView({ ...base, latest: '1.5.0', failed: '1.5.0' }, '1.4.0', 'unit');

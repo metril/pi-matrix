@@ -13,10 +13,40 @@ use std::time::Duration;
 
 pub const DEFAULT_SOCK: &str = "/run/pi-matrix/helper.sock";
 /// Prefix of every error caused by a missing or unreachable helper (the API answers 503).
+/// `X.Y.Z`, digits only.
+fn is_xyz(v: &str) -> bool {
+    let p: Vec<&str> = v.split('.').collect();
+    p.len() == 3
+        && p.iter()
+            .all(|x| !x.is_empty() && x.len() < 10 && x.bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// `<prefix>{os-vX.Y.Z|vX.Y.Z}/{pi-matrix-rpi4.raucb|pi-matrix-rpi4-os-X.Y.Z.raucb}` of this repository.
+fn valid_os_url(url: &str) -> bool {
+    let Some((tag, asset)) = url
+        .strip_prefix(OS_URL_PREFIX)
+        .and_then(|r| r.split_once('/'))
+    else {
+        return false;
+    };
+    let tag_ok = is_xyz(
+        tag.strip_prefix("os-v")
+            .or_else(|| tag.strip_prefix('v'))
+            .unwrap_or(""),
+    );
+    let asset_ok = asset == OS_ASSETS[0]
+        || asset
+            .strip_prefix(OS_ASSETS[1])
+            .and_then(|a| a.strip_suffix(".raucb"))
+            .is_some_and(is_xyz);
+    tag_ok && asset_ok
+}
+
 pub const UNAVAILABLE: &str = "helper unavailable";
 const MAX_DEADLINE: Duration = Duration::from_secs(1800);
 const MAX_LINE: u64 = 64 * 1024;
-const OS_URL_PREFIX: &str = "https://github.com/metril/pi-matrix/releases/download/os-v";
+const OS_URL_PREFIX: &str = "https://github.com/metril/pi-matrix/releases/download/";
+const OS_ASSETS: [&str; 2] = ["pi-matrix-rpi4.raucb", "pi-matrix-rpi4-os-"];
 const CONN_NAMES: [&str; 4] = ["wifi", "wifi-new", "wifi-new2", "setup-ap"];
 const SYSTEMCTL: [&[&str]; 9] = [
     &["reboot"],
@@ -207,13 +237,7 @@ impl Req {
             }
             Req::Hostname { name } => valid_hostname(name),
             Req::Nmcli { args } => nmcli_ok(args),
-            Req::OsUpdate { url } => url.strip_prefix(OS_URL_PREFIX).is_some_and(|r| {
-                r.len() < 200
-                    && !r.contains("..")
-                    && r.bytes().all(|c| {
-                        c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'/' | b'_')
-                    })
-            }),
+            Req::OsUpdate { url } => valid_os_url(url),
             Req::RaucStatus | Req::ChronyReload => true,
             Req::Pmc { .. } => true,
             Req::State { file, content } => match file.as_str() {
@@ -603,7 +627,33 @@ mod tests {
         assert!(u(
             "https://github.com/metril/pi-matrix/releases/download/os-v0.5.0/pi-matrix-rpi4.raucb"
         ));
+        assert!(u(
+            "https://github.com/metril/pi-matrix/releases/download/v0.1.70/pi-matrix-rpi4-os-0.7.1.raucb"
+        ));
+        assert!(u(
+            "https://github.com/metril/pi-matrix/releases/download/v0.1.70/pi-matrix-rpi4.raucb"
+        ));
+        let base = "https://github.com/metril/pi-matrix/releases/download";
+        for bad in [
+            "v0.1.70/x.raucb",
+            "v0.1/pi-matrix-rpi4.raucb",
+            "v0.1.70-rc1/pi-matrix-rpi4.raucb",
+            "latest/pi-matrix-rpi4.raucb",
+            "x0.1.70/pi-matrix-rpi4.raucb",
+            "v0.1.70/pi-matrix-rpi4-os-0.7.raucb",
+            "v0.1.70/pi-matrix-rpi4-os-0.7.2.raucb/x",
+            "v0.1.70/pi-matrix-rpi4-os-0.7.2.raucb?x=1",
+            "v0.1.70/pi-matrix-rpi4-os-0.7.2.img.xz",
+            "v0.1.70/a/pi-matrix-rpi4.raucb",
+            "v0.1.70/",
+            "",
+        ] {
+            assert!(!u(&format!("{base}/{bad}")), "{bad}");
+        }
         assert!(!u("https://evil.example/os-v0.5.0/x"));
+        assert!(!u(
+            "https://github.com/metril/other/releases/download/v0.1.70/pi-matrix-rpi4.raucb"
+        ));
         assert!(!u(
             "https://github.com/metril/pi-matrix/releases/download/os-v0.5.0/../../x"
         ));

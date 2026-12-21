@@ -24,7 +24,7 @@ export function updateView(u: ChannelStatus, installed: string, unit = 'this uni
   if (u.state === 'installing') return { kind: 'installing', text: `Installing ${u.latest ?? 'the update'}. ${cap1(unit)} will restart.` };
   if (u.failed && (!u.latest || !newer(u.latest, u.failed))) return { kind: 'failed', text: rollbackText(unit, u.failed, inst) };
   if (!u.latest) return { kind: 'unknown', text: "Couldn't check for updates." };
-  if (newer(u.latest, inst)) return { kind: 'available', text: `${u.latest} is available.` };
+  if (newer(u.latest, inst)) return { kind: 'available', text: u.note ? `${u.latest} is available but ${u.note}.` : `${u.latest} is available.` };
   return { kind: 'uptodate', text: 'Up to date' };
 }
 

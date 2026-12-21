@@ -72,7 +72,7 @@ else
 fi
 cat "$keyring/keyring.pem" "$keys/cert.pem" >"$keyring/verify.pem"
 
-# The OS version is os/VERSION (a release is tagged os-v<VERSION>; plain vX.Y.Z tags are app releases).
+# The OS version is os/VERSION (a vX.Y.Z app release attaches the OS built for it).
 # --release builds are the plain version (CI promotes main's build to the tag, so it must match). Other builds get
 # -dev.<sha>[.dirty]: a pre-release below the plain version for ver_ge in lib.sh and rauc-pre-install.
 version=$(tr -d '[:space:]' <"$os/VERSION")
