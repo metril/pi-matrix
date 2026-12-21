@@ -1,6 +1,6 @@
 [package]
 name = "pi-matrix"
-version = "0.1.73"
+version = "0.1.74"
 edition = "2021"
 license-file = "../LICENSE"
 publish = false
