@@ -197,9 +197,63 @@ jobs:
           # The app downloads releases/download/os-vX.Y.Z/pi-matrix-rpi4.raucb (the legacy asset name the helper allowlists).
           ls out
           # Draft, attach, then publish: a unit never sees a release without its bundle.
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --generate-notes --latest=false
+          # `gh release list` includes drafts. A published release is immutable; only a draft left by a failed run is reused.
+          st=$(gh release list --limit 200 --json tagName,isDraft --jq ".[] | select(.tagName == \"$GITHUB_REF_NAME\") | if .isDraft then \"draft\" else \"published\" end")
+          if [ "$st" = published ]; then
+            echo "release $GITHUB_REF_NAME is already published; refusing to overwrite it (bump os/VERSION and tag a new os-v)" >&2
+            exit 1
+          fi
+          [ "$st" = draft ] || gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --generate-notes --latest=false
           gh release upload "$GITHUB_REF_NAME" --clobber out/pi-matrix-rpi4.raucb "out/pi-matrix-rpi4-$v.img.xz"
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest=false
+
+  # Event-driven retry: app releases (v*) on this commit that were refused for want of this OS are re-run now.
+  redispatch:
+    needs: [sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { fetch-depth: 0 }
+      - name: re-run app releases on this commit that did not succeed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for tag in $(git tag --points-at "$GITHUB_SHA" --list 'v*'); do
+            last=$(gh run list --workflow app.yml --branch "$tag" --limit 1 --json status,conclusion --jq '.[0] | if . == null then "none" elif .status != "completed" then "running" else .conclusion end')
+            echo "$tag: latest app run: $last"
+            case "$last" in
+              success|running) ;;
+              *) gh workflow run app.yml --ref "$tag" || echo "::warning::could not dispatch app.yml for $tag (the tag may predate workflow_dispatch)" ;;
+            esac
+          done
+
+  os:
+    if: always()
+    needs: [os-test, gate, image, promote, sign, redispatch]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/os-v') }}
+        run: |
+          echo "$NEEDS"
+          r() { jq -r --arg j "$1" '.[$j].result' <<<"$NEEDS"; }
+          # Anything failed or cancelled fails the check; so does a skip that is not by design.
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<<"$NEEDS" >/dev/null
+          [ "$(r os-test)" = success ]
+          if [ "$IS_TAG" = true ]; then
+            # tags promote main's build (no image build): gate, promote and sign must all have run
+            for j in gate promote sign redispatch; do [ "$(r $j)" = success ] || { echo "$j: $(r $j)" >&2; exit 1; }; done
+          else
+            # PRs/main: tag-only jobs are skipped; image must have run (workflow_dispatch included)
+            [ "$(r image)" = success ] || { echo "image: $(r image)" >&2; exit 1; }
+          fi
 
   os:
     if: always()
