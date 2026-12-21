@@ -604,6 +604,7 @@ async fn check_failure_is_status_error_then_clears() {
     assert!(v["os"]["latest"].is_null());
     assert_eq!(v["os"]["error"], "couldn't check for updates");
     assert_eq!(v["app"]["error"], "couldn't check for updates");
+    assert_eq!(v["last_check_ok"], false);
 }
 
 #[tokio::test]
@@ -629,6 +630,7 @@ async fn failed_check_error_clears_on_next_background_refresh() {
     let v = until_latest(&s, &t).await;
     assert!(v["os"]["error"].is_null());
     assert!(v["app"]["error"].is_null());
+    assert_eq!(v["last_check_ok"], true);
 }
 
 /// Makes every `curl` take long enough for concurrent callers to overlap.

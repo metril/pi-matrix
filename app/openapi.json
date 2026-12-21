@@ -3489,7 +3489,7 @@
         "tags": [
           "system"
         ],
-        "summary": "Check for a new release now. A check under 30 s old is reused; a failed check comes back\nas the status with `error` set on each channel, not as an HTTP error.",
+        "summary": "Check for a new release now. A request arriving during a running check joins it; a failed check comes back\nas the status with `error` set on each channel, not as an HTTP error.",
         "operationId": "post_update_check",
         "responses": {
           "200": {
@@ -9263,6 +9263,13 @@
           "auto": {
             "type": "boolean",
             "description": "Install updates nightly (OS first, then app)."
+          },
+          "last_check_ok": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the last release check worked; absent before any check."
           },
           "os": {
             "$ref": "#/components/schemas/ChannelStatus"
