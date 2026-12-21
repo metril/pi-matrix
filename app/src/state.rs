@@ -1115,7 +1115,10 @@ impl AppState {
         // The countdown alone is not an event; GET /state and the next change carry the fresh value.
         let mut same = l.display.clone();
         same.item_remaining_ms = st.item_remaining_ms;
-        if same != st {
+        // A rise means the item restarted (a single-item playlist repeats, or the same item was
+        // re-selected), which clients would otherwise never learn of.
+        let restarted = st.item_remaining_ms > l.display.item_remaining_ms;
+        if same != st || restarted {
             l.display = st.clone();
             self.publish(Event::Display(st));
         } else {
@@ -2509,6 +2512,30 @@ mod tests {
             duration_s: 30,
             urgent: false,
         }
+    }
+
+    #[test]
+    fn display_event_when_item_restarts() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let sub = s.subscribe();
+        sub.recv_timeout(T);
+        let st = |ms| DisplayStatus {
+            source: Source::Playlist,
+            page: Some("a".into()),
+            playlist: Some("l".into()),
+            item_remaining_ms: Some(ms),
+            ..DisplayStatus::idle()
+        };
+        s.set_display_status(st(2000));
+        assert!(matches!(sub.recv_timeout(T), Some(Event::Display(_))));
+        s.set_display_status(st(1000));
+        assert!(sub.try_iter().next().is_none());
+        s.set_display_status(st(2000));
+        assert!(matches!(
+            sub.recv_timeout(T),
+            Some(Event::Display(d)) if d.item_remaining_ms == Some(2000)
+        ));
     }
 
     #[test]

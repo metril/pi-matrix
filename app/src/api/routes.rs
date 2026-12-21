@@ -55,7 +55,8 @@ pub struct Limits {
 pub struct MediaUsage {
     pub items: u32,
     pub bytes: u64,
-    /// Free bytes on the data volume (uploads keep 64 MiB of it unused); absent if unreadable.
+    /// Bytes still available for uploads (free space on the data volume minus the reserve
+    /// that uploads leave unused, never negative); absent if unreadable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub free_bytes: Option<u64>,
 }
@@ -92,7 +93,7 @@ pub async fn capabilities(State(c): State<Shared>) -> Json<Capabilities> {
         media_used: MediaUsage {
             items,
             bytes,
-            free_bytes: c.state.media.free_bytes(),
+            free_bytes: c.state.media.usable_free_bytes(),
         },
         content_types: CONTENT_TYPES.map(String::from).into(),
         strip_effects: STRIP_EFFECTS

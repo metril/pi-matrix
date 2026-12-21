@@ -60,8 +60,8 @@ export function LivingWindow() {
               <div class="pad"><ModePicker name="lw-mode" value={mode} onChange={choose} disabled={!p.lw.enabled} /></div>
               <div class="pad lw-act">
                 {showing
-                  ? <Button block disabled>Showing</Button>
-                  : <Button kind="primary" block icon={<IconPlay size={18} />} busy={busy} disabled={!p.lw.enabled} onClick={() => void show()}>Show on panel</Button>}
+                  ? <Button disabled>Showing</Button>
+                  : <Button kind="primary" icon={<IconPlay size={18} />} busy={busy} disabled={!p.lw.enabled} onClick={() => void show()}>Show on panel</Button>}
                 {!showing && p.lw.enabled && <p class="help">Living Window is on but not showing. Show it on the panel to start.</p>}
               </div>
             </div>

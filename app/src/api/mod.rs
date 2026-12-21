@@ -228,7 +228,7 @@ impl Modify for Security {
         auth::PairRequest, auth::PairResponse, auth::TokenInfo, auth::Scope, auth::TlsTokenRequest, auth::TlsTokenResponse, auth::ChallengeResponse, tls::TlsUpload, crate::tls::TlsInfo,
         InUse, routes::Limits, routes::MediaUsage,
         crate::library::Page, crate::library::PageKind, crate::library::PageData,
-        crate::library::Playlist, crate::library::PlaylistItem, crate::media::MediaInfo,
+        crate::library::Playlist, library::PlaylistIn, crate::library::PlaylistItem, crate::media::MediaInfo,
         crate::display::Notification, crate::display::NotificationInfo, notify::Queued,
         display::StepReq, display::PauseReq, crate::state::StepAck, crate::state::StepTarget, crate::display::StepDir,
         crate::models::Settings,

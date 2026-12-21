@@ -1387,3 +1387,20 @@ async fn stream_ends_on_shutdown() {
     .await;
     assert!(end.is_ok(), "stream still open after shutdown");
 }
+
+#[tokio::test]
+async fn playlist_put_without_ha_keeps_stored_value() {
+    let s = start().await;
+    let t = s.token().await;
+    put(&s, &t, "/pages/a", &page("a")).await;
+    let ha = |v: Value| v["ha"].clone();
+    let r = put(&s, &t, "/playlists/l", &playlist("l", &["a"])).await;
+    assert_eq!(r.status(), 201);
+    assert_eq!(ha(r.json().await.unwrap()), json!(true));
+    let mut off = playlist("l", &["a"]);
+    off["ha"] = json!(false);
+    assert_eq!(put(&s, &t, "/playlists/l", &off).await.status(), 200);
+    let r = put(&s, &t, "/playlists/l", &playlist("l", &["a"])).await;
+    assert_eq!(ha(r.json().await.unwrap()), json!(false));
+    assert_eq!(get_json(&s, &t, "/playlists").await[0]["ha"], json!(false));
+}
