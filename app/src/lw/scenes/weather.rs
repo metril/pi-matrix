@@ -1,10 +1,11 @@
 //! S1 weather scene: skyline world plus the time/temp/caption overlay (REF L2254-2297).
 
 use super::{FrameCtx, Scene, SceneFlags};
-use crate::lw::gfx::canvas::Canvas;
+use crate::lw::gfx::canvas::{Canvas, W};
 use crate::lw::gfx::color::{clamp, mix_lab, p, Rgb};
 use crate::lw::gfx::font::{
-    draw_clock, measure, text, Align, ClockCfg, ClockOpts, FontId, TextOpts,
+    clock_box, draw_clock, height, measure, measure_stable, text, Align, ClockCfg, ClockOpts,
+    FontId, TextOpts,
 };
 use crate::lw::m;
 use crate::lw::world::{wnorm, world_frame, Tod, WorldCtx, WorldIn, WorldOpts, WorldState, Wx};
@@ -88,8 +89,55 @@ pub fn temp_color(tc: f64) -> Rgb {
     }
 }
 
+/// Worlds whose background is softly darkened around the overlay text.
+const SOFT_DIM: [&str; 4] = ["coral", "tide", "flow", "lamp"];
+/// Background brightness next to the text.
+const DIM_MIN: f64 = 0.6;
+/// Distance over which the dimming fades out.
+const DIM_R: f64 = 6.0;
+/// Corner rounding of the text boxes.
+const DIM_CORNER: f64 = 4.0;
+
+/// Text box `[x0, x1) x [y0, y1)`.
+type TextBox = [f64; 4];
+
+/// The box of a `w` x `h` element at (`x`, `y`) plus its 1px outline; `None` when nothing is drawn.
+fn text_box(x: f64, y: f64, w: usize, h: usize) -> Option<TextBox> {
+    (w > 0).then_some([x - 1.0, y - 1.0, x + w as f64 + 1.0, y + h as f64 + 1.0])
+}
+
+/// Darkens the background by rounded distance to the nearest text box (REF `softDim`).
+fn soft_dim(cv: &mut Canvas, boxes: &[Option<TextBox>]) {
+    for (i, px) in cv.fb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        let (x, y) = ((i % W) as f64, (i / W) as f64);
+        let mut d = DIM_R;
+        for &[x0, y0, x1, y1] in boxes.iter().flatten() {
+            let (xa, ya, xb, yb) = (x0, y0, x1 - 1.0, y1 - 1.0);
+            let r = DIM_CORNER.min((xb - xa) / 2.0).min((yb - ya) / 2.0);
+            let dx = (xa + r - x).max(x - (xb - r)).max(0.0);
+            let dy = (ya + r - y).max(y - (yb - r)).max(0.0);
+            d = d.min((m::sqrt(dx * dx + dy * dy) - r).max(0.0));
+        }
+        if d >= DIM_R {
+            continue;
+        }
+        let u = 1.0 - d / DIM_R;
+        let k = 1.0 - (1.0 - DIM_MIN) * u * u;
+        for v in px {
+            *v = (f64::from(*v) * k + 0.5) as u8;
+        }
+    }
+}
+
 /// REF `drawOverlay`. With `ov` the real clock, temperature and caption replace the REF mock.
-pub fn draw_overlay(cv: &mut Canvas, o: &WorldOpts, k: &ClockCfg, t: f64, ov: Option<&Overlay>) {
+pub fn draw_overlay(
+    cv: &mut Canvas,
+    world: &str,
+    o: &WorldOpts,
+    k: &ClockCfg,
+    t: f64,
+    ov: Option<&Overlay>,
+) {
     let (hh, mm, dt) = tod_clock(o.tod);
     let (wt, (h, l)) = wx_table(o.wx);
     let (hh, mm, ss) = match ov {
@@ -101,27 +149,9 @@ pub fn draw_overlay(cv: &mut Canvas, o: &WorldOpts, k: &ClockCfg, t: f64, ov: Op
         Some(v) => v.caption.as_str(),
         None => caption(o),
     };
-    let black = p::VOID;
-    cv.rect(
-        2.0,
-        55.0,
-        measure(FontId::Mote, cap, 1) as i32 + 4,
-        9,
-        black,
-        0.38,
-    );
-    let co = ClockOpts {
-        fx: TextOpts {
-            outline: Some(black),
-            ..TextOpts::default()
-        },
-        since,
-        ..ClockOpts::default()
-    };
-    draw_clock(cv, 4.0, 4.0, hh, mm, ss, k, t, p::TEXT, &co);
     let right = TextOpts {
         align: Align::Right,
-        outline: Some(black),
+        outline: Some(p::VOID),
         ..TextOpts::default()
     };
     let (temp_s, temp_c, hl, future) = match ov {
@@ -144,29 +174,69 @@ pub fn draw_overlay(cv: &mut Canvas, o: &WorldOpts, k: &ClockCfg, t: f64, ov: Op
             None => ("--°".to_string(), p::TEXT2, None, v.future),
         },
     };
-    text(cv, FontId::Slab, &temp_s, 124.0, 4.0, temp_c, &right);
-    if let Some((hi, lo)) = hl {
-        // Real data: the larger Glyph face, no outline (legible through the diffuser).
-        let (font, opts) = if ov.is_some() {
-            (
-                FontId::Glyph,
-                TextOpts {
-                    align: Align::Right,
-                    ..TextOpts::default()
-                },
-            )
+    // Real data: the larger Glyph face, no outline (legible through the diffuser).
+    let hl = hl.map(|(hi, lo)| {
+        let font = if ov.is_some() {
+            FontId::Glyph
         } else {
-            (FontId::Mote, right)
+            FontId::Mote
         };
-        text(
+        (font, format!("H{hi} L{lo}"))
+    });
+    let black = p::VOID;
+    if SOFT_DIM.contains(&world) {
+        let right_box = |font, s: &str, y| {
+            let w = measure_stable(font, s);
+            text_box(124.0 - w as f64, y, w, height(font))
+        };
+        let (cw, ch) = clock_box(hh, k);
+        let cap_w = if cap.trim().is_empty() {
+            0
+        } else {
+            measure_stable(FontId::Mote, cap)
+        };
+        soft_dim(
             cv,
-            font,
-            &format!("H{hi} L{lo}"),
-            124.0,
-            22.0,
-            p::TEXT,
-            &opts,
+            &[
+                text_box(4.0, 4.0, cw, ch),
+                right_box(FontId::Slab, &temp_s, 4.0),
+                hl.as_ref().and_then(|(f, s)| right_box(*f, s, 22.0)),
+                future
+                    .then(|| right_box(FontId::Mote, "+3H", 38.0))
+                    .flatten(),
+                text_box(4.0, 57.0, cap_w, height(FontId::Mote)),
+            ],
         );
+    } else {
+        cv.rect(
+            2.0,
+            55.0,
+            measure(FontId::Mote, cap, 1) as i32 + 4,
+            9,
+            black,
+            0.38,
+        );
+    }
+    let co = ClockOpts {
+        fx: TextOpts {
+            outline: Some(black),
+            ..TextOpts::default()
+        },
+        since,
+        ..ClockOpts::default()
+    };
+    draw_clock(cv, 4.0, 4.0, hh, mm, ss, k, t, p::TEXT, &co);
+    text(cv, FontId::Slab, &temp_s, 124.0, 4.0, temp_c, &right);
+    if let Some((font, hl_s)) = &hl {
+        let opts = if ov.is_some() {
+            TextOpts {
+                align: Align::Right,
+                ..TextOpts::default()
+            }
+        } else {
+            right
+        };
+        text(cv, *font, hl_s, 124.0, 22.0, p::TEXT, &opts);
     }
     if future {
         text(cv, FontId::Mote, "+3H", 124.0, 38.0, p::TEXT2, &right);
@@ -272,7 +342,14 @@ impl Scene for Weather {
         let o = wnorm(&s);
         let wc = world_ctx(&self.ctx);
         world_frame(cv, c.t, c.dt, &mut self.st, &wc, &o, c.ev, c.amb);
-        draw_overlay(cv, &o, &self.ctx.clock, c.t, self.ctx.ov.as_ref());
+        draw_overlay(
+            cv,
+            self.ctx.world_id,
+            &o,
+            &self.ctx.clock,
+            c.t,
+            self.ctx.ov.as_ref(),
+        );
     }
     fn strip(&self, cv: &Canvas) -> Vec<Rgb> {
         cv.sample_rows(38, 44)
@@ -282,7 +359,8 @@ impl Scene for Weather {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lw::gfx::canvas::{H, W};
+    use crate::lw::gfx::canvas::H;
+    use crate::lw::rng::Seq;
 
     fn lit(cv: &Canvas, c: Rgb) -> usize {
         let mut n = 0;
@@ -297,7 +375,7 @@ mod tests {
     fn render(ov: Overlay) -> Canvas {
         let mut cv = Canvas::new();
         let o = wnorm(&WorldIn::default());
-        draw_overlay(&mut cv, &o, &ClockCfg::default(), 0.0, Some(&ov));
+        draw_overlay(&mut cv, "", &o, &ClockCfg::default(), 0.0, Some(&ov));
         cv
     }
 
@@ -346,5 +424,105 @@ mod tests {
         }
         assert!(drawn);
         assert!(lit(&a, p::TEXT) > lit(&b, p::TEXT));
+    }
+
+    const SOFT: [&str; 4] = ["coral", "tide", "flow", "lamp"];
+
+    fn overlay(temp: i32, caption: &str) -> Overlay {
+        Overlay {
+            hh: 12,
+            mm: 0,
+            ss: 0,
+            frac: f64::INFINITY,
+            temp: Some(temp),
+            temp_c: Some(20.0),
+            hi_lo: None,
+            caption: caption.into(),
+            future: false,
+        }
+    }
+
+    fn frame(scene: &mut dyn Scene) -> Canvas {
+        let mut cv = Canvas::new();
+        let (mut ev, mut amb) = (Seq::new(1), Seq::new(2));
+        let mut c = FrameCtx {
+            t: 3.0,
+            dt: 0.05,
+            ev: &mut ev,
+            amb: &mut amb,
+            synced: true,
+        };
+        scene.draw(&mut cv, &mut c);
+        cv
+    }
+
+    #[test]
+    fn empty_caption_leaves_the_world_untouched() {
+        for id in SOFT {
+            let world = WorldIn {
+                tod: Some(Tod::Dusk),
+                wx: Some(Wx::Clear),
+                ..WorldIn::default()
+            };
+            let ctx = WeatherCtx {
+                world_id: id,
+                world,
+                ov: Some(overlay(20, "")),
+                ..WeatherCtx::default()
+            };
+            let a = frame(&mut Weather::new(ctx.clone()));
+            let b = frame(&mut WorldScene::new(ctx));
+            for y in 48..H {
+                for x in 0..64 {
+                    let (x, y) = (x as f64, y as f64);
+                    assert_eq!(a.getpx(x, y), b.getpx(x, y), "{id} {x},{y}");
+                }
+            }
+        }
+    }
+
+    /// Overlay text on a flat grey canvas, so any change outside the glyphs is the dimming.
+    fn on_grey(id: &str, ov: &Overlay) -> Canvas {
+        let mut cv = Canvas::new();
+        cv.fb.fill(200);
+        let o = wnorm(&WorldIn::default());
+        draw_overlay(&mut cv, id, &o, &ClockCfg::default(), 0.0, Some(ov));
+        cv
+    }
+
+    #[test]
+    fn soft_dim_hugs_the_text_without_hard_edges() {
+        for id in SOFT {
+            let cv = on_grey(id, &overlay(20, "CLEAR"));
+            // Glyph boxes plus outline: clock, temperature, caption.
+            let boxes = [(3, 3, 57, 20), (96, 3, 125, 20), (3, 56, 26, 63)];
+            let v = |x: usize, y: usize| {
+                let inside = boxes
+                    .iter()
+                    .any(|&(x0, y0, x1, y1)| x >= x0 && x < x1 && y >= y0 && y < y1);
+                (!inside).then(|| i32::from(cv.getpx(x as f64, y as f64)[0]))
+            };
+            for y in 0..H {
+                for x in 0..W {
+                    let Some(a) = v(x, y) else { continue };
+                    for b in [(x + 1, y), (x, y + 1)] {
+                        if b.0 < W && b.1 < H {
+                            if let Some(b) = v(b.0, b.1) {
+                                assert!((a - b).abs() <= 30, "{id}: step at {x},{y}: {a} {b}");
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(v(12, 55).unwrap() < 160, "{id}: caption not dimmed");
+            assert!(v(12, 20).unwrap() < 160, "{id}: clock not dimmed");
+            assert_eq!(v(12, 40), Some(200));
+            assert_eq!(v(70, 55), Some(200));
+            // A digit change does not move the dimming.
+            let other = on_grey(id, &overlay(11, "CLEAR"));
+            for x in 80..W {
+                assert_eq!(cv.getpx(x as f64, 21.0), other.getpx(x as f64, 21.0));
+            }
+        }
     }
 }

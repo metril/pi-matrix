@@ -1,7 +1,7 @@
 //! Flow: Wind Field (REF L1605-1686) and `EVD.flow`.
 
 use super::common::{grain, noise3, sky_bands, wk, Wk};
-use super::evfx::{ehalo, env, ep, in_zone};
+use super::evfx::{ehalo, env, ep};
 use super::{Act, EvDef, EvQ, Fx, World, WorldOpts};
 use crate::lw::gfx::canvas::{Canvas, H, W};
 use crate::lw::gfx::color::{clamp, hex, mix, p, scl, Rgb};
@@ -305,10 +305,7 @@ impl World for Flow {
             );
             for x in 0..W {
                 let i = y * W + x;
-                let mut vv = st.tb[i] as i32;
-                if in_zone(x as i32, y as i32) {
-                    vv = (vv as f64 * 0.35) as i32;
-                }
+                let vv = st.tb[i] as i32;
                 let cc = if vv < 6 { bgc } else { lut[(vv >> 4) as usize] };
                 cv.fb[i * 3..i * 3 + 3].copy_from_slice(&cc);
             }
@@ -324,18 +321,11 @@ impl World for Flow {
                 }
                 let hx = m::floor(sy.px[i] as f64);
                 let hy = m::floor(sy.py[i] as f64);
-                let zz = hy < H as f64 && hx < W as f64 && in_zone(hx as i32, hy as i32);
                 cv.px(
                     hx,
                     hy,
                     if snow { hex("#ffffff") } else { hex("#fff1dc") },
-                    if zz {
-                        0.3
-                    } else if snow {
-                        0.9
-                    } else {
-                        0.85
-                    },
+                    if snow { 0.9 } else { 0.85 },
                 );
             }
         }

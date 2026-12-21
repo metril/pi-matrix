@@ -1,10 +1,10 @@
 //! Reaction Script (REF L1381-1454) and `EVD.coral`: Gray-Scott on a Float32 grid.
 
 use super::common::{sky_bands, wk, Wk};
-use super::evfx::{ering, in_zone};
+use super::evfx::ering;
 use super::{Act, EvDef, EvQ, Fx, World, WorldOpts, Wx};
 use crate::lw::gfx::canvas::{bayer, Canvas, H, W};
-use crate::lw::gfx::color::{clamp, hex, mix, p, scl, Rgb};
+use crate::lw::gfx::color::{clamp, hex, mix, p, Rgb};
 use crate::lw::m;
 use crate::lw::rng::{r_i, Rand};
 use std::f64::consts::PI;
@@ -288,12 +288,8 @@ impl World for Coral {
             for x in 0..GW {
                 let bv = clamp(st.g.b[y * GW + x] as f64 / bw, 0.0, 1.0);
                 let (px2, py2) = (x * 2, y * 2);
-                let zone = in_zone(px2 as i32, py2 as i32);
-                let lv = m::round(bv * if zone { 0.3 } else { 1.0 } * 5.0) as usize * 3;
-                let mut col = cols[band][lv];
-                if zone {
-                    col = scl(col, 0.55);
-                }
+                let lv = m::round(bv * 5.0) as usize * 3;
+                let col = cols[band][lv];
                 cv.rect(px2 as f64, py2 as f64, 2, 2, col, 1.0);
             }
         }

@@ -1,7 +1,7 @@
 //! Plasma Tide (REF L1316-1379) and `EVD.tide`.
 
 use super::common::{dist8, drop_fall, grain, put_pal, sin8, sky_bands, wk, Drop};
-use super::evfx::{edisc, ehalo, env, ep, in_zone};
+use super::evfx::{edisc, ehalo, env, ep};
 use super::{Act, EvDef, EvQ, Fx, World, WorldOpts, Wx};
 use crate::lw::gfx::canvas::{Canvas, H, W};
 use crate::lw::gfx::color::{hex, mix, p, scl, Rgb};
@@ -21,8 +21,6 @@ struct St {
     fx: [u8; W],
     d4: [u8; 256],
     pal: [u8; 48],
-    zpal: [u8; 48],
-    zone: Vec<bool>,
     pp: Vec<Drop>,
 }
 
@@ -65,15 +63,11 @@ fn tide_init(ev: &mut dyn Rand) -> St {
         fx: [0; W],
         d4: [0; 256],
         pal: [0; 48],
-        zpal: [0; 48],
-        zone: (0..N8)
-            .map(|i| in_zone((i % W) as i32, (i / W) as i32))
-            .collect(),
         pp: Vec::new(),
     }
 }
 
-fn tide_pal(b8: &[Rgb], wx: Wx, out: &mut [u8; 48], zone: bool) {
+fn tide_pal(b8: &[Rgb], wx: Wx, out: &mut [u8; 48]) {
     for i in 0..16usize {
         let bi = if i < 8 { i } else { 15 - i };
         let fb = bi as f64;
@@ -92,9 +86,6 @@ fn tide_pal(b8: &[Rgb], wx: Wx, out: &mut [u8; 48], zone: bool) {
             Wx::Snow => c = mix(c, hex("#e8eefc"), 0.34),
             Wx::Storm => c = scl(mix(c, hex("#59627e"), 0.35), 0.8),
             Wx::Clear => {}
-        }
-        if zone {
-            c = scl(mix(c, b8[3], 0.45), 0.62);
         }
         put_pal(out, i, c);
     }
@@ -178,13 +169,11 @@ impl World for Tide {
             }
         }
         let b8 = sky_bands(&k, 8, o.haze);
-        tide_pal(&b8, o.wx, &mut st.pal, false);
-        tide_pal(&b8, o.wx, &mut st.zpal, true);
+        tide_pal(&b8, o.wx, &mut st.pal);
         let cy = (m::floor(st.cyc) as i64 & 15) as usize;
-        for (i, &z) in st.zone.iter().enumerate() {
-            let pal = if z { &st.zpal } else { &st.pal };
+        for (i, px) in cv.fb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
             let pi = ((st.buf[i] as usize + cy) & 15) * 3;
-            cv.fb[i * 3..i * 3 + 3].copy_from_slice(&pal[pi..pi + 3]);
+            px.copy_from_slice(&st.pal[pi..pi + 3]);
         }
         if k.lights {
             for y in 56..H {

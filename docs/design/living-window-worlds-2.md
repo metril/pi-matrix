@@ -14,6 +14,7 @@ This spec extends `design-spec.md` §1. Its palette, gamma, LED lint and motion 
 Rules for the zones:
 - Inside CLK, TMP and CAP, a world may draw only low-contrast fills (at most 35% of the luminance of the overlay text) and must have no flicker.
 - Random events must route around these zones, or pass *behind* the overlay's 1px Void outline.
+- Exception: coral, tide, flow and lamp do not dim their base pattern in the zones (a fixed rectangle shows as a blotch, even with no text). The weather overlay instead darkens the background around the text actually drawn: 60% brightness next to each element's box, rounded corners, fading to nothing over 6 px, none for an absent element.
 - FUT has a 1px divider at x=95 in Structure #2a3550. FUT renders the *forecast* inputs (wx, wind and haze 3 h ahead) using the world's own grammar.
 
 **Data contract.** Every world reads:

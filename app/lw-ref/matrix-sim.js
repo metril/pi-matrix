@@ -1313,7 +1313,7 @@ var SIN8 = new Int16Array(256), DIST8 = new Uint8Array(W * H), N8 = W * H;
 function putPal(arr, i, c) { arr[i * 3] = c[0]; arr[i * 3 + 1] = c[1]; arr[i * 3 + 2] = c[2]; }
 
 /* ---- tide: Plasma Tide ---- */
-function tideInit() { return { p: [rR(0, TAU), rR(0, TAU), rR(0, TAU), rR(0, TAU)], cyc: rR(0, 16), buf: new Uint8Array(N8), buf2: new Uint8Array(N8), xa: new Int16Array(W), ya: new Int16Array(H), fx: new Uint8Array(W), d4: new Uint8Array(256), pal: new Uint8Array(48), zpal: new Uint8Array(48), fpal: new Uint8Array(48) }; }
+function tideInit() { return { p: [rR(0, TAU), rR(0, TAU), rR(0, TAU), rR(0, TAU)], cyc: rR(0, 16), buf: new Uint8Array(N8), buf2: new Uint8Array(N8), xa: new Int16Array(W), ya: new Int16Array(H), fx: new Uint8Array(W), d4: new Uint8Array(256), pal: new Uint8Array(48), fpal: new Uint8Array(48) }; }
 function tidePal(k, hz, wx, lights, outP, mode) {
   var b8 = skyBands(k, 8, hz), i, c, j;
   for (i = 0; i < 16; i++) {
@@ -1324,7 +1324,6 @@ function tidePal(k, hz, wx, lights, outP, mode) {
     else if (wx === 'rain') c = mix(mix(c, P.cloud, 0.18), '#6fb4ff', 0.12);
     else if (wx === 'snow') c = mix(c, '#e8eefc', 0.34);
     else if (wx === 'storm') c = scl(mix(c, '#59627e', 0.35), 0.8);
-    if (mode === 'zone') c = scl(mix(c, b8[3], 0.45), 0.62);
     if (mode === 'fut') c = scl(c, 0.82);
     putPal(outP, i, c);
   }
@@ -1359,10 +1358,10 @@ worlds.tide = {
         sx = clamp(sx, 0, W - 1); sy = clamp(sy, 0, H - 1); buf[(ed.cy + j) * W + ed.cx + i] = st.buf2[sy * W + sx];
       }
     }
-    tidePal(k, o.haze, o.wx, k.lights, st.pal, 'main'); tidePal(k, o.haze, o.future, k.lights, st.fpal, 'fut'); tidePal(k, o.haze, o.wx, k.lights, st.zpal, 'zone');
-    var cy = Math.floor(st.cyc) & 15, pal, d = fb, pi;
+    tidePal(k, o.haze, o.wx, k.lights, st.pal, 'main'); tidePal(k, o.haze, o.future, k.lights, st.fpal, 'fut');
+    var cy = Math.floor(st.cyc) & 15, pal = st.pal, d = fb, pi;
     for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
-      i = y * W + x; pal = ZONE[i] ? st.zpal : st.pal; pi = ((buf[i] + cy) & 15) * 3; j = i * 3;
+      i = y * W + x; pi = ((buf[i] + cy) & 15) * 3; j = i * 3;
       d[j] = pal[pi]; d[j + 1] = pal[pi + 1]; d[j + 2] = pal[pi + 2];
     }
     if (k.lights) for (y = 56; y < H; y++) hl(0, y, W, P.glow, 0.28 * (y - 55) / 8);
@@ -1437,9 +1436,8 @@ worlds.coral = {
     for (y = 0; y < GH; y++) {
       var band = Math.min(7, Math.floor(y / GH * 8));
       for (x = 0; x < GW; x++) {
-        var bv = clamp(g.B[y * GW + x] / bw, 0, 1), px2 = x * 2, py2 = y * 2, zone = ZONE[py2 * W + px2];
-                var lv = Math.round(bv * (zone ? 0.3 : 1) * 5) * 3, col = cols[band][lv];
-        if (zone) col = scl(col, 0.55);
+        var bv = clamp(g.B[y * GW + x] / bw, 0, 1), px2 = x * 2, py2 = y * 2;
+                var lv = Math.round(bv * 5) * 3, col = cols[band][lv];
         rect(px2, py2, 2, 2, col);
       }
     }
@@ -1666,14 +1664,14 @@ worlds.flow = {
     for (y = 0; y < H; y++) {
       var bgc = scl(mix(bgb[Math.min(7, y >> 3)], '#06141a', 0.55), 0.6 + 0.2 * k.dayF);
       for (x = 0; x < W; x++) {
-        i = y * W + x; var vv = tb[i]; if (ZONE[i]) vv = vv * 0.35 | 0;
+        i = y * W + x; var vv = tb[i];
         var cc = vv < 6 ? bgc : lut[vv >> 4];
         var j = i * 3; fb[j] = cc[0]; fb[j + 1] = cc[1]; fb[j + 2] = cc[2];
       }
     }
     if (k.lights) { halo(8, 48, 9, P.glow, 0.3); px(8, 48, P.glow, 0.7); }
     var sysA = [st.m, st.f];
-    for (var si = 0; si < 2; si++) { var sy_ = sysA[si], snw = (si ? o.future : o.wx) === 'snow'; for (i = 0; i < sy_.act; i++) { if (sy_.pa[i] < 0.05) continue; var hx = Math.floor(sy_.px[i]), hy = Math.floor(sy_.py[i]), zz = hy < H && hx < W && ZONE[hy * W + hx]; px(hx, hy, snw ? '#ffffff' : '#fff1dc', zz ? 0.3 : (snw ? 0.9 : 0.85)); } }
+    for (var si = 0; si < 2; si++) { var sy_ = sysA[si], snw = (si ? o.future : o.wx) === 'snow'; for (i = 0; i < sy_.act; i++) { if (sy_.pa[i] < 0.05) continue; var hx = Math.floor(sy_.px[i]), hy = Math.floor(sy_.py[i]); px(hx, hy, snw ? '#ffffff' : '#fff1dc', snw ? 0.9 : 0.85); } }
     if (o.wx === 'rain' || k.storm) {
       var rs = st.rs; while (rs.length < 120) rs.push({ x: rR(0, 96), y: rR(0, H), v: rR(30, 46) });
       for (i = 0; i < rs.length; i++) { var r_ = rs[i]; r_.y += r_.v * dt; r_.x += k.wf * 8 * dt; if (r_.y > H + 3) { r_.y = -3; r_.x = rR(0, 96); } for (j = 0; j < 3; j++) ep(r_.x, r_.y - j, '#6fb4ff', 0.6 - j * 0.18); }
@@ -1725,10 +1723,10 @@ worlds.lamp = {
       for (x = 0; x < W; x++) {
         var arr = blobs, f = 0, q, dx, dy, nn = arr.length;
         for (q = 0; q < nn; q++) { dx = x - arr[q][0]; dy = y - arr[q][1]; f += arr[q][2] / (dx * dx + dy * dy + 0.5); }
-        var cc, zone = ZONE[y * W + x];
+        var cc;
         if (f > 0.9 - soft * 0.2) {
           var e = clamp((f - (1 - soft * 0.5)) / (soft + 0.1), 0, 1), lv = Math.min(5, Math.floor(clamp((f - 1) / 3.2, 0, 1) * 5.99)), bc = cols[lv];
-          e = Math.round(e * 4) / 4; cc = mix(bgc, bc, e * (zone ? 0.35 : 1));
+          e = Math.round(e * 4) / 4; cc = mix(bgc, bc, e);
         } else cc = bgc;
         var jj = (y * W + x) * 3; fb[jj] = cc[0]; fb[jj + 1] = cc[1]; fb[jj + 2] = cc[2];
       }
@@ -2252,13 +2250,37 @@ EVD.reef = [
 
 /* time/temp/caption overlay stays on top of every world */
 var WXN = { clear: 'CLEAR', cloudy: 'CLOUDY', rain: 'RAIN NOW', snow: 'SNOW NOW', storm: 'STORM NOW' };
-function drawOverlay(c, o) {
+/* coral, tide, flow, lamp: background softly darkened around the text actually drawn (port: weather.rs) */
+var SOFT_DIM = { coral: 1, tide: 1, flow: 1, lamp: 1 }, DIM_MIN = 0.6, DIM_R = 6, DIM_CORNER = 4;
+function textBox(x, y, w, h) { return w > 0 ? [x - 1, y - 1, x + w + 1, y + h + 1] : null; }
+function stableW(font, str) { return str ? measure(font, String(str).replace(/\d/g, '0')) : 0; }
+function softDim(boxes) {
+  for (var i = 0; i < W * H; i++) {
+    var x = i % W, y = (i / W) | 0, d = DIM_R;
+    for (var n = 0; n < boxes.length; n++) {
+      var b = boxes[n]; if (!b) continue;
+      var xa = b[0], ya = b[1], xb = b[2] - 1, yb = b[3] - 1, r = Math.min(DIM_CORNER, (xb - xa) / 2, (yb - ya) / 2);
+      var dx = Math.max(xa + r - x, x - (xb - r), 0), dy = Math.max(ya + r - y, y - (yb - r), 0);
+      d = Math.min(d, Math.max(Math.sqrt(dx * dx + dy * dy) - r, 0));
+    }
+    if (d >= DIM_R) continue;
+    var u = 1 - d / DIM_R, k = 1 - (1 - DIM_MIN) * u * u;
+    for (var j = i * 3; j < i * 3 + 3; j++) fb[j] = (fb[j] * k + 0.5) | 0;
+  }
+}
+function drawOverlay(c, o, id) {
   var s = c.s, T = TOD[o.tod] || TOD.day, W0 = WX[o.wx] || WX.clear, k = kf(s), tmp = W0.t + T.dt;
   var cap = o.wx === 'clear' && o.fx === 'rain' ? 'RAIN 3PM' : WXN[o.wx];
-  rect(2, 55, measure('mote', cap) + 4, 9, '#000000', 0.38);
+  var temp = tmp + '°', hl = W0.hl.replace(/H(-?\d+) L(-?\d+)/, function (m, h, l) { return 'H' + (+h + T.dt) + ' L' + (+l + T.dt); });
+  if (SOFT_DIM[id]) {
+    var rb = function (font, str, y) { var w = stableW(font, str); return textBox(124 - w, y, w, FONTS[font].h); };
+    var two = k.lead0 || (k.h12 ? T.hh % 12 || 12 : T.hh) >= 10, ex = k.h12 ? measure('mote', 'PM') : 0, ch = FONTS.slab.h;
+    if (k.seconds) { ex = Math.max(ex, measure('glyph', '00')); ch = Math.max(ch, 8 + FONTS.glyph.h); }
+    softDim([textBox(4, 4, measure('slab', two ? '00:00' : '0:00') + (ex ? 3 + ex : 0), ch), rb('slab', temp, 4), rb('mote', hl, 22), o.fx ? rb('mote', '+3H', 38) : null, textBox(4, 57, stableW('mote', cap.trim() ? cap : ''), FONTS.mote.h)]);
+  } else rect(2, 55, measure('mote', cap) + 4, 9, '#000000', 0.38);
   drawClock(4, 4, T.hh, T.mm, (36 + Math.floor(c.t)) % 60, k, c.t, P.text, { fx: { outline: '#000000' } });
-  text('slab', tmp + '°', 124, 4, tempColor(tmp), { align: 'r', outline: '#000000' });
-  text('mote', W0.hl.replace(/H(-?\d+) L(-?\d+)/, function (m, h, l) { return 'H' + (+h + T.dt) + ' L' + (+l + T.dt); }), 124, 22, P.text, { align: 'r', outline: '#000000' });
+  text('slab', temp, 124, 4, tempColor(tmp), { align: 'r', outline: '#000000' });
+  text('mote', hl, 124, 22, P.text, { align: 'r', outline: '#000000' });
   if (o.fx) text('mote', '+3H', 124, 38, P.text2, { align: 'r', outline: '#000000' });
   text('mote', cap, 4, 57, P.text, { outline: '#000000' });
 }
@@ -2266,7 +2288,7 @@ function drawWorldById(c, o, id) { worldFrame(c, o, worlds[id] ? id : 'skyline')
 WORLD_IDS.forEach(function (id) {
   scenes['world:' + id] = {
     nice: 5,
-    draw: function (c) { var o = wnorm(c.s); worldFrame(c, o, id); if ((c.opts && c.opts.overlay) || c.s.overlay) drawOverlay(c, o); },
+    draw: function (c) { var o = wnorm(c.s); worldFrame(c, o, id); if ((c.opts && c.opts.overlay) || c.s.overlay) drawOverlay(c, o, id); },
     strip: function () { return sampleRows(38, 44); }
   };
 });
@@ -2290,7 +2312,7 @@ scenes.weather = {
   draw: function (c) {
     var s = def(c.s, { tod: 'day', wx: 'rain' }), o = wnorm(s);
     drawWorldById(c, o, s.world || 'skyline');
-    drawOverlay(c, o);
+    drawOverlay(c, o, s.world);
   },
   strip: function () { return sampleRows(38, 44); }
 };

@@ -1,7 +1,7 @@
 //! Lamp: Glow Lamp metaballs (REF L1688-1752) and `EVD.lamp`.
 
 use super::common::{grain, sky_bands, wk, Wk};
-use super::evfx::{eline, env, in_zone};
+use super::evfx::{eline, env};
 use super::{Act, EvDef, EvQ, Fx, World, WorldOpts, Wx};
 use crate::lw::gfx::canvas::{Canvas, H, W};
 use crate::lw::gfx::color::{clamp, hex, mix, mix_lab, scl};
@@ -210,13 +210,12 @@ impl World for Lamp {
                     let dy = y as f64 - bl[1];
                     fs += bl[2] / (dx * dx + dy * dy + 0.5);
                 }
-                let zone = in_zone(x as i32, y as i32);
                 let cc = if fs > 0.9 - soft * 0.2 {
                     let mut e = clamp((fs - (1.0 - soft * 0.5)) / (soft + 0.1), 0.0, 1.0);
                     let lv =
                         f64::min(5.0, m::floor(clamp((fs - 1.0) / 3.2, 0.0, 1.0) * 5.99)) as usize;
                     e = m::round(e * 4.0) / 4.0;
-                    mix(bgc, cols[lv], e * if zone { 0.35 } else { 1.0 })
+                    mix(bgc, cols[lv], e)
                 } else {
                     bgc
                 };
