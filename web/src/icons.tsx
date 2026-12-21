@@ -73,3 +73,8 @@ export const IconShield = /* @__PURE__ */ mk('<path d="M12 22s8-4 8-10V5l-8-3-8 
 export const IconEthernet = /* @__PURE__ */ mk('<rect x="5" y="3" width="14" height="11" rx="2"/><path d="M9 14v3M12 14v3M15 14v3M9 7v3M12 7v3M15 7v3M5 17h14v4H5z"/>');
 export const IconMatrix = /* @__PURE__ */ mk('<circle cx="6" cy="6" r="2"/><circle cx="12" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="18" cy="12" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="12" cy="18" r="2"/><circle cx="18" cy="18" r="2"/>');
 export const IconGrip = /* @__PURE__ */ mk('<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>');
+export const IconSkipBack = /* @__PURE__ */ mk('<path d="M6 5v14"/><path d="M19 5.5v13a.5.5 0 0 1-.8.4L9.4 12.4a.5.5 0 0 1 0-.8l8.8-6.5a.5.5 0 0 1 .8.4z"/>');
+export const IconSkipForward = /* @__PURE__ */ mk('<path d="M18 5v14"/><path d="M5 5.5v13a.5.5 0 0 0 .8.4l8.8-6.5a.5.5 0 0 0 0-.8L5.8 5.1a.5.5 0 0 0-.8.4z"/>');
+export const IconPause = /* @__PURE__ */ mk('<rect class="f" x="6" y="5" width="4" height="14" rx="1.2"/><rect class="f" x="14" y="5" width="4" height="14" rx="1.2"/>');
+export const IconResume = /* @__PURE__ */ mk('<path class="f" d="M8 5.6v12.8a.6.6 0 0 0 .9.5l10.2-6.4a.6.6 0 0 0 0-1L8.9 5.1a.6.6 0 0 0-.9.5z"/>');
+export const IconMinus = /* @__PURE__ */ mk('<path d="M6 12h12"/>');

@@ -1,6 +1,7 @@
 import { useContext, useState } from 'preact/hooks';
 import { IconBolt, IconFan, IconThermometer, IconWarning } from '../icons';
 import { Button, FoldRow, Group, Row, SegField, Select, Slider, Toggle } from '../components/controls';
+import { Transport } from '../components/Transport';
 import { ColourPicker } from '../components/ColourPicker';
 import { LedPreview } from '../components/LedPreview';
 import { Skeleton, SourceChip } from '../components/misc';
@@ -17,15 +18,11 @@ import { ContentSheet } from './ContentSheet';
 const REGIONS: [string, string][] = [['auto', 'Auto'], ['bottom', 'Bottom'], ['lower_third', 'Lower third'], ['full', 'Full']];
 const METHODS: [string, string][] = [['mean', 'Average'], ['vivid', 'Vivid'], ['dominant', 'Dominant']];
 
-const LENGTHS: [number, string][] = [[15, '15 min'], [30, '30 min'], [60, '1 h'], [120, '2 h'], [480, '8 h'], [0, 'No limit']];
-
 /** `POST /display/pause` body; 0 minutes means no limit, so none is sent. */
 export const pauseBody = (on: boolean, minutes: number) => (on && minutes ? { on, minutes } : { on });
 
 type Disp = components['schemas']['DisplayStatus'];
 export const canStep = (d: Disp) => d.source === 'notification' || (d.source !== 'override' && ((d.page_count ?? 0) > 1 || !!d.playlist?.startsWith('lw-')));
-export const pauseText = (d: Disp) =>
-  d.paused ? (d.paused_until ? `Paused until ${new Date(d.paused_until * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'Paused') : '';
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -42,7 +39,6 @@ export function Now() {
   const conn = useApp((s) => s.conn.kind);
   const [sheet, setSheet] = useState(false);
   const [busy, run] = useBusy();
-  const [len, setLen] = useState(0);
   const [msg, setMsg] = useState('');
   useLibrary(['pages', 'playlists']);
 
@@ -74,7 +70,6 @@ export function Now() {
   };
   const step = (direction: 'prev' | 'next') => run(direction, () => send(() => client.POST('/display/step', { body: { direction } })));
   const paused = !!display.paused;
-  const status = pauseText(display);
   const stepable = canStep(display);
   const effects = (caps?.strip_effects ?? ['solid']).map((e) => [e, cap(e)] as [string, string]);
   const sampling = [REGIONS.find(([v]) => v === strip.sample_region)?.[1], METHODS.find(([v]) => v === strip.sample_method)?.[1], `${Math.round(strip.saturation * 100)}%`, `${strip.smoothing_ms}${TS}ms`].join(' \u00b7 ');
@@ -91,13 +86,8 @@ export function Now() {
             <span class="lbl"><span><SourceChip source={display.source} /> <span>{shown}</span></span></span>
             <span class="btn sec" aria-hidden="true">Change</span>
           </button>
-          <div class="pad acts">
-            {stepable && <Button busy={busy === 'prev'} onClick={() => step('prev')}>Previous</Button>}
-            <Button busy={busy === 'pause'} onClick={() => run('pause', () => send(() => client.POST('/display/pause', { body: pauseBody(!paused, len) })))}>{paused ? 'Resume' : 'Pause'}</Button>
-            {stepable && <Button busy={busy === 'next'} onClick={() => step('next')}>Next</Button>}
-          </div>
-          {!paused && <div class="pad"><Select label="Pause for" value={String(len)} onChange={(e) => setLen(Number(e.currentTarget.value))}>{LENGTHS.map(([m, t]) => <option value={m}>{t}</option>)}</Select></div>}
-          {status && <p class="help pad" role="status">{status}</p>}
+          <Transport paused={paused} until={display.paused_until} stepable={stepable} busy={busy} onStep={step}
+            onPause={(on, minutes, key) => run(key, () => send(() => client.POST('/display/pause', { body: pauseBody(on, minutes) })))} />
           {msg && <p class="help pad" role="alert">{msg}</p>}
           {display.queued > 0 && <Row label={<a href="#/notify">{`${display.queued} ${display.queued === 1 ? 'message' : 'messages'} waiting`}</a>} />}
         </Group>

@@ -24,9 +24,9 @@ describe('unit identity', () => {
     expect(UNIT_HUES).toContain(h);
   });
   it('unitName', () => {
-    expect(unitName({ hostname: 'unit' }, '192.0.2.5:8080')).toBe('unit');
+    expect(unitName({ hostname: 'unit' }, '192.0.2.5:80')).toBe('unit');
     expect(unitName(null, 'unit.local')).toBe('unit');
-    expect(unitName(null, 'unit.local:8080')).toBe('unit');
+    expect(unitName(null, 'unit.local:80')).toBe('unit');
     expect(unitName(null, '192.0.2.5')).toBe('pi-matrix');
     expect(unitName({ hostname: '' }, '[fe80::1]')).toBe('pi-matrix');
     expect(unitName(null, 'localhost:5173')).toBe('pi-matrix');
