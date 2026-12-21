@@ -3,7 +3,6 @@ on:
   push:
     branches: [main]
     paths: ['os/**', '.github/workflows/os.yml']
-    tags: ['os-v*']
   pull_request:
     paths: ['os/**', '.github/workflows/os.yml']
   workflow_dispatch:
@@ -34,55 +33,9 @@ jobs:
       - name: no private keys committed
         run: "! git grep -lE 'BEGIN ([A-Z]+ )?PRIVATE KEY-----'"
 
-  gate:
-    if: startsWith(github.ref, 'refs/tags/os-v')
-    runs-on: ubuntu-latest
-    timeout-minutes: 380
-    permissions:
-      contents: read
-      checks: read
-      actions: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with: { fetch-depth: 0 }
-      - name: tag is on main and its checks are green
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: .github/scripts/tag-gate.sh
-
-  # Tag: no rebuild. Find main's successful os run for this exact SHA; sign downloads its artifact.
-  promote:
-    needs: [os-test, gate]
-    if: startsWith(github.ref, 'refs/tags/os-v')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      run_id: ${{ steps.find.outputs.run_id }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: tag matches os/VERSION and main built this SHA
-        id: find
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          v=$(tr -d '[:space:]' <os/VERSION)
-          [ "$GITHUB_REF_NAME" = "os-v$v" ] || { echo "tag $GITHUB_REF_NAME != os-v$v (os/VERSION)" >&2; exit 1; }
-          id=$(gh api "repos/$GH_REPO/actions/workflows/os.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
-          [ -n "$id" ] || { echo "no successful os.yml run on main for $GITHUB_SHA; tag a commit whose main os run succeeded (os/** changes trigger it) or re-run it" >&2; exit 1; }
-          n=$(gh api "repos/$GH_REPO/actions/runs/$id/artifacts" --jq '[.artifacts[] | select(.name == "pi-matrix-rpi4" and (.expired | not))] | length')
-          [ "$n" -gt 0 ] || { echo "artifact pi-matrix-rpi4 of main run $id expired (30 d); re-run that workflow run on main (Actions, Re-run all jobs) and re-push the tag" >&2; exit 1; }
-          echo "run_id=$id" >>"$GITHUB_OUTPUT"
-
-  # main only (PRs build a dev image too, but only main's is promotable).
+  # main builds are what an app release attaches (app.yml); PRs build a dev image too.
   image:
     needs: [os-test]
-    if: ${{ !startsWith(github.ref, 'refs/tags/os-v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 340
     steps:
@@ -108,7 +61,7 @@ jobs:
             os-ccache-${{ github.ref_name }}-
             os-ccache-main-
       # No signing secrets here. main builds are release-grade (trust only the release cert, version = os/VERSION,
-      # throwaway signature) so an os-v tag can promote them; the sign job re-signs. Other refs build -dev images.
+      # throwaway signature) so an app release (app.yml) can attach them; its os-assets job re-signs. Other refs build -dev images.
       - name: build
         run: |
           if [ "$GITHUB_REF" = refs/heads/main ]; then
@@ -138,72 +91,12 @@ jobs:
             os/output/images/SHA256SUMS
           retention-days: ${{ github.ref == 'refs/heads/main' && 30 || 3 }}
 
-  # Holds the release key: re-signs the bundle and publishes. Gated by the `release` environment.
-  sign:
-    if: startsWith(github.ref, 'refs/tags/os-v')
-    needs: [promote]
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    environment: release
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          sparse-checkout: |
-            os/board/rauc/release-cert.pem
-            os/VERSION
-          sparse-checkout-cone-mode: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: pi-matrix-rpi4
-          path: out
-          run-id: ${{ needs.promote.outputs.run_id }}
-          github-token: ${{ github.token }}
-      - name: verify the promoted build
-        run: |
-          set -euo pipefail
-          v=$(tr -d '[:space:]' <os/VERSION)
-          (cd out && sha256sum -c SHA256SUMS)
-          [ -f "out/pi-matrix-rpi4-$v.img.xz" ] || { echo "image is not version $v" >&2; ls out >&2; exit 1; }
-          [ "$(ls out/pi-matrix-rpi4-*.img.xz | wc -l)" = 1 ]
-      - name: re-sign bundle with the release key
-        env:
-          RAUC_KEY_PEM: ${{ secrets.RAUC_KEY_PEM }}
-          RAUC_CERT_PEM: ${{ secrets.RAUC_CERT_PEM }}
-        run: |
-          set -euo pipefail
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends rauc
-          umask 077
-          key="$RUNNER_TEMP/key.pem" cert="$RUNNER_TEMP/cert.pem"
-          trap 'rm -f "$key" "$cert"' EXIT
-          printf '%s\n' "$RAUC_KEY_PEM" >"$key"
-          printf '%s\n' "$RAUC_CERT_PEM" >"$cert"
-          fp() { openssl x509 -noout -fingerprint -sha256 -in "$1"; }
-          [ "$(fp "$cert")" = "$(fp os/board/rauc/release-cert.pem)" ] || { echo "RAUC_CERT_PEM is not the committed release cert" >&2; exit 1; }
-          mv out/pi-matrix-rpi4.raucb "$RUNNER_TEMP/in.raucb"
-          rauc resign --no-verify --cert "$cert" --key "$key" "$RUNNER_TEMP/in.raucb" out/pi-matrix-rpi4.raucb
-          rauc info --keyring os/board/rauc/release-cert.pem out/pi-matrix-rpi4.raucb
-          bv=$(rauc info --no-verify --output-format=shell "$RUNNER_TEMP/in.raucb" | sed -n "s/^RAUC_MF_VERSION='\(.*\)'\$/\1/p")
-          [ "$bv" = "$(tr -d '[:space:]' <os/VERSION)" ] || { echo "bundle version '$bv' != os/VERSION" >&2; exit 1; }
-      - name: publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          cp out/pi-matrix-rpi4-*.img.xz out/pi-matrix-rpi4.img.xz 2>/dev/null || true
-          ls out
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --latest=false
-          gh release upload "$GITHUB_REF_NAME" --clobber out/pi-matrix-rpi4.img.xz out/pi-matrix-rpi4.raucb
-
   os:
     if: always()
-    needs: [os-test, image, promote, sign]
+    needs: [os-test, image]
     runs-on: ubuntu-latest
     steps:
       - run: |
           echo '${{ toJSON(needs) }}'
           test "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = false
-          # tags skip image; everything else skips promote/sign
           test "${{ needs.os-test.result }}" = success
