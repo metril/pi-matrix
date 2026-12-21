@@ -127,7 +127,7 @@ jobs:
             --jq '.[] | select(.isDraft | not) | select(.isPrerelease | not) | .tagName | select(test("^os-v[0-9]+[.][0-9]+[.][0-9]+$")) | ltrimstr("os-v")' | sort -V | tail -n1)
           [ -n "$newest" ] || { echo "no published os-v* release found" >&2; exit 1; }
           echo "min_os $need, newest published OS $newest"
-          [ "$(printf '%s\n%s\n' "$need" "$newest" | sort -V | tail -n1)" = "$newest" ] || { echo "app/MIN_OS $need > newest published OS $newest: publish os-v$need first; this release is re-dispatched automatically once it is" >&2; exit 1; }
+          [ "$(printf '%s\n%s\n' "$need" "$newest" | sort -V | tail -n1)" = "$newest" ] || { echo "app/MIN_OS $need > newest published OS $newest: publish os-v$need first; this run is re-dispatched automatically if this tag is on the same commit as os-v$need, otherwise re-run app.yml for this tag" >&2; exit 1; }
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}

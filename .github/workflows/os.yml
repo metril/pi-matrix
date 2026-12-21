@@ -198,12 +198,19 @@ jobs:
           ls out
           # Draft, attach, then publish: a unit never sees a release without its bundle.
           # `gh release list` includes drafts. A published release is immutable; only a draft left by a failed run is reused.
-          st=$(gh release list --limit 200 --json tagName,isDraft --jq ".[] | select(.tagName == \"$GITHUB_REF_NAME\") | if .isDraft then \"draft\" else \"published\" end")
-          if [ "$st" = published ]; then
-            echo "release $GITHUB_REF_NAME is already published; refusing to overwrite it (bump os/VERSION and tag a new os-v)" >&2
+          # A tag can have both a draft and a published release, so check "published" first as a single boolean.
+          T="$GITHUB_REF_NAME"; export T
+          rel=$(gh release list --limit 200 --json tagName,isDraft)
+          if jq -e 'any(.[]; .tagName==env.T and (.isDraft|not))' <<<"$rel" >/dev/null; then
+            # Re-run after a successful publish: fine if the bundle asset is there and the tag matches os/VERSION.
+            if [ "$T" = "os-v$v" ] && gh release view "$T" --json assets --jq '.assets[].name' | grep -qxF pi-matrix-rpi4.raucb; then
+              echo "::notice::release $T is already published with pi-matrix-rpi4.raucb; nothing to upload"
+              exit 0
+            fi
+            echo "release $T is already published without a matching bundle; refusing to overwrite it (bump os/VERSION and tag a new os-v)" >&2
             exit 1
           fi
-          [ "$st" = draft ] || gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --generate-notes --latest=false
+          jq -e 'any(.[]; .tagName==env.T)' <<<"$rel" >/dev/null || gh release create "$T" --draft --title "$T" --generate-notes --latest=false
           gh release upload "$GITHUB_REF_NAME" --clobber out/pi-matrix-rpi4.raucb "out/pi-matrix-rpi4-$v.img.xz"
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest=false
 
