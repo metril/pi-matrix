@@ -3,10 +3,10 @@
 use super::common::{sky_fill, w_body, w_clouds, w_haze, w_precip, w_stars, w_tone, wk, Rip, Wk};
 use super::evfx::{dir_of, ebird, env, ep, er, ering, sil};
 use super::{hsh, Act, EvDef, EvQ, Fx, World, WorldOpts};
-use crate::lw::gfx::canvas::{bayer, Canvas, H, W};
-use crate::lw::gfx::color::{clamp, hex, mix, p, scl, Rgb};
-use crate::lw::m;
-use crate::lw::rng::{r_i, r_r, Rand};
+use crate::gfx::canvas::{bayer, Canvas, H, W};
+use crate::gfx::color::{clamp, hex, mix, p, scl, Rgb};
+use crate::m;
+use crate::rng::{r_i, r_r, Rand};
 
 struct MarshSt {
     rp: Vec<Rip>,

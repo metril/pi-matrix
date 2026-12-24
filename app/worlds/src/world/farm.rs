@@ -3,10 +3,10 @@
 use super::common::{sky_fill, w_body, w_clouds, w_haze, w_precip, w_stars, w_tone, wk, Wk};
 use super::evfx::{dir_of, ebird, env, ep, er};
 use super::{hsh, Act, EvDef, EvQ, Fx, World, WorldOpts};
-use crate::lw::gfx::canvas::{Canvas, H, W};
-use crate::lw::gfx::color::{hex, mix, p, scl, Rgb};
-use crate::lw::m;
-use crate::lw::rng::{r_i, r_r, Rand};
+use crate::gfx::canvas::{Canvas, H, W};
+use crate::gfx::color::{hex, mix, p, scl, Rgb};
+use crate::m;
+use crate::rng::{r_i, r_r, Rand};
 use std::f64::consts::TAU;
 
 #[derive(Default)]

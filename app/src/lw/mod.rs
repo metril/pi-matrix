@@ -5,16 +5,13 @@ pub mod data;
 pub mod director;
 pub mod energy_hist;
 pub mod ephem;
-pub mod events;
 pub mod fetch;
 pub mod gfx;
 pub mod image;
-pub mod m;
 pub mod mosaic;
 #[cfg(test)]
 mod parity;
 pub mod ptp;
-pub mod rng;
 pub mod rotation;
 pub mod scenes;
 pub mod sched;
@@ -22,7 +19,7 @@ pub mod sched;
 pub mod sim_look;
 pub mod testcards;
 pub mod time;
-pub mod world;
+pub use pi_matrix_worlds::{events, m, rng, world};
 
 use crate::models::LwSettings;
 use crate::pages::LocalTime;

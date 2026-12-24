@@ -3,10 +3,10 @@
 use super::common::{sky_fill, w_body, w_clouds, w_haze, w_precip, w_stars, w_tone, wk, Wk, K};
 use super::evfx::{dir_of, ebird, env, ep, esp, shoot_draw, shoot_start, Shoot};
 use super::{hsh, wfbm, Act, EvDef, EvQ, Fx, World, WorldOpts, Wx};
-use crate::lw::gfx::canvas::{bayer, Canvas, H, W};
-use crate::lw::gfx::color::{clamp, hex, mix, p, scl, Rgb};
-use crate::lw::m;
-use crate::lw::rng::{r_i, r_r, Rand};
+use crate::gfx::canvas::{bayer, Canvas, H, W};
+use crate::gfx::color::{clamp, hex, mix, p, scl, Rgb};
+use crate::m;
+use crate::rng::{r_i, r_r, Rand};
 use std::f64::consts::{PI, TAU};
 
 #[derive(Default)]
@@ -36,7 +36,7 @@ const MESA_COLS: [&str; 5] = ["#e0905a", "#c8603a", "#b04e34", "#d07045", "#a040
 fn mesa(cv: &mut Canvas, k: &K, x0: f64, x1: f64, top: f64, base: f64, far: bool) {
     let cols: Vec<Rgb> = MESA_COLS
         .iter()
-        .map(|s| crate::lw::gfx::color::hex(s))
+        .map(|s| crate::gfx::color::hex(s))
         .collect();
     let mut yy = top;
     while yy < base {

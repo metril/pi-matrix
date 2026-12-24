@@ -1072,6 +1072,7 @@ dependencies = [
  "image",
  "libc",
  "libm",
+ "pi-matrix-worlds",
  "rcgen",
  "reqwest",
  "rustls",
@@ -1091,6 +1092,14 @@ dependencies = [
  "unicode-normalization",
  "utoipa",
  "x509-parser",
+]
+
+[[package]]
+name = "pi-matrix-worlds"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "libm",
 ]
 
 [[package]]

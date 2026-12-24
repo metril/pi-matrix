@@ -2,7 +2,7 @@
 //! Byte stores truncate where REF truncates (`|0`, `Uint8Array`) and round where REF rounds; do not unify.
 
 use super::color::{clamp, grad, mix, Rgb};
-use crate::lw::m;
+use crate::m;
 use std::f64::consts::TAU;
 
 pub const W: usize = 128;

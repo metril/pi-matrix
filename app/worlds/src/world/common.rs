@@ -4,10 +4,10 @@
 use super::evfx::ep;
 use super::skyline::{sky_at, CLOUDS};
 use super::{Fx, WorldOpts, Wx};
-use crate::lw::gfx::canvas::{bayer, Canvas, H, W};
-use crate::lw::gfx::color::{clamp, hex, mix, mix_lab, p, scl, Rgb};
-use crate::lw::m;
-use crate::lw::rng::{r_r, Rand};
+use crate::gfx::canvas::{bayer, Canvas, H, W};
+use crate::gfx::color::{clamp, hex, mix, mix_lab, p, scl, Rgb};
+use crate::m;
+use crate::rng::{r_r, Rand};
 use std::f64::consts::TAU;
 use std::sync::OnceLock;
 

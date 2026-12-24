@@ -3,10 +3,10 @@
 use super::common::{wk, Mb, Wk};
 use super::evfx::{ehalo, env, ep, shoot_draw, shoot_start, Shoot};
 use super::{hsh, Act, EvDef, EvQ, Fx, World, WorldOpts};
-use crate::lw::gfx::canvas::{bayer, Canvas, H, W};
-use crate::lw::gfx::color::{clamp, hex, mix, p, scl, Rgb};
-use crate::lw::m;
-use crate::lw::rng::{r_i, r_r, Rand};
+use crate::gfx::canvas::{bayer, Canvas, H, W};
+use crate::gfx::color::{clamp, hex, mix, p, scl, Rgb};
+use crate::m;
+use crate::rng::{r_i, r_r, Rand};
 use std::f64::consts::TAU;
 
 #[derive(Default)]

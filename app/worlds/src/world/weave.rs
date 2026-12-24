@@ -4,10 +4,10 @@
 use super::common::{drop_fall, grain, sky_bands, wk, zone_rect, Drop, Wk};
 use super::evfx::{ehalo, ep, in_zone, smooth01};
 use super::{Act, EvDef, EvQ, Fx, World, WorldOpts, Wx};
-use crate::lw::gfx::canvas::{Canvas, H, W};
-use crate::lw::gfx::color::{clamp, hex, mix, p, scl, Rgb};
-use crate::lw::m;
-use crate::lw::rng::{r_p, Rand};
+use crate::gfx::canvas::{Canvas, H, W};
+use crate::gfx::color::{clamp, hex, mix, p, scl, Rgb};
+use crate::m;
+use crate::rng::{r_p, Rand};
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 use std::sync::OnceLock;

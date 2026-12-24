@@ -3,10 +3,10 @@
 use super::common::{grain, noise3, sky_bands, wk, Wk};
 use super::evfx::{ehalo, env, ep};
 use super::{Act, EvDef, EvQ, Fx, World, WorldOpts};
-use crate::lw::gfx::canvas::{Canvas, H, W};
-use crate::lw::gfx::color::{clamp, hex, mix, p, scl, Rgb};
-use crate::lw::m;
-use crate::lw::rng::{r_i, r_r, Rand};
+use crate::gfx::canvas::{Canvas, H, W};
+use crate::gfx::color::{clamp, hex, mix, p, scl, Rgb};
+use crate::m;
+use crate::rng::{r_i, r_r, Rand};
 
 const GW: usize = 34;
 const GH: usize = 18;

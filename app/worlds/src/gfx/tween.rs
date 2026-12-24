@@ -1,7 +1,7 @@
 //! Easing helpers (REF `ease` L141, `tri` L140, `breath` L2489).
 
 use super::color::clamp;
-use crate::lw::m;
+use crate::m;
 use std::f64::consts::TAU;
 
 /// Cubic ease-out on the clamped input.

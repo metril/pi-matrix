@@ -3,10 +3,10 @@
 use super::common::{Rip, Wk};
 use super::evfx::{dir_of, env, ep, esp, mk_flock, step_flock, Boid};
 use super::{hsh, Act, EvDef, EvQ, Fx, World, WorldOpts};
-use crate::lw::gfx::canvas::{bayer, Canvas, H, W};
-use crate::lw::gfx::color::{clamp, hex, mix, mix_lab, scl, Rgb};
-use crate::lw::m;
-use crate::lw::rng::{r_i, r_r, Rand};
+use crate::gfx::canvas::{bayer, Canvas, H, W};
+use crate::gfx::color::{clamp, hex, mix, mix_lab, scl, Rgb};
+use crate::m;
+use crate::rng::{r_i, r_r, Rand};
 
 #[derive(Default)]
 pub struct Reef {

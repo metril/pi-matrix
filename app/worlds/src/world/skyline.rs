@@ -5,11 +5,11 @@ use super::evfx::{
     dir_of, ebird, ehalo, eline, ep, er, esp, mk_flock, step_flock, win_blink, Boid,
 };
 use super::{Act, EvDef, EvQ, Fx, World, WorldOpts, Wx};
-use crate::lw::gfx::canvas::{bayer, Canvas, H, W};
-use crate::lw::gfx::color::{clamp, hex, mix, mix_lab, p, Rgb};
-use crate::lw::gfx::particles::Particles;
-use crate::lw::m;
-use crate::lw::rng::{r_i, r_p, r_r, Rand};
+use crate::gfx::canvas::{bayer, Canvas, H, W};
+use crate::gfx::color::{clamp, hex, mix, mix_lab, p, Rgb};
+use crate::gfx::particles::Particles;
+use crate::m;
+use crate::rng::{r_i, r_p, r_r, Rand};
 use std::sync::OnceLock;
 
 const TAU: f64 = std::f64::consts::PI * 2.0;
@@ -627,8 +627,8 @@ impl World for Skyline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lw::rng::Seq;
-    use crate::lw::world::{wnorm, world_frame, Tod, WorldCtx, WorldIn, WorldState};
+    use crate::rng::Seq;
+    use crate::world::{wnorm, world_frame, Tod, WorldCtx, WorldIn, WorldState};
 
     fn run(wx: Wx, tod: Tod, frames: usize) -> (u64, u64, u64, usize) {
         let o = wnorm(&WorldIn {

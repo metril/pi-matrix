@@ -1,0 +1,18 @@
+[package]
+name = "pi-matrix-worlds"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE"
+publish = false
+description = "The Living Window worlds and the drawing code they use"
+
+[features]
+# Deterministic RNG (simulator and tests).
+sim = []
+
+[lib]
+name = "pi_matrix_worlds"
+
+[dependencies]
+getrandom = "0.3"
+libm = "0.2"

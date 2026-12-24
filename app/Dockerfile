@@ -29,12 +29,13 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY .cargo .cargo
 COPY src src
+COPY worlds worlds
 COPY assets assets
 COPY install.sh ./
 COPY systemd systemd
 ENV PIM_LIB_DIR=/libs
 RUN rustup component add clippy \
-    && cargo clippy --locked --features hw --release --target aarch64-unknown-linux-gnu -- -D warnings
+    && cargo clippy --workspace --locked --features hw --release --target aarch64-unknown-linux-gnu -- -D warnings
 RUN cargo build --release --locked --features hw --target aarch64-unknown-linux-gnu \
     && mkdir /out && for b in pi-matrix pi-matrix-fans pi-matrix-helper pi-matrix-panel-test; do cp target/aarch64-unknown-linux-gnu/release/$b /out/; done \
     && cp -r install.sh systemd /out/ \

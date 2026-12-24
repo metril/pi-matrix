@@ -340,9 +340,9 @@ pub fn ev_tick(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lw::gfx::canvas::Canvas;
-    use crate::lw::rng::Seq;
-    use crate::lw::world::{Fx, WorldOpts};
+    use crate::gfx::canvas::Canvas;
+    use crate::rng::Seq;
+    use crate::world::{Fx, WorldOpts};
     use std::sync::{Arc, Mutex};
 
     /// Draws a fixed word: `u()` = (x+1)/2^32.
@@ -404,7 +404,7 @@ mod tests {
     }
 
     fn opts(tod: Tod, wx: Wx) -> WorldOpts {
-        crate::lw::world::wnorm(&crate::lw::world::WorldIn {
+        crate::world::wnorm(&crate::world::WorldIn {
             tod: Some(tod),
             wx: Some(wx),
             ..Default::default()

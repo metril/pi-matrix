@@ -1,4 +1,4 @@
-// mulberry32 u32 stream; must match app/src/lw/rng.rs Seq exactly.
+// mulberry32 u32 stream; must match app/worlds/src/rng.rs Seq exactly.
 export class Seq {
   constructor(seed) { this.s = seed >>> 0; this.n = 0; }
   next() {

@@ -3,10 +3,10 @@
 use super::common::{sky_bands, wk, Wk};
 use super::evfx::ering;
 use super::{Act, EvDef, EvQ, Fx, World, WorldOpts, Wx};
-use crate::lw::gfx::canvas::{bayer, Canvas, H, W};
-use crate::lw::gfx::color::{clamp, hex, mix, p, Rgb};
-use crate::lw::m;
-use crate::lw::rng::{r_i, Rand};
+use crate::gfx::canvas::{bayer, Canvas, H, W};
+use crate::gfx::color::{clamp, hex, mix, p, Rgb};
+use crate::m;
+use crate::rng::{r_i, Rand};
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicBool, Ordering};
 
