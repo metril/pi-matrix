@@ -5,10 +5,10 @@ use super::common::{
 };
 use super::evfx::{dir_of, ebird, env, ep, er, ering};
 use super::{hsh, Act, EvDef, EvQ, Fx, World, WorldOpts};
-use crate::lw::gfx::canvas::{Canvas, H, W};
-use crate::lw::gfx::color::{clamp, hex, mix, p, scl};
-use crate::lw::m;
-use crate::lw::rng::{r_i, r_r, Rand};
+use crate::gfx::canvas::{Canvas, H, W};
+use crate::gfx::color::{clamp, hex, mix, p, scl};
+use crate::m;
+use crate::rng::{r_i, r_r, Rand};
 use std::f64::consts::TAU;
 
 #[derive(Default)]

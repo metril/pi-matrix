@@ -3,13 +3,14 @@
 Rust controller for a Raspberry Pi 4 driving two HUB75 panels, a WS2812 strip and two fans.
 Two binaries: `pi-matrix-fans` (fan PWM/tach, serves `$PI_MATRIX_RUN/fans.sock`) and
 `pi-matrix` (settings, render engine, HTTP API on port 80). Both run as root.
+The Living Window worlds and the drawing code they use are the library crate in `worlds/` (workspace member).
 
 ## Build
 
     docker build --target out -o dist .
 
 Produces a complete install bundle in `dist/`: aarch64 `pi-matrix` and `pi-matrix-fans`, `install.sh` and `systemd/` (clippy with `--features hw` runs in the build).
-Host check without hardware: `cargo nextest run`.
+Host check without hardware: `cargo nextest run --workspace`.
 
 ## Install
 

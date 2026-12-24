@@ -20,17 +20,17 @@ pub fn r_r(ev: &mut dyn Rand, a: f64, b: f64) -> f64 {
 
 /// REF `rI(a, b)`: integer in a..=b (as f64).
 pub fn r_i(ev: &mut dyn Rand, a: f64, b: f64) -> f64 {
-    a + f64::min(b - a, crate::lw::m::floor(ev.u() * (b - a + 1.0)))
+    a + f64::min(b - a, crate::m::floor(ev.u() * (b - a + 1.0)))
 }
 
 /// REF `rP(arr)`: index of a random element.
 pub fn r_p(ev: &mut dyn Rand, len: usize) -> usize {
-    f64::min(len as f64 - 1.0, crate::lw::m::floor(ev.u() * len as f64)) as usize
+    f64::min(len as f64 - 1.0, crate::m::floor(ev.u() * len as f64)) as usize
 }
 
 /// REF `rE()`: exponential variate.
 pub fn r_e(ev: &mut dyn Rand) -> f64 {
-    -crate::lw::m::ln(ev.u())
+    -crate::m::ln(ev.u())
 }
 
 /// OS entropy, fetched 1024 words at a time.

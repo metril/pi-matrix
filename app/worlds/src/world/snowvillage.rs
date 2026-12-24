@@ -3,10 +3,10 @@
 use super::common::{pine, sky_fill, w_body, w_clouds, w_haze, w_precip, w_stars, w_tone, wk, Wk};
 use super::evfx::{dir_of, ebird, ehalo, env, ep, er, win_blink};
 use super::{hsh, Act, EvDef, EvQ, Fx, World, WorldOpts};
-use crate::lw::gfx::canvas::{bayer, Canvas, H, W};
-use crate::lw::gfx::color::{clamp, hex, p, scl};
-use crate::lw::m;
-use crate::lw::rng::{r_i, r_p, Rand};
+use crate::gfx::canvas::{bayer, Canvas, H, W};
+use crate::gfx::color::{clamp, hex, p, scl};
+use crate::m;
+use crate::rng::{r_i, r_p, Rand};
 
 #[derive(Default)]
 pub struct Snowvillage {

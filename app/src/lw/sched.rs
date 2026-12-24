@@ -720,7 +720,7 @@ impl Sched {
                 elapsed_s: self.ride.elapsed,
                 distance_km: blk.and_then(|b| b.distance_km).or(live.distance_km),
                 kcal: blk.and_then(|b| b.kcal).or(live.kcal),
-                avg_w: (self.ride.n > 0).then(|| self.ride.sum / n),
+                avg_w: (self.ride.n > 0).then_some(self.ride.sum / n),
                 max_w: if self.ride.n > 0 {
                     Some(self.ride.max)
                 } else {

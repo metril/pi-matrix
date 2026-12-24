@@ -138,15 +138,6 @@ impl Strip for FakeStrip {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[cfg(not(feature = "hw"))]
-    #[test]
-    fn panels_off_errors_without_hw() {
-        assert!(super::panels_off().is_err());
-    }
-}
-
 /// Fan PWM output and tach input for two fans.
 pub trait FanIo: Send {
     /// Duty in tenths, 1..=10 (10 = idle line, 100 %).
@@ -207,5 +198,14 @@ impl FanIo for FakeFanIo {
 
     fn pulses(&self, fan: usize) -> u64 {
         self.state().pulses[fan]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(not(feature = "hw"))]
+    #[test]
+    fn panels_off_errors_without_hw() {
+        assert!(super::panels_off().is_err());
     }
 }

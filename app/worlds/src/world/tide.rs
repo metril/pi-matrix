@@ -3,10 +3,10 @@
 use super::common::{dist8, drop_fall, grain, put_pal, sin8, sky_bands, wk, Drop};
 use super::evfx::{edisc, ehalo, env, ep};
 use super::{Act, EvDef, EvQ, Fx, World, WorldOpts, Wx};
-use crate::lw::gfx::canvas::{Canvas, H, W};
-use crate::lw::gfx::color::{hex, mix, p, scl, Rgb};
-use crate::lw::m;
-use crate::lw::rng::{r_i, r_r, Rand};
+use crate::gfx::canvas::{Canvas, H, W};
+use crate::gfx::color::{hex, mix, p, scl, Rgb};
+use crate::m;
+use crate::rng::{r_i, r_r, Rand};
 use std::f64::consts::TAU;
 
 const N8: usize = W * H;

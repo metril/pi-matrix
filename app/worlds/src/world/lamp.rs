@@ -3,10 +3,10 @@
 use super::common::{grain, sky_bands, wk, Wk};
 use super::evfx::{eline, env};
 use super::{Act, EvDef, EvQ, Fx, World, WorldOpts, Wx};
-use crate::lw::gfx::canvas::{Canvas, H, W};
-use crate::lw::gfx::color::{clamp, hex, mix, mix_lab, scl};
-use crate::lw::m;
-use crate::lw::rng::{r_i, r_r, Rand};
+use crate::gfx::canvas::{Canvas, H, W};
+use crate::gfx::color::{clamp, hex, mix, mix_lab, scl};
+use crate::m;
+use crate::rng::{r_i, r_r, Rand};
 use std::f64::consts::{PI, TAU};
 
 struct Blob {

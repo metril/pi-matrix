@@ -2,11 +2,11 @@
 //! inside the overlay zones they are dimmed to 50%.
 
 use super::Act;
-use crate::lw::events::EvQ;
-use crate::lw::gfx::canvas::{Canvas, H, W};
-use crate::lw::gfx::color::{clamp, hex, mix, p, Rgb};
-use crate::lw::m;
-use crate::lw::rng::{r_r, Rand};
+use crate::events::EvQ;
+use crate::gfx::canvas::{Canvas, H, W};
+use crate::gfx::color::{clamp, hex, mix, p, Rgb};
+use crate::m;
+use crate::rng::{r_r, Rand};
 use std::f64::consts::TAU;
 
 /// Overlay zones: CLK 0,0,62,18  TMP 100,0,28,10  CAP 0,54,52,10.
