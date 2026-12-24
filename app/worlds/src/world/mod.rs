@@ -21,6 +21,7 @@ pub mod marsh;
 pub mod orbit;
 pub mod rail;
 pub mod reef;
+pub mod sky;
 pub mod skyline;
 pub mod snowvillage;
 pub mod terrace;
@@ -33,6 +34,7 @@ use super::gfx::canvas::{bayer, Canvas, H, W};
 use super::gfx::color::clamp;
 use super::m;
 use super::rng::Rand;
+pub use sky::Sky;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tod {
@@ -71,6 +73,8 @@ pub struct WorldIn {
     pub lights: Option<bool>,
     pub future: Option<Wx>,
     pub future_wind: Option<f64>,
+    pub sky: Option<Sky>,
+    pub future_sky: Option<Sky>,
 }
 
 /// REF `wnorm` result.
@@ -83,32 +87,41 @@ pub struct WorldOpts {
     pub lights: bool,
     pub fx: Option<Wx>,
     pub fwind: Option<f64>,
+    /// Read only by worlds that draw all twelve skies.
+    pub sky: Sky,
+    pub future_sky: Option<Sky>,
 }
 
 /// REF `wnorm` (unknown or missing wx falls back to clear).
 pub fn wnorm(s: &WorldIn) -> WorldOpts {
     let wx = s.wx.unwrap_or(Wx::Clear);
     let tod = s.tod.unwrap_or(Tod::Day);
+    let wind = match s.wind {
+        None => {
+            if wx == Wx::Storm {
+                30.0
+            } else {
+                7.0
+            }
+        }
+        Some(w) => clamp(w, 0.0, 40.0),
+    };
+    let fwind = s.future_wind.map(|w| clamp(w, 0.0, 40.0));
     WorldOpts {
         tod,
         wx,
-        wind: match s.wind {
-            None => {
-                if wx == Wx::Storm {
-                    30.0
-                } else {
-                    7.0
-                }
-            }
-            Some(w) => clamp(w, 0.0, 40.0),
-        },
+        wind,
         haze: match s.haze {
             None => 0.1,
             Some(h) => clamp(h, 0.0, 1.0),
         },
         lights: s.lights.unwrap_or(tod != Tod::Day),
         fx: s.future.filter(|f| *f != wx),
-        fwind: s.future_wind.map(|w| clamp(w, 0.0, 40.0)),
+        fwind,
+        sky: s.sky.unwrap_or_else(|| Sky::from_wx(wx, wind)),
+        future_sky: s
+            .future_sky
+            .or_else(|| s.future.map(|f| Sky::from_wx(f, fwind.unwrap_or(wind)))),
     }
 }
 
@@ -153,6 +166,14 @@ pub trait World: Send {
         true
     }
     fn draw(&mut self, cv: &mut Canvas, f: &mut Fx, o: &WorldOpts);
+    /// `true` when the world draws all twelve [`Sky`] scenes.
+    fn all_skies(&self) -> bool {
+        false
+    }
+    /// Cap (0..1) on the display's brightness floor for the frame just drawn; 0 keeps true black.
+    fn floor_cap(&self) -> f64 {
+        1.0
+    }
     /// REF `EVD[id]`.
     fn events(&self) -> &'static [EvDef] {
         &[]
@@ -276,6 +297,24 @@ impl WorldState {
             futbuf: vec![0; W * H * 3],
         }
     }
+
+    /// The inputs as this world draws them: a twelve-sky world takes `wx` from its sky.
+    pub fn opts(&self, o: &WorldOpts) -> WorldOpts {
+        let mut o = *o;
+        if self.world.all_skies() {
+            // A hail shower inside a storm stays a storm.
+            if !(o.sky == Sky::Hail && o.wx == Wx::Storm) {
+                o.wx = o.sky.wx();
+            }
+            o.fx = o.future_sky.map(Sky::wx).filter(|f| *f != o.wx);
+        }
+        o
+    }
+
+    /// See [`World::floor_cap`].
+    pub fn floor_cap(&self) -> f64 {
+        self.world.floor_cap().clamp(0.0, 1.0)
+    }
 }
 
 impl Default for WorldState {
@@ -322,6 +361,7 @@ pub fn world_frame(
     ev: &mut dyn Rand,
     amb: &mut dyn Rand,
 ) {
+    let o = &st.opts(o);
     let q = EvQ::new(o, t, dt, ctx.night_playlist);
     ev_tick(&mut st.ev, &mut *st.world, &q, ctx, dt, ev);
     {
@@ -343,6 +383,8 @@ pub fn world_frame(
         let mut o2 = *o;
         o2.wx = fx;
         o2.fx = None;
+        o2.sky = o.future_sky.unwrap_or(o.sky);
+        o2.future_sky = None;
         if let Some(fw) = o.fwind {
             o2.wind = fw;
         }
@@ -394,5 +436,118 @@ pub fn amber_lut(cv: &mut Canvas) {
         p[0] = mx as u8;
         p[1] = (mx * 0.52) as u8;
         p[2] = (mx * 0.08) as u8;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::Seq;
+    use std::sync::{Arc, Mutex};
+
+    type Seen = Arc<Mutex<Vec<(Wx, Sky, Option<Wx>)>>>;
+
+    struct All(Seen);
+    impl World for All {
+        fn id(&self) -> &'static str {
+            "all"
+        }
+        fn draw(&mut self, _cv: &mut Canvas, _f: &mut Fx, o: &WorldOpts) {
+            self.0.lock().unwrap().push((o.wx, o.sky, o.fx));
+        }
+        fn all_skies(&self) -> bool {
+            true
+        }
+        fn floor_cap(&self) -> f64 {
+            -1.0
+        }
+    }
+
+    fn frames(st: &mut WorldState, s: &WorldIn) -> Vec<u8> {
+        let mut cv = Canvas::new();
+        let (mut ev, mut amb) = (Seq::new(1), Seq::new(2));
+        let ctx = WorldCtx::default();
+        for i in 0..3 {
+            world_frame(
+                &mut cv,
+                f64::from(i) * 0.05,
+                0.05,
+                st,
+                &ctx,
+                &wnorm(s),
+                &mut ev,
+                &mut amb,
+            );
+        }
+        cv.fb.to_vec()
+    }
+
+    #[test]
+    fn five_state_worlds_ignore_the_sky() {
+        for id in WORLD_IDS {
+            let base = WorldIn {
+                wx: Some(Wx::Clear),
+                wind: Some(24.0),
+                future: Some(Wx::Rain),
+                ..WorldIn::default()
+            };
+            let skied = WorldIn {
+                sky: Some(Sky::Hail),
+                future_sky: Some(Sky::Fog),
+                ..base
+            };
+            let (mut a, mut b) = (WorldState::new(id), WorldState::new(id));
+            assert!(!a.world.all_skies(), "{id}");
+            assert!(frames(&mut a, &base) == frames(&mut b, &skied), "{id}");
+            assert_eq!(a.floor_cap(), 1.0, "{id}");
+        }
+    }
+
+    #[test]
+    fn twelve_sky_worlds_take_wx_from_the_sky() {
+        let seen = Seen::default();
+        let mut st = WorldState {
+            world: Box::new(All(seen.clone())),
+            fut: Some(Box::new(All(seen.clone()))),
+            ev: None,
+            futbuf: vec![0; W * H * 3],
+        };
+        let mut run = |s: WorldIn| {
+            seen.lock().unwrap().clear();
+            frames(&mut st, &s);
+            let v = seen.lock().unwrap();
+            v[v.len() - 2..].to_vec()
+        };
+        // Given sky and future sky; the second draw is the future blend.
+        let got = run(WorldIn {
+            wx: Some(Wx::Cloudy),
+            sky: Some(Sky::Partly),
+            future_sky: Some(Sky::Downpour),
+            ..WorldIn::default()
+        });
+        assert_eq!(
+            got,
+            [
+                (Wx::Clear, Sky::Partly, Some(Wx::Rain)),
+                (Wx::Rain, Sky::Downpour, None)
+            ]
+        );
+        // Missing sky is filled from wx and wind.
+        let got = run(WorldIn {
+            wx: Some(Wx::Clear),
+            wind: Some(25.0),
+            future: Some(Wx::Snow),
+            ..WorldIn::default()
+        });
+        assert_eq!(got[0], (Wx::Clear, Sky::Windy, Some(Wx::Snow)));
+        assert_eq!(got[1], (Wx::Snow, Sky::Snow, None));
+        // A hail shower during a storm leaves wx alone.
+        let got = run(WorldIn {
+            wx: Some(Wx::Storm),
+            sky: Some(Sky::Hail),
+            ..WorldIn::default()
+        });
+        assert_eq!(got[1], (Wx::Storm, Sky::Hail, None));
+        assert_eq!(st.floor_cap(), 0.0);
     }
 }

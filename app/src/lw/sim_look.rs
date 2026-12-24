@@ -19,7 +19,7 @@ use super::scenes::vacuum::VacuumView;
 use super::scenes::washer::{WasherRaw, WasherSm, WasherView};
 use super::scenes::weather::WeatherCtx;
 use super::scenes::{make, render_frame_tone, FrameCtx, Scene, SceneInput};
-use super::world::{Tod, WorldIn, Wx};
+use super::world::{Sky, Tod, WorldIn, Wx};
 use image::RgbImage;
 use serde_json::Value;
 
@@ -50,6 +50,10 @@ pub fn parse_wx(s: &str) -> Result<Wx, String> {
     }
 }
 
+pub fn parse_sky(s: &str) -> Result<Sky, String> {
+    Sky::parse(s).ok_or_else(|| format!("bad sky {s}"))
+}
+
 fn opt<T>(v: &Value, k: &str, f: impl Fn(&str) -> Result<T, String>) -> Result<Option<T>, String> {
     match v[k].as_str() {
         Some(s) => f(s).map(Some),
@@ -76,7 +80,7 @@ fn clock_cfg(v: &Value) -> ClockCfg {
 }
 
 /// State JSON (REF scenario `state` shape plus the extras below) to scene input.
-/// weather: tod, wx, wind, haze, lights, future, futureWind, clock{h12,seconds,lead0,colon}.
+/// weather: tod, wx, wind, haze, lights, future, futureWind, sky, futureSky, clock{h12,seconds,lead0,colon}.
 /// night: hh, mm, ss (default REF mock). washer: program, elapsed, known, done, done_t, or `raw`
 /// {program,state,elapsed_s,total_min,remaining_min,tod_min} through `WasherSm`.
 pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, String> {
@@ -114,6 +118,8 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
                 lights: v["lights"].as_bool(),
                 future: opt(v, "future", parse_wx)?,
                 future_wind: v["futureWind"].as_f64(),
+                sky: opt(v, "sky", parse_sky)?,
+                future_sky: opt(v, "futureSky", parse_sky)?,
             },
             clock: clock_cfg(v),
             ov: None,

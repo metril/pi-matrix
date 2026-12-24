@@ -1,5 +1,7 @@
 //! S1 weather scene: skyline world plus the time/temp/caption overlay (REF L2254-2297).
 
+use std::borrow::Cow;
+
 use super::{FrameCtx, Scene, SceneFlags};
 use crate::lw::gfx::canvas::Canvas;
 use crate::lw::gfx::color::{clamp, mix_lab, p, Rgb};
@@ -264,6 +266,9 @@ impl Scene for WorldScene {
             ..SceneFlags::default()
         }
     }
+    fn floor_cap(&self) -> f64 {
+        self.st.floor_cap()
+    }
     fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
         let o = wnorm(&self.ctx.world);
         let wc = world_ctx(&self.ctx);
@@ -284,21 +289,32 @@ impl Scene for Weather {
             ..SceneFlags::default()
         }
     }
+    fn floor_cap(&self) -> f64 {
+        self.st.floor_cap()
+    }
     fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
         // REF `def(c.s, {tod:'day', wx:'rain'})`: wx defaults to rain here, clear inside wnorm.
         let mut s = self.ctx.world;
         s.tod = Some(s.tod.unwrap_or(Tod::Day));
         s.wx = Some(s.wx.unwrap_or(Wx::Rain));
-        let o = wnorm(&s);
+        let o = self.st.opts(&wnorm(&s));
         let wc = world_ctx(&self.ctx);
         world_frame(cv, c.t, c.dt, &mut self.st, &wc, &o, c.ev, c.amb);
+        // A twelve-sky world decides its own future band, so `+3H` follows it.
+        let ov = self.ctx.ov.as_ref().map(|v| {
+            let mut v = Cow::Borrowed(v);
+            if self.st.world.all_skies() && v.future != o.fx.is_some() {
+                v.to_mut().future = o.fx.is_some();
+            }
+            v
+        });
         draw_overlay(
             cv,
             self.ctx.world_id,
             &o,
             &self.ctx.clock,
             c.t,
-            self.ctx.ov.as_ref(),
+            ov.as_deref(),
         );
     }
     fn strip(&self, cv: &Canvas) -> Vec<Rgb> {

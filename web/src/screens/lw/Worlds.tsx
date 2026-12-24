@@ -11,7 +11,6 @@ const SEASON_DEFAULTS = {
   summer: ['coast', 'reef', 'desert', 'harbor', 'rail'],
   autumn: ['forest', 'farm', 'lamp', 'tide', 'skyline'],
 };
-const MAX_WORLDS = 20;
 
 function WorldList({ title, value, defaults, worlds, error, onSave, first }: { title: string; error?: string; value: string[]; defaults: string[]; worlds: Worlds; onSave: (v: string[]) => void; first?: boolean }) {
   const [draft, setDraft] = useState(value);
@@ -20,7 +19,7 @@ function WorldList({ title, value, defaults, worlds, error, onSave, first }: { t
   if (seen !== key) { setSeen(key); setDraft(value); }
   const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
   const toggle = (id: string, on: boolean) => setDraft(on ? [...draft, id] : draft.filter((x) => x !== id));
-  const bad = draft.length < 1 ? 'Pick at least one world.' : draft.length > MAX_WORLDS ? `At most ${MAX_WORLDS} worlds.` : '';
+  const bad = draft.length < 1 ? 'Pick at least one world.' : draft.length > worlds.length ? `At most ${worlds.length} worlds.` : '';
   const tag = defaults.length !== worlds.length;
   return (
     <div class={`wlist${first ? ' first' : ''}`}>

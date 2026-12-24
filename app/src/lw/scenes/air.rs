@@ -9,7 +9,7 @@ use crate::lw::gfx::color::{clamp, hex, p, Rgb};
 use crate::lw::gfx::font::{measure, text, Align, FontId, TextOpts};
 use crate::lw::m;
 use crate::lw::world::skyline::{draw_world, DrawOpts, WState};
-use crate::lw::world::{Tod, WorldOpts, Wx};
+use crate::lw::world::{Sky, Tod, WorldOpts, Wx};
 use std::f64::consts::TAU;
 use std::time::Instant;
 
@@ -159,6 +159,8 @@ pub fn render(cv: &mut Canvas, t: f64, v: &AirView, st: &mut WState, c: &mut Fra
         lights: false,
         fx: None,
         fwind: None,
+        sky: Sky::Clear,
+        future_sky: None,
     };
     let d = DrawOpts {
         body: true,

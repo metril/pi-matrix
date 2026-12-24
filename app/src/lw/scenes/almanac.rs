@@ -7,7 +7,7 @@ use crate::lw::gfx::color::{hex, p, Rgb};
 use crate::lw::gfx::font::{text, Align, FontId, TextOpts};
 use crate::lw::m;
 use crate::lw::world::skyline::{draw_world, DrawOpts, WState};
-use crate::lw::world::{Tod, WorldOpts, Wx};
+use crate::lw::world::{Sky, Tod, WorldOpts, Wx};
 
 const PI: f64 = std::f64::consts::PI;
 const TAU: f64 = PI * 2.0;
@@ -122,6 +122,8 @@ impl Scene for Almanac {
             lights: false,
             fx: None,
             fwind: None,
+            sky: Sky::Clear,
+            future_sky: None,
         };
         let d = DrawOpts {
             body: false,

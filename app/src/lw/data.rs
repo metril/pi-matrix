@@ -2,7 +2,8 @@
 
 use super::image::ImageStore;
 use super::scenes::weather::Overlay;
-use super::world::{Tod, WorldIn, Wx};
+use super::sky::sky_of;
+use super::world::{Sky, Tod, WorldIn, Wx};
 use crate::models::{FieldError, LwSite, LwTempUnit};
 use crate::pages::LocalTime;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -125,6 +126,12 @@ pub struct LwWeather {
     pub wind_mph: Option<f64>,
     #[serde(deserialize_with = "lenient_f64")]
     pub wind_bearing: Option<f64>,
+    /// Current rain rate, mm/h.
+    #[serde(deserialize_with = "lenient_f64")]
+    pub precip_mm_h: Option<f64>,
+    /// Current visibility, km.
+    #[serde(deserialize_with = "lenient_f64")]
+    pub visibility_km: Option<f64>,
     pub today: Option<LwToday>,
     pub tomorrow: Option<LwTomorrow>,
     pub hourly: Vec<LwHourly>,
@@ -557,6 +564,8 @@ pub struct LwData {
     printer: Stamped<LwPrinter>,
     vacuum: Stamped<LwVacuum>,
     ride: Stamped<LwRide>,
+    /// Current sky with its hysteresis, advanced by each pushed weather block.
+    sky: Option<Sky>,
     /// Handle to the RAM image store (shared by every clone; not part of the pushed data).
     pub images: ImageHandle,
 }
@@ -592,6 +601,11 @@ pub struct WxDerived {
     /// Forecast hour nearest now+3 h; null when none is within 90 minutes.
     pub future: Option<String>,
     pub future_wind_mph: Option<f64>,
+    /// `clear|partly|windy|cloudy|fog|rain|downpour|hail|sleet|snow|lightning|storm`; null when
+    /// the condition is missing or unknown.
+    pub sky: Option<String>,
+    /// The sky of the `future` hour.
+    pub future_sky: Option<String>,
     pub temp_c: Option<f64>,
     pub hi_lo_c: Option<[f64; 2]>,
     /// `RAIN 3PM` or the condition word.
@@ -745,13 +759,18 @@ pub fn derive_weather(
     let cur = w.condition.as_deref().and_then(map_condition);
     let fog = cur.is_some_and(|c| c.1);
     let haze = (pm25.map_or(0.0, haze_from_pm25) + if fog { 0.3 } else { 0.0 }).clamp(0.0, 1.0);
-    let hours: Vec<(i64, Wx, Option<f64>)> = w
+    let sky = w
+        .condition
+        .as_deref()
+        .and_then(|c| sky_of(c, w.wind_mph, w.precip_mm_h, w.visibility_km, None));
+    let hours: Vec<(i64, Wx, Option<f64>, Sky)> = w
         .hourly
         .iter()
         .filter_map(|h| {
             let t = parse_rfc3339(&h.t)?;
             let (wx, _) = map_condition(h.condition.as_deref()?)?;
-            Some((t, wx, h.wind_mph))
+            let sky = sky_of(h.condition.as_deref()?, h.wind_mph, None, None, None)?;
+            Some((t, wx, h.wind_mph, sky))
         })
         .collect();
     let want = now + 3 * 3600;
@@ -776,6 +795,8 @@ pub fn derive_weather(
         wind_mph: w.wind_mph,
         future: fut.map(|f| wx_name(f.1).into()),
         future_wind_mph: fut.and_then(|f| f.2),
+        sky: sky.map(|k| k.name().into()),
+        future_sky: fut.map(|f| f.3.name().into()),
         temp_c: w.temp_c,
         hi_lo_c: w.today.and_then(|t| Some([t.hi_c?, t.lo_c?])),
         caption,
@@ -863,6 +884,8 @@ impl LwSnapshot {
                 ("weather.temp_c", w.temp_c),
                 ("weather.wind_mph", w.wind_mph),
                 ("weather.wind_bearing", w.wind_bearing),
+                ("weather.precip_mm_h", w.precip_mm_h),
+                ("weather.visibility_km", w.visibility_km),
             ] {
                 check_num(f, v)?;
             }
@@ -1052,6 +1075,8 @@ impl LwData {
                 None => {}
             }
         }
+        // An expired block holds nothing over.
+        let prev = self.sky.filter(|_| self.weather(now).is_some());
         put(&mut self.site, &s.site, now, replace);
         put(&mut self.lights_on, &s.lights_on, now, replace);
         put(&mut self.night_force, &s.night_force, now, replace);
@@ -1069,6 +1094,12 @@ impl LwData {
         put(&mut self.vacuum, &s.vacuum, now, replace);
         put(&mut self.ride, &s.ride, now, replace);
         self.sanitize();
+        if let Some(Some(w)) = &s.weather {
+            self.sky = w
+                .condition
+                .as_deref()
+                .and_then(|c| sky_of(c, w.wind_mph, w.precip_mm_h, w.visibility_km, prev));
+        }
     }
 
     /// Out-of-range numbers are clamped; unparsable `since` times become unknown and events with
@@ -1281,7 +1312,9 @@ impl LwData {
     /// Derived weather at `utc_s` (None when the weather block is absent or expired).
     pub fn derived(&self, now: Instant, utc_s: f64) -> Option<WxDerived> {
         let w = self.weather(now)?;
-        Some(derive_weather(w, utc_s, None, local_hour))
+        let mut d = derive_weather(w, utc_s, None, local_hour);
+        d.sky = self.sky.map(|k| k.name().into());
+        Some(d)
     }
 
     /// World inputs for the skyline scenes. `tod` comes from the ephemeris.
@@ -1295,6 +1328,14 @@ impl LwData {
             lights: self.lights_on(now),
             future: d.as_ref().and_then(|d| d.future.as_deref()).and_then(to_wx),
             future_wind: d.as_ref().and_then(|d| d.future_wind_mph),
+            sky: d
+                .as_ref()
+                .and_then(|d| d.sky.as_deref())
+                .and_then(Sky::parse),
+            future_sky: d
+                .as_ref()
+                .and_then(|d| d.future_sky.as_deref())
+                .and_then(Sky::parse),
         }
     }
 
@@ -1569,6 +1610,63 @@ mod tests {
         assert!((w.haze.unwrap() - 0.3).abs() < 1e-9);
         let e = LwData::default().world_in(t0, T0 as f64, Tod::Day);
         assert_eq!((e.wx, e.haze, e.lights, e.future), (None, None, None, None));
+    }
+
+    #[test]
+    fn sky_holds_between_pushes_and_resets_after_expiry() {
+        let t0 = Instant::now();
+        let mut d = LwData::default();
+        let push = |d: &mut LwData, at: Instant, wind: f64| {
+            let w = LwWeather {
+                wind_mph: Some(wind),
+                ..wx("sunny", vec![hr(3, "partlycloudy")])
+            };
+            let s = LwSnapshot {
+                weather: Some(Some(w)),
+                ..Default::default()
+            };
+            d.apply(&s, at, false);
+            d.world_in(at, T0 as f64, Tod::Day)
+        };
+        assert_eq!(push(&mut d, t0, 17.0).sky, Some(Sky::Clear));
+        let w = push(&mut d, t0, 22.0);
+        assert_eq!((w.sky, w.wx), (Some(Sky::Windy), Some(Wx::Clear)));
+        assert_eq!(w.future_sky, Some(Sky::Partly));
+        assert_eq!(push(&mut d, t0, 17.0).sky, Some(Sky::Windy));
+        assert_eq!(
+            d.derived(t0, T0 as f64).unwrap().sky.as_deref(),
+            Some("windy")
+        );
+        // A push without weather keeps it.
+        d.apply(&LwSnapshot::default(), t0, false);
+        assert_eq!(d.world_in(t0, T0 as f64, Tod::Day).sky, Some(Sky::Windy));
+        let later = t0 + TTL_WEATHER;
+        assert_eq!(push(&mut d, later, 17.0).sky, Some(Sky::Clear));
+    }
+
+    #[test]
+    fn rain_rate_and_visibility_are_lenient_and_optional() {
+        let s: LwSnapshot = serde_json::from_str(
+            r#"{"weather":{"condition":"rainy","precip_mm_h":"8","visibility_km":"unavailable"}}"#,
+        )
+        .unwrap();
+        s.validate().unwrap();
+        let w = s.weather.unwrap().unwrap();
+        assert_eq!((w.precip_mm_h, w.visibility_km), (Some(8.0), None));
+        let d = derive_weather(&w, T0 as f64, None, utc_hour);
+        assert_eq!(
+            (d.wx.as_deref(), d.sky.as_deref()),
+            (Some("rain"), Some("downpour"))
+        );
+        let old: LwWeather = serde_json::from_str(r#"{"condition":"rainy"}"#).unwrap();
+        assert_eq!((old.precip_mm_h, old.visibility_km), (None, None));
+        let mut bad = wx("sunny", vec![]);
+        bad.visibility_km = Some(f64::NAN);
+        let bad = LwSnapshot {
+            weather: Some(Some(bad)),
+            ..Default::default()
+        };
+        assert_eq!(bad.validate().unwrap_err().field, "weather.visibility_km");
     }
 
     #[test]

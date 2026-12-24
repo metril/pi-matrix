@@ -1691,7 +1691,7 @@ pub enum LwRotationMode {
     RandomLoop,
 }
 
-/// World lists for `season` mode (each 1-20 world ids).
+/// World lists for `season` mode (each at least one world id, at most every known world).
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case", default)]
 pub struct LwSeasons {
@@ -1722,7 +1722,7 @@ pub struct LwRotation {
     pub mode: LwRotationMode,
     /// World id used by `fixed` (default `skyline`).
     pub fixed_world: String,
-    /// World ids used by `daily_shuffle` and `random_loop` (1-20, default all).
+    /// World ids used by `daily_shuffle` and `random_loop` (at least one, default all).
     pub pool: Vec<String>,
     pub seasons: LwSeasons,
 }
@@ -1747,8 +1747,9 @@ impl LwRotation {
 impl Validate for LwRotation {
     fn validate(&self) -> Result<(), FieldError> {
         let known = |f: &str, v: &[String], need: bool| {
-            if v.len() > 20 {
-                return Err(FieldError::new(f, "at most 20 worlds"));
+            let max = crate::lw::world::WORLD_IDS.len();
+            if v.len() > max {
+                return Err(FieldError::new(f, &format!("at most {max} worlds")));
             }
             if need && v.is_empty() {
                 return Err(FieldError::new(f, "must not be empty"));

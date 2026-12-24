@@ -63,6 +63,10 @@ pub trait Scene {
     fn id(&self) -> &'static str;
     fn flags(&self) -> SceneFlags;
     fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx);
+    /// Cap on the brightness floor for the frame just drawn (see `World::floor_cap`).
+    fn floor_cap(&self) -> f64 {
+        1.0
+    }
     /// Ambient strip (46 cells), sampled after lint and floor.
     fn strip(&self, cv: &Canvas) -> Vec<Rgb>;
     /// Palette the sampled ambient strip snaps to (see `SceneFlags::strip_rows`).
@@ -250,6 +254,7 @@ pub fn render_frame_tone(
         tone_pass(&mut cv.fb, tone, memo);
     } else {
         finish_frame(&mut cv.fb, f.lint);
+        let floor = floor.min(sc.floor_cap());
         floor_pass(&mut cv.fb, floor, boost, spread, f.nofloor, memo);
     }
     sc.strip(cv)

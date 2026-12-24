@@ -89,6 +89,7 @@ fn world_ctx(sc: &Value) -> WeatherCtx {
             lights: st["lights"].as_bool(),
             future: st["future"].as_str().map(wx),
             future_wind: st["futureWind"].as_f64(),
+            ..WorldIn::default()
         },
         night_playlist: st["nightPlaylist"].as_bool().unwrap_or(false),
         paused: st["pauseEvents"].as_bool().unwrap_or(false),
