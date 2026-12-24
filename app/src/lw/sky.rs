@@ -76,9 +76,9 @@ const GAP_MEAN_S: f64 = 1380.0;
 #[derive(Default)]
 pub struct HailShower {
     /// Storm seconds until the next shower; `None` before the first draw.
-    wait: Option<f64>,
+    pub(super) wait: Option<f64>,
     /// Seconds left of the running shower.
-    left: f64,
+    pub(super) left: f64,
 }
 
 impl HailShower {

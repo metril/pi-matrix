@@ -74,7 +74,6 @@ pub struct WorldIn {
     pub future: Option<Wx>,
     pub future_wind: Option<f64>,
     pub sky: Option<Sky>,
-    pub future_sky: Option<Sky>,
 }
 
 /// REF `wnorm` result.
@@ -89,7 +88,6 @@ pub struct WorldOpts {
     pub fwind: Option<f64>,
     /// Read only by worlds that draw all twelve skies.
     pub sky: Sky,
-    pub future_sky: Option<Sky>,
 }
 
 /// REF `wnorm` (unknown or missing wx falls back to clear).
@@ -106,7 +104,6 @@ pub fn wnorm(s: &WorldIn) -> WorldOpts {
         }
         Some(w) => clamp(w, 0.0, 40.0),
     };
-    let fwind = s.future_wind.map(|w| clamp(w, 0.0, 40.0));
     WorldOpts {
         tod,
         wx,
@@ -117,11 +114,8 @@ pub fn wnorm(s: &WorldIn) -> WorldOpts {
         },
         lights: s.lights.unwrap_or(tod != Tod::Day),
         fx: s.future.filter(|f| *f != wx),
-        fwind,
+        fwind: s.future_wind.map(|w| clamp(w, 0.0, 40.0)),
         sky: s.sky.unwrap_or_else(|| Sky::from_wx(wx, wind)),
-        future_sky: s
-            .future_sky
-            .or_else(|| s.future.map(|f| Sky::from_wx(f, fwind.unwrap_or(wind)))),
     }
 }
 
@@ -298,15 +292,13 @@ impl WorldState {
         }
     }
 
-    /// The inputs as this world draws them: a twelve-sky world takes `wx` from its sky.
+    /// The inputs as this world draws them: a twelve-sky world takes `wx` from its sky and has
+    /// no +3 h band.
     pub fn opts(&self, o: &WorldOpts) -> WorldOpts {
         let mut o = *o;
         if self.world.all_skies() {
-            // A hail shower inside a storm stays a storm.
-            if !(o.sky == Sky::Hail && o.wx == Wx::Storm) {
-                o.wx = o.sky.wx();
-            }
-            o.fx = o.future_sky.map(Sky::wx).filter(|f| *f != o.wx);
+            o.wx = o.sky.wx();
+            o.fx = None;
         }
         o
     }
@@ -383,8 +375,6 @@ pub fn world_frame(
         let mut o2 = *o;
         o2.wx = fx;
         o2.fx = None;
-        o2.sky = o.future_sky.unwrap_or(o.sky);
-        o2.future_sky = None;
         if let Some(fw) = o.fwind {
             o2.wind = fw;
         }
@@ -493,7 +483,6 @@ mod tests {
             };
             let skied = WorldIn {
                 sky: Some(Sky::Hail),
-                future_sky: Some(Sky::Fog),
                 ..base
             };
             let (mut a, mut b) = (WorldState::new(id), WorldState::new(id));
@@ -508,7 +497,7 @@ mod tests {
         let seen = Seen::default();
         let mut st = WorldState {
             world: Box::new(All(seen.clone())),
-            fut: Some(Box::new(All(seen.clone()))),
+            fut: None,
             ev: None,
             futbuf: vec![0; W * H * 3],
         };
@@ -516,38 +505,31 @@ mod tests {
             seen.lock().unwrap().clear();
             frames(&mut st, &s);
             let v = seen.lock().unwrap();
-            v[v.len() - 2..].to_vec()
+            assert_eq!(v.len(), 3, "one draw per frame: no +3 h band");
+            v[2]
         };
-        // Given sky and future sky; the second draw is the future blend.
         let got = run(WorldIn {
             wx: Some(Wx::Cloudy),
             sky: Some(Sky::Partly),
-            future_sky: Some(Sky::Downpour),
+            future: Some(Wx::Rain),
             ..WorldIn::default()
         });
-        assert_eq!(
-            got,
-            [
-                (Wx::Clear, Sky::Partly, Some(Wx::Rain)),
-                (Wx::Rain, Sky::Downpour, None)
-            ]
-        );
+        assert_eq!(got, (Wx::Clear, Sky::Partly, None));
         // Missing sky is filled from wx and wind.
         let got = run(WorldIn {
             wx: Some(Wx::Clear),
             wind: Some(25.0),
-            future: Some(Wx::Snow),
             ..WorldIn::default()
         });
-        assert_eq!(got[0], (Wx::Clear, Sky::Windy, Some(Wx::Snow)));
-        assert_eq!(got[1], (Wx::Snow, Sky::Snow, None));
-        // A hail shower during a storm leaves wx alone.
+        assert_eq!(got, (Wx::Clear, Sky::Windy, None));
+        // A hail shower during a storm draws as rain.
         let got = run(WorldIn {
             wx: Some(Wx::Storm),
             sky: Some(Sky::Hail),
             ..WorldIn::default()
         });
-        assert_eq!(got[1], (Wx::Storm, Sky::Hail, None));
+        assert_eq!(got, (Wx::Rain, Sky::Hail, None));
+        assert!(st.fut.is_none());
         assert_eq!(st.floor_cap(), 0.0);
     }
 }

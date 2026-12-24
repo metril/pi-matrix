@@ -142,7 +142,7 @@ trait World { fn id(&self)->WorldId; fn init(rng)->State;
 - REF `WORLD_IDS1`: skyline, lakeside, coast, forest, desert, snowvillage, harbor, farm, orbit, reef.
 - REF `WORLD_IDS2`: tide, coral, weave, flow, lamp, alpine, rail, terrace, marsh, aurora.
 
-**Twelve skies.** `Sky` is `clear|partly|windy|cloudy|fog|rain|downpour|hail|sleet|snow|lightning|storm`. A world says whether it draws all twelve (`World::all_skies`, default no; the 20 worlds below do not and ignore the sky). For one that does, `wx` is the sky reduced to five states (partly, windy → clear; fog → cloudy; downpour, hail → rain; sleet → snow; lightning → storm), except that a hail shower in a storm keeps `storm`. A missing sky is filled from `wx` (clear with wind ≥ 20 mph is windy). A world may also cap the brightness floor for its frame (`World::floor_cap`, 0..1, default 1; the app uses the lower of the two), so a space scene can keep true black.
+**Twelve skies.** `Sky` is `clear|partly|windy|cloudy|fog|rain|downpour|hail|sleet|snow|lightning|storm`. A world says whether it draws all twelve (`World::all_skies`, default no; the 20 worlds below do not and ignore the sky). For one that does, `wx` is the sky reduced to five states (partly, windy → clear; fog → cloudy; downpour, hail → rain; sleet → snow; lightning → storm), and it gets no +3 h band. A missing sky is filled from `wx` (clear with wind ≥ 20 mph is windy). A world may also cap the brightness floor for its frame (`World::floor_cap`, 0..1, default 1; the app uses the lower of the two), so a space scene can keep true black.
 
 **Future band.**
 - `future` defaults to the current weather.
@@ -301,8 +301,8 @@ Rules:
 | lightning-rainy, exceptional | storm |
 
 - **Windy:** wind ≥ 20 mph also turns clear, partly or cloudy into windy; it ends below 16 mph.
-- **Hail shower:** while the sky is storm, a 45–75 s hail shower comes on average every 25 minutes of storm. A display pause freezes it. `wx` stays storm and `/lw/state` does not report it.
-- `derived.sky` carries the sky (null when unknown). `derived.future_sky` uses the same table on the +3 h hour, without hysteresis.
+- **Hail shower:** while the sky is storm, a 45–75 s hail shower comes on average every 25 minutes of storm. A display pause freezes it. The pushed data and `/lw/state` stay storm; only the sky a world is given changes.
+- `derived.sky` carries the sky (null when unknown).
 
 - **Haze:** 0 below 12 µg/m³, then rises linearly to 0.5 at 35 µg/m³ and 1.0 at 75 µg/m³.
 - **tod** from sun elevation: day above 6°, dusk −6°..6°, night below −6°.

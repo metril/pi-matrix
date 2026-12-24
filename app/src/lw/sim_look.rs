@@ -80,7 +80,7 @@ fn clock_cfg(v: &Value) -> ClockCfg {
 }
 
 /// State JSON (REF scenario `state` shape plus the extras below) to scene input.
-/// weather: tod, wx, wind, haze, lights, future, futureWind, sky, futureSky, clock{h12,seconds,lead0,colon}.
+/// weather: tod, wx, wind, haze, lights, future, futureWind, sky, clock{h12,seconds,lead0,colon}.
 /// night: hh, mm, ss (default REF mock). washer: program, elapsed, known, done, done_t, or `raw`
 /// {program,state,elapsed_s,total_min,remaining_min,tod_min} through `WasherSm`.
 pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, String> {
@@ -119,7 +119,6 @@ pub fn input_from_state(scene: &str, v: &Value, t: f64) -> Result<SceneInput, St
                 future: opt(v, "future", parse_wx)?,
                 future_wind: v["futureWind"].as_f64(),
                 sky: opt(v, "sky", parse_sky)?,
-                future_sky: opt(v, "futureSky", parse_sky)?,
             },
             clock: clock_cfg(v),
             ov: None,

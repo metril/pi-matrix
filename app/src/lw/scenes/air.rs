@@ -160,7 +160,6 @@ pub fn render(cv: &mut Canvas, t: f64, v: &AirView, st: &mut WState, c: &mut Fra
         fx: None,
         fwind: None,
         sky: Sky::Clear,
-        future_sky: None,
     };
     let d = DrawOpts {
         body: true,

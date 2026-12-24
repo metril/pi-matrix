@@ -604,8 +604,6 @@ pub struct WxDerived {
     /// `clear|partly|windy|cloudy|fog|rain|downpour|hail|sleet|snow|lightning|storm`; null when
     /// the condition is missing or unknown.
     pub sky: Option<String>,
-    /// The sky of the `future` hour.
-    pub future_sky: Option<String>,
     pub temp_c: Option<f64>,
     pub hi_lo_c: Option<[f64; 2]>,
     /// `RAIN 3PM` or the condition word.
@@ -763,14 +761,13 @@ pub fn derive_weather(
         .condition
         .as_deref()
         .and_then(|c| sky_of(c, w.wind_mph, w.precip_mm_h, w.visibility_km, None));
-    let hours: Vec<(i64, Wx, Option<f64>, Sky)> = w
+    let hours: Vec<(i64, Wx, Option<f64>)> = w
         .hourly
         .iter()
         .filter_map(|h| {
             let t = parse_rfc3339(&h.t)?;
             let (wx, _) = map_condition(h.condition.as_deref()?)?;
-            let sky = sky_of(h.condition.as_deref()?, h.wind_mph, None, None, None)?;
-            Some((t, wx, h.wind_mph, sky))
+            Some((t, wx, h.wind_mph))
         })
         .collect();
     let want = now + 3 * 3600;
@@ -796,7 +793,6 @@ pub fn derive_weather(
         future: fut.map(|f| wx_name(f.1).into()),
         future_wind_mph: fut.and_then(|f| f.2),
         sky: sky.map(|k| k.name().into()),
-        future_sky: fut.map(|f| f.3.name().into()),
         temp_c: w.temp_c,
         hi_lo_c: w.today.and_then(|t| Some([t.hi_c?, t.lo_c?])),
         caption,
@@ -1332,10 +1328,6 @@ impl LwData {
                 .as_ref()
                 .and_then(|d| d.sky.as_deref())
                 .and_then(Sky::parse),
-            future_sky: d
-                .as_ref()
-                .and_then(|d| d.future_sky.as_deref())
-                .and_then(Sky::parse),
         }
     }
 
@@ -1619,7 +1611,7 @@ mod tests {
         let push = |d: &mut LwData, at: Instant, wind: f64| {
             let w = LwWeather {
                 wind_mph: Some(wind),
-                ..wx("sunny", vec![hr(3, "partlycloudy")])
+                ..wx("sunny", vec![])
             };
             let s = LwSnapshot {
                 weather: Some(Some(w)),
@@ -1631,7 +1623,6 @@ mod tests {
         assert_eq!(push(&mut d, t0, 17.0).sky, Some(Sky::Clear));
         let w = push(&mut d, t0, 22.0);
         assert_eq!((w.sky, w.wx), (Some(Sky::Windy), Some(Wx::Clear)));
-        assert_eq!(w.future_sky, Some(Sky::Partly));
         assert_eq!(push(&mut d, t0, 17.0).sky, Some(Sky::Windy));
         assert_eq!(
             d.derived(t0, T0 as f64).unwrap().sky.as_deref(),

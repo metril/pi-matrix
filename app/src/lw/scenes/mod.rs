@@ -259,3 +259,49 @@ pub fn render_frame_tone(
     }
     sc.strip(cv)
 }
+
+#[cfg(test)]
+mod floor_cap_tests {
+    use super::*;
+
+    struct Capped(f64);
+    impl Scene for Capped {
+        fn id(&self) -> &'static str {
+            "capped"
+        }
+        fn flags(&self) -> SceneFlags {
+            SceneFlags::default()
+        }
+        fn draw(&mut self, cv: &mut Canvas, _c: &mut FrameCtx) {
+            cv.px(1.0, 0.0, [60; 3], 1.0);
+        }
+        fn floor_cap(&self) -> f64 {
+            self.0
+        }
+        fn strip(&self, _cv: &Canvas) -> Vec<Rgb> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn floor_cap_zero_keeps_black_and_dark_pixels() {
+        let frame = |cap: f64| {
+            let (mut ev, mut amb) = (crate::lw::rng::Seq::new(1), crate::lw::rng::Seq::new(2));
+            let mut c = FrameCtx {
+                t: 0.0,
+                dt: 0.05,
+                ev: &mut ev,
+                amb: &mut amb,
+                synced: true,
+            };
+            let mut cv = Canvas::new();
+            let mut memo = FloorMemo::new();
+            render_frame(&mut Capped(cap), &mut cv, &mut c, 0.5, 1.0, 0.0, &mut memo);
+            (cv.getpx(0.0, 0.0), cv.getpx(1.0, 0.0))
+        };
+        assert_eq!(frame(0.0), ([0; 3], [60; 3]));
+        let (black, dark) = frame(1.0);
+        assert_eq!(black, [0; 3]);
+        assert!(dark[0] > 60, "the floor lifts it without the cap");
+    }
+}

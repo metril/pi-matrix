@@ -123,7 +123,6 @@ impl Scene for Almanac {
             fx: None,
             fwind: None,
             sky: Sky::Clear,
-            future_sky: None,
         };
         let d = DrawOpts {
             body: false,

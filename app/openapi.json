@@ -9338,13 +9338,6 @@
             ],
             "description": "Forecast hour nearest now+3 h; null when none is within 90 minutes."
           },
-          "future_sky": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The sky of the `future` hour."
-          },
           "future_wind_mph": {
             "type": [
               "number",

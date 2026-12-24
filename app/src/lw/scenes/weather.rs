@@ -300,11 +300,11 @@ impl Scene for Weather {
         let o = self.st.opts(&wnorm(&s));
         let wc = world_ctx(&self.ctx);
         world_frame(cv, c.t, c.dt, &mut self.st, &wc, &o, c.ev, c.amb);
-        // A twelve-sky world decides its own future band, so `+3H` follows it.
+        // A twelve-sky world has no future band, so no `+3H` either.
         let ov = self.ctx.ov.as_ref().map(|v| {
             let mut v = Cow::Borrowed(v);
-            if self.st.world.all_skies() && v.future != o.fx.is_some() {
-                v.to_mut().future = o.fx.is_some();
+            if self.st.world.all_skies() && v.future {
+                v.to_mut().future = false;
             }
             v
         });

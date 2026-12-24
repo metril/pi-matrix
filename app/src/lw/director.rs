@@ -1683,6 +1683,40 @@ mod tests {
     }
 
     #[test]
+    fn storm_hail_reaches_the_world_and_pause_holds_it() {
+        use crate::lw::data::{LwSnapshot, LwWeather};
+        let t0 = Instant::now();
+        let snap = LwSnapshot {
+            weather: Some(Some(LwWeather {
+                condition: Some("lightning-rainy".into()),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let mut i = with_data(&snap, t0);
+        let mut d = Director::new();
+        d.hail.wait = Some(0.2);
+        let mut k = 0;
+        let mut step = |d: &mut Director, i: &LwInputs| {
+            k += 1;
+            let t = t0 + Duration::from_millis(100 * k);
+            run(d, t, wall(12, 0), i, &AUTO);
+            d.weather.ctx.world.sky
+        };
+        assert_eq!(step(&mut d, &i), Some(Sky::Storm));
+        assert!((0..5).any(|_| step(&mut d, &i) == Some(Sky::Hail)));
+        // Less than two frames left: only the pause keeps it going.
+        d.hail.left = 0.15;
+        i.paused = true;
+        for _ in 0..5 {
+            assert_eq!(step(&mut d, &i), Some(Sky::Hail));
+        }
+        i.paused = false;
+        step(&mut d, &i);
+        assert_eq!(step(&mut d, &i), Some(Sky::Storm));
+    }
+
+    #[test]
     fn pause_holds_scene_loop_position_and_world() {
         use crate::models::LwRotationMode;
         let m = LwMode::Playlist(LwPlaylist::Home);

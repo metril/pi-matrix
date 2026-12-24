@@ -3574,8 +3574,6 @@ export interface components {
             caption?: string | null;
             /** @description Forecast hour nearest now+3 h; null when none is within 90 minutes. */
             future?: string | null;
-            /** @description The sky of the `future` hour. */
-            future_sky?: string | null;
             /** Format: double */
             future_wind_mph?: number | null;
             /**
