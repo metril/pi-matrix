@@ -136,11 +136,13 @@ trait World { fn id(&self)->WorldId; fn init(rng)->State;
   fn draw(&self, st:&mut State, q:&WorldCtx, vp:Viewport, cv:&mut Canvas);
   fn events(&self)->&'static [EventDef]; fn strip(&self, cv:&Canvas)->[[u8;3];46] /* default sampleRows(38,44) */ }
 ```
-`WorldCtx = { el_deg, tod: day|dusk|night, wx: clear|cloudy|rain|snow|storm, wind_mph, haze 0..1, lights_on, future:{wx,wind,haze}, sun_xy, moon{phase,xy}, season, t, dt }`
+`WorldCtx = { el_deg, tod: day|dusk|night, wx: clear|cloudy|rain|snow|storm, sky (twelve scenes, §5), wind_mph, haze 0..1, lights_on, future:{wx,wind,haze}, sun_xy, moon{phase,xy}, season, t, dt }`
 
 **The 20 worlds**, one file each, ported from REF `worlds[id]`. `init` sets ambient phase offsets from the RNG.
 - REF `WORLD_IDS1`: skyline, lakeside, coast, forest, desert, snowvillage, harbor, farm, orbit, reef.
 - REF `WORLD_IDS2`: tide, coral, weave, flow, lamp, alpine, rail, terrace, marsh, aurora.
+
+**Twelve skies.** `Sky` is `clear|partly|windy|cloudy|fog|rain|downpour|hail|sleet|snow|lightning|storm`. A world says whether it draws all twelve (`World::all_skies`, default no; the 20 worlds below do not and ignore the sky). For one that does, `wx` is the sky reduced to five states (partly, windy → clear; fog → cloudy; downpour, hail → rain; sleet → snow; lightning → storm), and it gets no +3 h band. A missing sky is filled from `wx` (clear with wind ≥ 20 mph is windy). A world may also cap the brightness floor for its frame (`World::floor_cap`, 0..1, default 1; the app uses the lower of the two), so a space scene can keep true black.
 
 **Future band.**
 - `future` defaults to the current weather.
@@ -252,6 +254,7 @@ Rules:
  "site": {"lat": 41.76, "lon": -72.6},
  "lights_on": true, "night_force": false,
  "weather": {"condition": "rainy", "temp_c": 12.4, "wind_mph": 9, "wind_bearing": 220,
+   "precip_mm_h": 2.4, "visibility_km": 16,
    "today": {"hi_c": 17, "lo_c": 9}, "tomorrow": {"condition": "sunny", "hi_c": 14},
    "hourly": [{"t": "...", "condition": "cloudy", "temp_c": 13, "wind_mph": 7, "precip_prob": 40}]},
  "air": {"indoor_pm25": 8, "outdoor_pm25": 14, "fan_pct": 66, "preset": "Smart", "filter_pct": 23},
@@ -282,6 +285,24 @@ Rules:
 | rainy, pouring, hail | rain |
 | snowy, snowy-rainy | snow |
 | lightning, lightning-rainy, exceptional | storm |
+
+`precip_mm_h` (current rain rate) and `visibility_km` are optional; `unknown` and `unavailable` read as absent.
+
+| HA condition | sky |
+|---|---|
+| sunny, clear-night | clear |
+| partlycloudy | partly |
+| cloudy | cloudy |
+| windy, windy-variant | windy |
+| fog | fog at visibility ≤ 1.0 km or unknown (stays up to 1.5 km), otherwise cloudy |
+| rainy | rain; downpour at ≥ 7.6 mm/h (stays down to 6.0) |
+| pouring / hail / snowy / snowy-rainy | downpour / hail / snow / sleet |
+| lightning | lightning when `precip_mm_h` is known to be 0, otherwise storm |
+| lightning-rainy, exceptional | storm |
+
+- **Windy:** wind ≥ 20 mph also turns clear, partly or cloudy into windy; it ends below 16 mph.
+- **Hail shower:** while the sky is storm, a 45–75 s hail shower comes on average every 25 minutes of storm. A display pause freezes it. The pushed data and `/lw/state` stay storm; only the sky a world is given changes.
+- `derived.sky` carries the sky (null when unknown).
 
 - **Haze:** 0 below 12 µg/m³, then rises linearly to 0.5 at 35 µg/m³ and 1.0 at 75 µg/m³.
 - **tod** from sun elevation: day above 6°, dusk −6°..6°, night below −6°.
@@ -385,7 +406,7 @@ GET /lw/time -> {"synced": true, "source": "ntp|ptp|none", "state": "ok|unsynced
 - `clock{h12,seconds,lead0,colon}`
 - `time{primary[≤4], backup[≤8], dhcp_backups=true}`: seeded time1 / time2–4.google.com (see §7)
 - `temp_unit: auto|c|f` (default auto: follows HA's unit system, re-pushed on change; `/lw/state` carries `units{temp}`)
-- `rotation{mode,fixed_world,pool[],seasons{}}`: modes fixed (default, `skyline`), daily_shuffle, pool, seasons. Omitted from settings.json while default; `GET/PUT /lw/settings` always return it. Rotation progress is RAM-only.
+- `rotation{mode,fixed_world,pool[],seasons{}}`: modes fixed (default, `skyline`), daily_shuffle, pool, seasons. Each list holds at most as many ids as there are known worlds. Omitted from settings.json while default; `GET/PUT /lw/settings` always return it. Rotation progress is RAM-only.
 - `night{enabled=true,start,end,brightness_pct=15}`: `enabled=false` never enters Night on its own; an explicit night force still works. Exposed as a web toggle and an HA switch.
 - `gallery{palette: fixed|adaptive, dither: bayer|fs}`: since v0.1.35 it also holds the photo look (presets `natural` and others), tone map, tone curve, fine-tuning, feature downscale and blue-noise dither. The Natural look uses the Hable tone curve (v0.1.43). Photo look presets and the Living Window gap controls arrived in v0.1.42.
 - `images{allowed_hosts[]}`
@@ -451,7 +472,7 @@ Each milestone shipped on its own. Living Window stays behind `lw.enabled=false`
 
 - **M1: offline simulator and core. Shipped, v0.1.16.**
   - `lw/gfx`, fonts, colour (lint + floor), `rng.rs`, the skyline world, S1 overlay, S14 Night, S4 Washer (all states via injected data), the Fonts scene.
-  - `lw-sim render --scene … --world … --state s.json --t 5 --zoom 8 [--look raw|led] [--gif] --out x.png`, plus `lw-sim sheet`.
+  - `lw-sim render --scene … --world … [--sky …] --state s.json --t 5 --zoom 8 [--look raw|led] [--gif] --out x.png`, plus `lw-sim sheet`.
   - The parity harness (§12).
   - No runtime change.
 - **M2: on the panel. Shipped, v0.1.16.**

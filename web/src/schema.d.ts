@@ -2025,7 +2025,7 @@ export interface components {
             /** @default fixed */
             mode: components["schemas"]["LwRotationMode"];
             /**
-             * @description World ids used by `daily_shuffle` and `random_loop` (1-20, default all).
+             * @description World ids used by `daily_shuffle` and `random_loop` (at least one, default all).
              * @default [
              *       "skyline",
              *       "lakeside",
@@ -2088,7 +2088,7 @@ export interface components {
          * @enum {string}
          */
         LwRotationMode: "fixed" | "daily_shuffle" | "season" | "random_loop";
-        /** @description World lists for `season` mode (each 1-20 world ids). */
+        /** @description World lists for `season` mode (each at least one world id, at most every known world). */
         LwSeasons: {
             /**
              * @default [
@@ -2661,6 +2661,12 @@ export interface components {
             hourly: components["schemas"]["LwHourly"][];
             /**
              * Format: double
+             * @description Current rain rate, mm/h.
+             * @default null
+             */
+            precip_mm_h: number | null;
+            /**
+             * Format: double
              * @default null
              */
             temp_c: number | null;
@@ -2668,6 +2674,12 @@ export interface components {
             today: components["schemas"]["LwToday"] | null;
             /** @default null */
             tomorrow: components["schemas"]["LwTomorrow"] | null;
+            /**
+             * Format: double
+             * @description Current visibility, km.
+             * @default null
+             */
+            visibility_km: number | null;
             /**
              * Format: double
              * @default null
@@ -3570,6 +3582,11 @@ export interface components {
              */
             haze: number;
             hi_lo_c?: number[] | null;
+            /**
+             * @description `clear|partly|windy|cloudy|fog|rain|downpour|hail|sleet|snow|lightning|storm`; null when
+             *     the condition is missing or unknown.
+             */
+            sky?: string | null;
             /** Format: double */
             temp_c?: number | null;
             /** Format: double */

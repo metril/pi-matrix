@@ -3,11 +3,11 @@
 use image::codecs::gif::{GifEncoder, Repeat};
 use image::{Delay, Frame};
 use pi_matrix::lw::sim_look::{
-    input_from_state, led_look, raw_look, registry_id, sheet, still_from_start, Run,
+    input_from_state, led_look, parse_sky, raw_look, registry_id, sheet, still_from_start, Run,
 };
 use std::path::PathBuf;
 
-const USAGE: &str = "usage:\n  lw-sim render --scene <id> [--world skyline] [--state s.json] [--t 5] [--zoom 8] [--look raw|led] [--gif --frames N] [--seed N] [--floor L --boost B --spread S] [--tone-f F --gamma G] --out x.png\n  lw-sim sheet [--diff] [--zoom 3] --out sheet.png\n  lw-sim bench [--scene <label>] [--frames 3000]\n  lw-sim bench --world <id|all> [--tod day|dusk|night] [--wx clear|cloudy|rain|snow|storm] [--future] [--frames 3000]";
+const USAGE: &str = "usage:\n  lw-sim render --scene <id> [--world skyline] [--state s.json] [--t 5] [--zoom 8] [--sky S] [--look raw|led] [--gif --frames N] [--seed N] [--floor L --boost B --spread S] [--tone-f F --gamma G] --out x.png\n  lw-sim sheet [--diff] [--zoom 3] --out sheet.png\n  lw-sim bench [--scene <label>] [--frames 3000]\n  lw-sim bench --world <id|all> [--tod day|dusk|night] [--wx clear|cloudy|rain|snow|storm] [--sky clear|partly|windy|cloudy|fog|rain|downpour|hail|sleet|snow|lightning|storm] [--future] [--frames 3000]";
 
 struct Args(Vec<String>);
 
@@ -53,12 +53,19 @@ fn run() -> Result<(), String> {
             } else {
                 String::new()
             };
+            let sky = a.val("--sky").map(parse_sky).transpose()?;
+            let (tag, sky) = sky.map_or_else(Default::default, |k| {
+                (
+                    format!("-{}", k.name()),
+                    format!(r#","sky":"{}""#, k.name()),
+                )
+            });
             for id in ids {
                 let label = format!(
-                    "{id}:{tod}-{wx}{}",
+                    "{id}:{tod}-{wx}{tag}{}",
                     if fut.is_empty() { "" } else { "+fut" }
                 );
-                let state = format!(r#"{{"world":"{id}","tod":"{tod}","wx":"{wx}"{fut}}}"#);
+                let state = format!(r#"{{"world":"{id}","tod":"{tod}","wx":"{wx}"{sky}{fut}}}"#);
                 match pi_matrix::lw::sim_look::bench_world(id, &state, frames) {
                     Ok((p50, p99)) => println!("{label:<22} {p50:>9} {p99:>9}"),
                     Err(e) => println!("{label:<22} skipped: {e}"),
@@ -102,6 +109,9 @@ fn run() -> Result<(), String> {
                     return Err(format!("unknown world {w}"));
                 }
                 o.entry("world").or_insert(w.into());
+            }
+            if let (Some(k), Some(o)) = (a.val("--sky"), st.as_object_mut()) {
+                o.insert("sky".into(), parse_sky(k)?.name().into());
             }
             let seed: u32 = a.num("--seed", 1)?;
             let mut run = if let Some(card) = scene.strip_prefix("card:") {

@@ -24,7 +24,8 @@ use super::scenes::weather::{Weather, WeatherCtx};
 use super::scenes::{self, render_frame_tone, FrameCtx, Scene, SceneInput};
 use super::scenes::{air::AirView, energy::EnergyView};
 use super::sched::{self, P1Kind, Plan, Sched};
-use super::world::{world_events, Tod, WORLD_IDS};
+use super::sky::HailShower;
+use super::world::{world_events, Sky, Tod, WORLD_IDS};
 use super::{testcards, LwControl, LwInputs, LwMode, LwOut, LwPlaylist, LwStatus, Wall};
 use crate::models::{LwClock, LwColon, LwRotation};
 use crate::render::{Frame, STRIP_LEDS};
@@ -135,6 +136,7 @@ pub struct Director {
     memo: FloorMemo,
     lux_smooth: LuxSmooth,
     weather: Weather,
+    hail: HailShower,
     alm: Option<(u64, Box<dyn Scene>)>,
     alm_supported: bool,
     /// Scene clock, advanced by clamped real dt.
@@ -422,6 +424,7 @@ impl Director {
             memo: FloorMemo::new(),
             lux_smooth: LuxSmooth::default(),
             weather: Weather::new(WeatherCtx::default()),
+            hail: HailShower::default(),
             alm: None,
             alm_supported: scenes::make("almanac", SceneInput::Almanac(AlmanacView::reference()))
                 .is_some(),
@@ -573,7 +576,7 @@ impl Director {
         mode: &LwMode,
         out: &mut Frame,
     ) -> LwOut {
-        let (wctx, aview, nclock) = scene_inputs(inputs, &wall, now);
+        let (mut wctx, aview, nclock) = scene_inputs(inputs, &wall, now);
         let alm_ok = self.alm_supported && aview.is_some();
         let ctl = self.apply_control(inputs, now, &wall, alm_ok);
         if let Some(c) = &self.cache {
@@ -599,6 +602,10 @@ impl Director {
         }
         self.last_now = Some(now);
         self.t += dt;
+        let storm = wctx.world.sky == Some(Sky::Storm);
+        if self.hail.step(dt, storm, inputs.paused, &mut self.ev) {
+            wctx.world.sky = Some(Sky::Hail);
+        }
         if self.seen_rev != Some(inputs.rev) {
             self.seen_rev = Some(inputs.rev);
             if self.rot_cfg.as_ref() != Some(&inputs.settings.rotation) {
@@ -1074,6 +1081,9 @@ impl Scene for Over<'_> {
     }
     fn flags(&self) -> scenes::SceneFlags {
         self.base.flags()
+    }
+    fn floor_cap(&self) -> f64 {
+        self.base.floor_cap()
     }
     fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
         self.base.draw(cv, c);
@@ -1670,6 +1680,40 @@ mod tests {
             step(&mut d, 5, None, None);
         }
         assert!(d.status().event.is_some(), "random trigger starts an event");
+    }
+
+    #[test]
+    fn storm_hail_reaches_the_world_and_pause_holds_it() {
+        use crate::lw::data::{LwSnapshot, LwWeather};
+        let t0 = Instant::now();
+        let snap = LwSnapshot {
+            weather: Some(Some(LwWeather {
+                condition: Some("lightning-rainy".into()),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let mut i = with_data(&snap, t0);
+        let mut d = Director::new();
+        d.hail.wait = Some(0.2);
+        let mut k = 0;
+        let mut step = |d: &mut Director, i: &LwInputs| {
+            k += 1;
+            let t = t0 + Duration::from_millis(100 * k);
+            run(d, t, wall(12, 0), i, &AUTO);
+            d.weather.ctx.world.sky
+        };
+        assert_eq!(step(&mut d, &i), Some(Sky::Storm));
+        assert!((0..5).any(|_| step(&mut d, &i) == Some(Sky::Hail)));
+        // Less than two frames left: only the pause keeps it going.
+        d.hail.left = 0.15;
+        i.paused = true;
+        for _ in 0..5 {
+            assert_eq!(step(&mut d, &i), Some(Sky::Hail));
+        }
+        i.paused = false;
+        step(&mut d, &i);
+        assert_eq!(step(&mut d, &i), Some(Sky::Storm));
     }
 
     #[test]

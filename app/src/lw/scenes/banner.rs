@@ -177,6 +177,9 @@ impl Scene for BannerScene {
     fn flags(&self) -> SceneFlags {
         SceneFlags::default()
     }
+    fn floor_cap(&self) -> f64 {
+        self.base.floor_cap()
+    }
     fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
         self.base.draw(cv, c);
         cv.dim_all(0.55);

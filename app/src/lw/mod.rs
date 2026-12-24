@@ -17,6 +17,7 @@ pub mod scenes;
 pub mod sched;
 #[cfg(feature = "sim")]
 pub mod sim_look;
+pub mod sky;
 pub mod testcards;
 pub mod time;
 pub use pi_matrix_worlds::{events, m, rng, world};
