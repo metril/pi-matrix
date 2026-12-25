@@ -246,7 +246,7 @@ Rules:
 
 | Method / path | Purpose |
 |---|---|
-| `PUT /lw/state` | Full snapshot. HA sends it on connect, on a `boot_id` change, and every 15 min. |
+| `PUT /lw/state` | Full snapshot. HA sends it on connect, on a `boot_id` change (new on every start of the app), and every 15 min. |
 | `PATCH /lw/state` | Merge per block: a present block replaces the stored one; `null` clears it. Returns `{rev}`. |
 | `GET /lw/state` | The raw blocks plus `derived`: wx, future, haze, ephem, washer state, active P0/P1, world and scene, block ages. |
 | `PUT /lw/images/{slot}` | Raw image bytes, ≤4 MiB. Slots: `now_playing`, `gallery`, `printer`. RAM only. |
