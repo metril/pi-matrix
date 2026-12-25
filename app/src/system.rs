@@ -535,6 +535,14 @@ pub(crate) fn write_ssh_keys(keys: Option<&str>, p: &OsPaths) -> Result<(), Stri
     }
 }
 
+/// Root side of reading the keys back: the app user cannot enter the `ssh` dir.
+pub(crate) fn read_ssh_keys(p: &OsPaths) -> Result<String, String> {
+    match fs::read_to_string(p.state.join("ssh/authorized_keys")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        r => r.map_err(|e| io_err("authorized_keys", e)),
+    }
+}
+
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq)]
 pub struct SetupAp {
     pub ssid: String,
@@ -570,13 +578,14 @@ pub struct SshStatus {
     pub keys: Vec<SshKeyInfo>,
 }
 
-/// Installed authorized keys (no key material beyond the fingerprint).
-pub fn ssh_status(p: &OsPaths) -> SshStatus {
+/// Installed authorized keys (no key material beyond the fingerprint). Only root can read them,
+/// so they come from the helper.
+pub fn ssh_status(p: &OsPaths, ops: &dyn SystemOps) -> Result<SshStatus, String> {
     use base64::{
         engine::general_purpose::STANDARD, engine::general_purpose::STANDARD_NO_PAD, Engine,
     };
     use sha2::{Digest, Sha256};
-    let text = fs::read_to_string(p.state.join("ssh/authorized_keys")).unwrap_or_default();
+    let text = ops.privileged(&crate::helper::Req::SshKeysRead, p)?;
     let keys: Vec<SshKeyInfo> = text
         .lines()
         .filter_map(|l| {
@@ -590,10 +599,10 @@ pub fn ssh_status(p: &OsPaths) -> SshStatus {
             })
         })
         .collect();
-    SshStatus {
+    Ok(SshStatus {
         enabled: !keys.is_empty(),
         keys,
-    }
+    })
 }
 
 #[derive(Serialize, ToSchema, Clone, Copy, Debug, PartialEq)]

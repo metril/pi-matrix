@@ -1,4 +1,4 @@
-export type Ctx = 'pair-start' | 'pair' | 'setup' | 'delete' | 'page' | 'notify' | 'update' | 'media' | 'restore' | 'generic';
+export type Ctx = 'pair-start' | 'pair' | 'setup' | 'delete' | 'page' | 'notify' | 'update' | 'media' | 'restore' | 'ssh' | 'ssh-load' | 'generic';
 type Extra = { referrers?: string[] };
 
 export function referrerText(refs: string[], names: Record<string, string>): string[] {
@@ -24,6 +24,9 @@ export function errorText(ctx: Ctx, status: number | 'network', unit: string, ex
     case 'restore:422': return "That file isn't a pi-matrix backup. Nothing was changed.";
     case 'restore:429': return 'A backup or restore is already running.';
     case 'restore:507': return `The backup doesn't fit ${unit}'s storage limits.`;
+    case 'ssh:503': return `${unit} can't do this right now (helper unavailable). Try again in a minute.`;
+    case 'ssh-load:503':
+    case 'ssh-load:500': return `Couldn't read the SSH status from ${unit}. Reload the page to try again.`;
     case 'update:503': return "Updates aren't available on this system (development image).";
     case 'pair-start:429': return 'Too many attempts. Try again in a minute.';
     case 'pair:403': return "That code doesn't match, or it expired. Check the panels and try again.";

@@ -1130,6 +1130,7 @@ async fn privileged_endpoints_are_503_without_the_helper() {
     for (m, p) in [
         (reqwest::Method::POST, "/system/reboot"),
         (reqwest::Method::POST, "/system/shutdown"),
+        (reqwest::Method::GET, "/system/ssh-key"),
         (reqwest::Method::DELETE, "/system/ssh-key"),
     ] {
         let r = s

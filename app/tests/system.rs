@@ -869,7 +869,7 @@ fn network_status_ops_fail_is_none() {
 #[test]
 fn ssh_status_lists_fingerprints() {
     let (_d, p) = paths();
-    let s = ssh_status(&p);
+    let s = ssh_status(&p, &FakeOps::default()).unwrap();
     assert!(!s.enabled && s.keys.is_empty());
     set_ssh_keys(
         Some(&format!("{ED_KEY}\n{RSA_KEY}\n")),
@@ -877,7 +877,7 @@ fn ssh_status_lists_fingerprints() {
         &FakeOps::default(),
     )
     .unwrap();
-    let s = ssh_status(&p);
+    let s = ssh_status(&p, &FakeOps::default()).unwrap();
     assert!(s.enabled);
     assert_eq!(s.keys.len(), 2);
     assert_eq!(s.keys[0].kind, "ssh-ed25519");
@@ -890,8 +890,24 @@ fn ssh_status_lists_fingerprints() {
         "SHA256:dTl5vFJwux3msK3CV/FT+uPzObmSyQ5DQ+jtoqxCXrc"
     );
     set_ssh_keys(None, &p, &FakeOps::default()).unwrap();
-    let s = ssh_status(&p);
+    let s = ssh_status(&p, &FakeOps::default()).unwrap();
     assert!(!s.enabled && s.keys.is_empty());
+}
+
+#[test]
+fn ssh_status_asks_the_helper_and_reports_its_failure() {
+    struct NoHelper;
+    impl SystemOps for NoHelper {
+        fn run(&self, _: &[&str]) -> Result<(), String> {
+            Ok(())
+        }
+        fn privileged(&self, _: &pi_matrix::helper::Req, _: &OsPaths) -> Result<String, String> {
+            Err("helper unavailable".into())
+        }
+    }
+    let (_d, p) = paths();
+    set_ssh_keys(Some(ED_KEY), &p, &FakeOps::default()).unwrap();
+    assert!(ssh_status(&p, &NoHelper).is_err());
 }
 
 #[test]
