@@ -63,6 +63,9 @@ pub enum LwControl {
         hold_s: u32,
         /// Switch the world too (Weather and Almanac only); `None` keeps the current one.
         world: Option<String>,
+        /// Weather and time of day drawn for this hold only (Weather).
+        sky: Option<world::Sky>,
+        tod: Option<world::Tod>,
     },
     /// Fire a random event, or this one (event id of the current world).
     TriggerEvent {
@@ -88,6 +91,8 @@ pub struct LwInputs {
     pub paused: bool,
     /// Unix seconds a timed pause ends (reported as `events_paused_until`).
     pub paused_until: Option<i64>,
+    /// When the running `show` hold ends.
+    pub show_until: Option<Instant>,
 }
 
 /// Wall clock for one frame.

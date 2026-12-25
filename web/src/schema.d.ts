@@ -1338,6 +1338,8 @@ export interface components {
              */
             hold_s?: number | null;
             scene: string;
+            sky?: components["schemas"]["LwSky"] | null;
+            tod?: components["schemas"]["LwTod"] | null;
             /** @description Also switch to this world (weather and almanac scenes). */
             world?: string | null;
         } | {
@@ -2379,6 +2381,11 @@ export interface components {
             lon: number;
         };
         /**
+         * @description One of the twelve weathers a preview can ask for.
+         * @enum {string}
+         */
+        LwSky: "clear" | "partly" | "windy" | "cloudy" | "fog" | "rain" | "downpour" | "hail" | "sleet" | "snow" | "lightning" | "storm";
+        /**
          * @description Wire snapshot. Other blocks are accepted and ignored.
          *     PUT: absent blocks are cleared. PATCH: absent blocks are kept, `null` clears.
          */
@@ -2528,6 +2535,11 @@ export interface components {
              */
             ptp: components["schemas"]["LwPtp"];
         };
+        /**
+         * @description Time of day a preview can ask for.
+         * @enum {string}
+         */
+        LwTod: "day" | "dusk" | "night";
         LwToday: {
             /**
              * Format: double

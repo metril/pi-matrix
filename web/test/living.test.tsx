@@ -137,6 +137,7 @@ test('home loop rows, world picker and fold rows render', async () => {
   has(h, ['>Home loop<', 'Reorder Weather', 'when active', 'Weather duration', 'Ride, laundry and night take over automatically. Regular loop: 50 s.']);
   hasNot(h, ['Reorder Now Playing']);
   const w = r(<Worlds {...p(mk({ rotation: { mode: 'random_loop', fixed_world: 'a', pool: ['a'], seasons: {} } }))} worlds={[{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Beta' }] as never} />);
-  has(w, ['1</b> of 2 selected', 'Select all', 'None', 'type="checkbox"', 'Save', 'Reset to defaults']);
+  has(w, ['1</b> of 2 selected', 'Select all', 'None', 'aria-label="Search worlds"', 'aria-expanded="false"', 'Save', 'Reset to defaults', 'resets all settings']);
+  hasNot(w, ['type="checkbox"', 'wthumb']);
   hasNot(w, ['>default<']);
 });
