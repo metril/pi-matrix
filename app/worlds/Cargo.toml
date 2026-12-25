@@ -17,6 +17,13 @@ name = "pi_matrix_worlds"
 libm = "0.2"
 pi-matrix-worlds-kit = { path = "kit" }
 pi-matrix-worlds-cycled = { path = "styles/cycled" }
+pi-matrix-worlds-painted = { path = "styles/painted" }
+pi-matrix-worlds-inside = { path = "styles/inside" }
+pi-matrix-worlds-journeys = { path = "styles/journeys" }
+pi-matrix-worlds-papercut = { path = "styles/papercut" }
+pi-matrix-worlds-space = { path = "styles/space" }
+pi-matrix-worlds-tiny = { path = "styles/tiny" }
+pi-matrix-worlds-woodblock = { path = "styles/woodblock" }
 
 [dev-dependencies]
 pi-matrix-worlds-kit = { path = "kit", features = ["sim"] }

@@ -1,5 +1,5 @@
 //! `<world> check [-v] [--pair] [--warm]` reads JS frames from stdin (node/ref.mjs); `bench`; `trace <seed> <plan file>`.
-use crate::{gfx::canvas::Canvas, prof, rng::{Rand, Seq}, rt::{self, Core, Live}, world::{world_frame, wnorm, Factory, Sky, Tod, World, WorldCtx, WorldIn, WorldState}};
+use crate::{events::{ev_ok, EvQ}, gfx::canvas::Canvas, prof, rng::{Rand, Seq}, rt::{self, Core, Live}, world::{world_frame, wnorm, Factory, Sky, Tod, World, WorldCtx, WorldIn, WorldState}};
 use std::io::Read;
 const TOD: [(&str, Tod); 3] = [("day", Tod::Day), ("dusk", Tod::Dusk), ("night", Tod::Night)];
 pub const WIND: [f64; 12] = [7., 7., 28., 7., 3., 7., 12., 14., 12., 7., 14., 30.];
@@ -26,7 +26,13 @@ fn check<T: Core>(a: &[String]) {
     let has = |f: &str| a.iter().any(|x| x == f); let (pair, warm) = (has("--pair"), has("--warm"));
     let mut r = In(std::io::BufReader::with_capacity(1 << 20, std::io::stdin().lock())); let mut want = vec![0u8; 24576];
     let (mut frames, mut badf, mut over, mut badpx, mut maxd, mut maxpx, mut desync, mut wf, mut evb, mut evf) = (0, 0, 0, 0u64, 0i32, 0, 0, 0, 0, 0); let mut log = String::new();
-    while let Some(seed) = r.u32() { let n = r.u32().unwrap(); let mut w: Option<Inst> = None; let mut o = pair.then(|| Inst::new::<T>(seed + 77, None));
+    let (mut cases, mut okoff) = (0, 0);
+    while let Some(seed) = r.u32() { let n = r.u32().unwrap();
+        // the first record: which events each scene allows
+        if seed == u32::MAX { let w = Inst::new::<T>(7, None); for _ in 0..n { let (td, sk) = (r.s(), r.s()); let wind = r.f64(); let np = !r.s().is_empty(); let want = r.s();
+            let o = w.st.opts(&wnorm(&WorldIn { tod: Some(tod(&td)), wind: Some(wind), sky: Some(Sky::parse(&sk).unwrap()), ..Default::default() })); let q = EvQ::new(&o, 0.0, 0.05, np);
+            let got = w.st.world.events().iter().filter(|d| ev_ok(d, &q, np)).map(|d| d.id).collect::<Vec<_>>().join(","); cases += 1; if got != want { okoff += 1; if log.len() < 2500 { log += &format!("    ok {td} {sk} wind {wind} np {np}: [{got}] want [{want}]\n") } } } continue; }
+        let mut w: Option<Inst> = None; let mut o = pair.then(|| Inst::new::<T>(seed + 77, None));
         for i in 0..n { let (t, dt, wind, wfl, nev, namb) = (r.f64(), r.f64(), r.f64(), r.f64(), r.f64(), r.f64()); let (td, sk, fc, act) = (r.s(), r.s(), r.s(), r.s()); r.0.read_exact(&mut want).unwrap();
             let (h, k) = (tod(&td), Sky::parse(&sk).unwrap()); let w = w.get_or_insert_with(|| Inst::new::<T>(seed, warm.then_some((t, dt, h, k, wind))));
             if let Some(o) = &mut o { let j = (i as usize / 5 + seed as usize) % 36; o.frame(t * 1.3 + 5.0, dt, TOD[j / 12].1, Sky::ALL[j % 12], WIND[j % 12], None) }
@@ -37,8 +43,8 @@ fn check<T: Core>(a: &[String]) {
             let ds = nev as u64 != w.ev.draws() || namb as u64 != w.amb.draws(); if ds { desync += 1 }
             if (px > 0 || ds) && log.len() < 2500 { log += &format!("    seed {seed} frame {i} t {t:.1} {td} {sk} {act}: {px} px, max {fd}, draws {}+{} want {nev}+{namb}\n", w.ev.draws(), w.amb.draws()) }
             if px > 0 { badf += 1; badpx += px; maxd = maxd.max(fd); maxpx = maxpx.max(px); if fd > 2 { over += 1 } } } }
-    let ok = frames > 0 && over == 0 && desync == 0 && wf == 0 && evb == 0;
-    println!("{} {} frames {frames} differ {badf} over2 {over} max {maxd} worstpx {maxpx} allpx {badpx} evframes {evf} | texts {} | random off {desync}, floor off {wf}, event off {evb}", T::ID, if ok { "PASS" } else { "FAIL" }, rt::NEW_STRINGS.load(std::sync::atomic::Ordering::Relaxed));
+    let ok = frames > 0 && over == 0 && desync == 0 && wf == 0 && evb == 0 && cases > 0 && okoff == 0;
+    println!("{} {} frames {frames} differ {badf} over2 {over} max {maxd} worstpx {maxpx} allpx {badpx} evframes {evf} | texts {} | random off {desync}, floor off {wf}, event off {evb}, ok off {okoff}/{cases}", T::ID, if ok { "PASS" } else { "FAIL" }, rt::NEW_STRINGS.load(std::sync::atomic::Ordering::Relaxed));
     if has("-v") { print!("{log}") }
     if !ok { std::process::exit(1) }
 }

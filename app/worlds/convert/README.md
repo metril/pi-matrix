@@ -18,7 +18,7 @@ Maths: V8 and the crate's libm differ in the last bit, and the worlds' noise fun
 `node port.mjs <command> [world | style | all | fail | pass]... [--full] [--pair] [--warm] [--release]`
 
 - `run`: convert, build, compare. `gen`, `build`, `check` are the steps.
-- `check` compares frames, random draws, floor cap and events with the JS, for 36 scenes, weather changes and every event forced. `--full` is the long plan. `--pair` draws a second instance in between, which must not matter. `--warm` starts from a world built as in the background: every sky tried, state forgotten (op 9), first frame drawn ahead; the JS draws its first frame twice to match.
+- `check` compares frames, random draws, floor cap and events with the JS, for 36 scenes, weather changes and every event forced, and which events each event's `ok` test allows in every hour, scene, wind and playlist (forced events skip the test). `--full` is the long plan. `--pair` draws a second instance in between, which must not matter. `--warm` starts from a world built as in the background: every sky tried, state forgotten (op 9), first frame drawn ahead; the JS draws its first frame twice to match.
 - `trace <world> <seed> <frame>`: the first function call that differs. Seeds and frames are in `log/<id>.check`. `B=20` shows more calls before it.
 - `bench`, `table`.
 - `node node/patchcheck.mjs <world>`: a patch must leave the JS picture identical. Run it after every patch.
@@ -56,4 +56,6 @@ export default [['q = S.a || 0;', 'q = S.a ? S.a : NONE;']];
 4. Register it: the dependency in `../Cargo.toml`, one `Style` line and one `<style>_draws_every_sky` test in `../src/world/mod.rs`.
 5. `app/Cargo.toml`: `opt-level = "s"` under `profile.release.package`, `2` under `profile.dev.package`.
 6. `.github/workflows/ci.yml`: add the style to the `worlds` matrix.
-7. `cargo run --bin openapi > openapi.json` is only needed if the API itself changed (the world list is not part of it).
+7. In `app/`: `cargo run --release --features sim --bin lw-sim -- thumbs`, and commit `assets/thumbs` (the picker's pictures; a test fails without them).
+8. Raise the world count and the style list in `app/tests/lw.rs` (the catalog test).
+9. `cargo run --bin openapi > openapi.json` is only needed if the API itself changed (the world list is not part of it).

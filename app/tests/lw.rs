@@ -364,10 +364,28 @@ async fn enable_disable_restores_content_and_strip() {
     assert_eq!(cat["test_cards"].as_array().unwrap().len(), 9);
     assert_eq!(cat["playlists"][0]["id"], "lw-auto");
     let worlds = cat["worlds"].as_array().unwrap();
-    assert_eq!(worlds.len(), 30);
+    assert_eq!(worlds.len(), 100);
     assert_eq!(worlds[0]["id"], "skyline");
     assert_eq!(worlds[0]["style"], "classic");
-    assert_eq!(worlds[20]["style"], "cycled");
+    // The converted styles follow the classic worlds, ten each.
+    let styles: Vec<&str> = worlds[20..]
+        .iter()
+        .step_by(10)
+        .map(|w| w["style"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        styles,
+        [
+            "cycled",
+            "painted",
+            "inside",
+            "journeys",
+            "papercut",
+            "space",
+            "tiny",
+            "woodblock"
+        ]
+    );
     assert!(worlds[1]["events"].as_array().unwrap().len() == 4);
 
     // M3 controls and rotation settings.
