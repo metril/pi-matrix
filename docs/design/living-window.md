@@ -182,7 +182,7 @@ Besides the 20 `classic` worlds, written in Rust, there are worlds converted fro
 - `app/worlds` (`pi-matrix-worlds`): the registry (`WORLD_IDS`, `WORLD_META`, `make_world`) and the classic worlds.
 - `app/worlds/mockups`, `app/worlds/convert`: the sources and the converter.
 
-The app builds a converted world on a second thread when it is first shown, and draws a plain sky meanwhile. The default rotation pool and the season defaults hold classic worlds only, so a converted world runs only when it is picked. An older app version rejects a saved setting that names a world it does not know.
+The app builds a converted world on a second thread when it is first asked for (`World::prepare`), from the current time of day, sky and wind. Until it is ready the old world keeps moving, with its events held, and the dissolve starts when the new one is in. Coming from another scene, that scene stays on screen. After 3 s the new world is mounted anyway and draws a plain sky until it is built; at app start, with nothing to keep, it does so at once. The last world asked for wins. The default rotation pool and the season defaults hold classic worlds only, so a converted world runs only when it is picked. An older app version rejects a saved setting that names a world it does not know.
 
 How to add a style: see "Adding a style" in `app/worlds/convert/README.md`.
 
@@ -192,7 +192,7 @@ Each scene implements `Scene`: `draw(&mut st, &SceneCtx, &mut Canvas)`, `strip()
 
 | Scene | REF | Inputs | Notes |
 |---|---|---|---|
-| S1 Weather-Sky | `weather` + `drawOverlay` | weather, ephem, `air.outdoor_pm25`→haze, `lights_on`, clock | Caption: the first change in the next 12 h (`RAIN 3PM`), otherwise the condition word. Hi/lo from today. |
+| S1 Weather-Sky | `weather` + `drawOverlay` | weather, ephem, `air.outdoor_pm25`→haze, `lights_on`, clock | Caption: the first change of `wx` in the next 12 h (`RAIN 3PM`), otherwise the sky drawn: `CLEAR`, `PARTLY CLOUDY`, `WINDY`, `CLOUDY`, `FOG`, `RAIN NOW`, `DOWNPOUR`, `HAIL NOW`, `SLEET NOW`, `SNOW NOW`, `LIGHTNING`, `STORM NOW` (with the hysteresis of §5; a hail shower in a storm is named only in worlds that draw it). Forecast words are the same without `NOW`, and `PARTLY` for partly cloudy. Hi/lo from today. |
 | S2 Almanac | `almanac` | ephem | Day-length delta computed locally. |
 | S3 Calendar | `calendar` | `calendar.events[≤3]` | Countdown and urgency computed on the device. A P1 banner at T−10 min. Marquee window x 66..125. |
 | S4 Washer | `washer`, `washState`, `timeline`, `indeterminate` | washer block | State machine below. |

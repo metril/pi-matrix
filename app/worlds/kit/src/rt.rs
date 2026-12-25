@@ -1401,6 +1401,20 @@ struct Inp {
     haze: f64,
     lights: bool,
 }
+impl Inp {
+    fn new(t: f64, dt: f64, o: &WorldOpts) -> Inp {
+        Inp {
+            t,
+            dt,
+            tod: o.tod,
+            wx: o.wx,
+            wind: o.wind,
+            sky: o.sky,
+            haze: o.haze,
+            lights: o.lights,
+        }
+    }
+}
 struct Built<T>(Box<T>);
 // SAFETY: a world owns every `Rc` it can reach and hands none out, so moving the whole world moves all owners together.
 unsafe impl<T: Core> Send for Built<T> {}
@@ -1627,21 +1641,18 @@ impl<T: Core> World for Live<T> {
     fn floor_cap(&self) -> f64 {
         self.cap
     }
+    fn prepare(&mut self, t: f64, dt: f64, o: &WorldOpts) -> bool {
+        // built in `draw` when not in the background; a failed build is not waited for
+        !ASYNC_INIT.load(Ordering::Relaxed)
+            || self.ready(|| Inp::new(t, dt, o))
+            || matches!(self.w, Slot::Failed)
+    }
     fn events(&self) -> &'static [EvDef] {
         T::events()
     }
     fn draw(&mut self, cv: &mut Canvas, f: &mut Fx, o: &WorldOpts) {
         self.sky = o.sky;
-        let i = || Inp {
-            t: f.t,
-            dt: f.dt,
-            tod: o.tod,
-            wx: o.wx,
-            wind: o.wind,
-            sky: o.sky,
-            haze: o.haze,
-            lights: o.lights,
-        };
+        let i = || Inp::new(f.t, f.dt, o);
         if !self.ready(i) {
             // tables being built: a plain sky in the colours of the hour
             let (a, b) = match o.tod {

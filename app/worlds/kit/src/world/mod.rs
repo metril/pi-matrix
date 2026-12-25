@@ -139,6 +139,11 @@ pub trait World: Send {
         true
     }
     fn draw(&mut self, cv: &mut Canvas, f: &mut Fx, o: &WorldOpts);
+    /// Starts or polls whatever [`World::draw`] needs from these inputs, without blocking and
+    /// without touching events. `false` while `draw` would show a stand-in.
+    fn prepare(&mut self, _t: f64, _dt: f64, _o: &WorldOpts) -> bool {
+        true
+    }
     /// `true` when the world draws all twelve [`Sky`] scenes.
     fn all_skies(&self) -> bool {
         false
