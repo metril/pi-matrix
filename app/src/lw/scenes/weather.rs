@@ -96,10 +96,8 @@ pub fn temp_color(tc: f64) -> Rgb {
     }
 }
 
-/// Worlds with bright patterns: no caption backing rect, and a 1px edge around the unoutlined hi/lo.
+/// Worlds with bright patterns: no caption backing rect.
 const SOFT_DIM: [&str; 4] = ["coral", "tide", "flow", "lamp"];
-/// Darkening of the background pixels touching a hi/lo glyph (brightness 0.45).
-const HL_EDGE: f64 = 0.55;
 
 /// REF `drawOverlay`. With `ov` the real clock, temperature and caption replace the REF mock.
 pub fn draw_overlay(
@@ -147,7 +145,7 @@ pub fn draw_overlay(
             None => ("--°".to_string(), p::TEXT2, None, v.future),
         },
     };
-    // Real data: the larger Glyph face, no outline (legible through the diffuser).
+    // Real data: the larger Glyph face.
     let hl = hl.map(|(hi, lo)| {
         let font = if ov.is_some() {
             FontId::Glyph
@@ -179,23 +177,7 @@ pub fn draw_overlay(
     draw_clock(cv, 4.0, 4.0, hh, mm, ss, k, t, p::TEXT, &co);
     text(cv, FontId::Slab, &temp_s, 124.0, 4.0, temp_c, &right);
     if let Some((font, hl_s)) = &hl {
-        let opts = if ov.is_some() {
-            TextOpts {
-                align: Align::Right,
-                ..TextOpts::default()
-            }
-        } else {
-            right
-        };
-        if soft && ov.is_some() {
-            // A part-transparent outline; the opaque face drawn next leaves the glyphs unchanged.
-            let edge = TextOpts {
-                a: HL_EDGE,
-                ..right
-            };
-            text(cv, *font, hl_s, 124.0, 22.0, p::TEXT, &edge);
-        }
-        text(cv, *font, hl_s, 124.0, 22.0, p::TEXT, &opts);
+        text(cv, *font, hl_s, 124.0, 22.0, p::TEXT, &right);
     }
     if future {
         text(cv, FontId::Mote, "+3H", 124.0, 38.0, p::TEXT2, &right);
@@ -480,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn overlay_hi_lo_uses_unoutlined_glyph_face() {
+    fn overlay_hi_lo_uses_glyph_face() {
         let ov = Overlay {
             hh: 12,
             mm: 0,
@@ -494,7 +476,7 @@ mod tests {
         };
         let a = render(ov.clone());
         let b = render(Overlay { hi_lo: None, ..ov });
-        // Right-aligned at 124 and clear of the seam (x 128+): text drawn, nothing past x 124.
+        // Right-aligned at 124: text drawn, nothing past its edge.
         let mut drawn = false;
         for y in 20..32 {
             for x in 0..W {
@@ -566,58 +548,71 @@ mod tests {
         }
     }
 
+    /// Faces (red) and their 1px edge (green) of a text drawn on a black canvas.
+    fn face_and_edge(font: FontId, s: &str, x: f64, y: f64, align: Align) -> Canvas {
+        let mut cv = Canvas::new();
+        let o = TextOpts {
+            align,
+            outline: Some([0, 255, 0]),
+            bevel: false,
+            ..TextOpts::default()
+        };
+        text(&mut cv, font, s, x, y, [255, 0, 0], &o);
+        cv
+    }
+
+    #[test]
+    fn hi_lo_has_a_black_edge_in_every_world() {
+        let hl = face_and_edge(FontId::Glyph, "H25 L15", 124.0, 22.0, Align::Right);
+        for id in WORLD_IDS {
+            let (a, _) = pair(id, "CLEAR");
+            let mut edges = 0;
+            for y in 0..H {
+                for x in 0..W {
+                    let (fx, fy) = (x as f64, y as f64);
+                    match hl.getpx(fx, fy) {
+                        [255, 0, 0] => assert_eq!(a.getpx(fx, fy), p::TEXT, "{id} face {x},{y}"),
+                        [0, 255, 0] => {
+                            edges += 1;
+                            assert_eq!(a.getpx(fx, fy), p::VOID, "{id} edge {x},{y}");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            assert!(edges > 50);
+        }
+    }
+
     #[test]
     fn soft_worlds_change_only_glyphs_and_their_1px_edge() {
-        // Glyphs plus their 8-neighbourhood, taken from white outlines on a black canvas.
         let white = TextOpts {
             outline: Some([255; 3]),
             ..TextOpts::default()
         };
-        let right = TextOpts {
-            align: Align::Right,
-            ..white
-        };
-        let (mut mask, mut hl) = (Canvas::new(), Canvas::new());
+        let mut clock = Canvas::new();
         let co = ClockOpts {
             fx: white,
             ..ClockOpts::default()
         };
         let k = ClockCfg::default();
-        draw_clock(&mut mask, 4.0, 4.0, 12, 0, 0, &k, 3.0, p::TEXT, &co);
-        text(&mut mask, FontId::Slab, "20°", 124.0, 4.0, p::TEXT, &right);
-        text(&mut mask, FontId::Mote, "CLEAR", 4.0, 57.0, p::TEXT, &white);
-        text(
-            &mut hl,
-            FontId::Glyph,
-            "H25 L15",
-            124.0,
-            22.0,
-            p::TEXT,
-            &right,
-        );
-        for id in ["coral", "tide", "flow", "lamp"] {
+        draw_clock(&mut clock, 4.0, 4.0, 12, 0, 0, &k, 3.0, p::TEXT, &co);
+        let texts = [
+            clock,
+            face_and_edge(FontId::Slab, "20°", 124.0, 4.0, Align::Right),
+            face_and_edge(FontId::Glyph, "H25 L15", 124.0, 22.0, Align::Right),
+            face_and_edge(FontId::Mote, "CLEAR", 4.0, 57.0, Align::Left),
+        ];
+        for id in SOFT_DIM {
             let (a, b) = pair(id, "CLEAR");
-            let mut edges = 0;
             for y in 0..H {
                 for x in 0..W {
                     let (fx, fy) = (x as f64, y as f64);
-                    let (got, bare) = (a.getpx(fx, fy), b.getpx(fx, fy));
-                    match hl.getpx(fx, fy) {
-                        [0, 0, 0] if mask.getpx(fx, fy) == [0; 3] => {
-                            assert_eq!(got, bare, "{id} {x},{y}")
-                        }
-                        [0, 0, 0] => {}
-                        [255, 255, 255] => {
-                            edges += 1;
-                            let dim =
-                                bare.map(|v| (f64::from(v) - f64::from(v) * 0.55 + 0.5) as u8);
-                            assert_eq!(got, dim, "{id} edge {x},{y}");
-                        }
-                        _ => assert_eq!(got, p::TEXT, "{id} face {x},{y}"),
+                    if texts.iter().all(|c| c.getpx(fx, fy) == [0; 3]) {
+                        assert_eq!(a.getpx(fx, fy), b.getpx(fx, fy), "{id} {x},{y}");
                     }
                 }
             }
-            assert!(edges > 50);
         }
     }
 
