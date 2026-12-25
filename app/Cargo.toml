@@ -3,7 +3,7 @@ members = ["worlds", "worlds/kit", "worlds/styles/*"]
 
 [package]
 name = "pi-matrix"
-version = "0.1.74"
+version = "0.1.75"
 edition = "2021"
 license-file = "../LICENSE"
 publish = false
