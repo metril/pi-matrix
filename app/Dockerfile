@@ -29,6 +29,7 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY .cargo .cargo
 COPY src src
+# the worlds, their kit and the style crates (.dockerignore drops mockups and converter)
 COPY worlds worlds
 COPY assets assets
 COPY install.sh ./

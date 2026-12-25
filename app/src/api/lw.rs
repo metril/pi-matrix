@@ -125,6 +125,8 @@ pub struct LwWorldInfo {
     pub name: String,
     /// One line on what the weather does to this world.
     pub how: String,
+    /// Art style; `classic` for the first 20 worlds.
+    pub style: String,
     /// Event ids of the world (empty until the world is ported).
     pub events: Vec<String>,
 }
@@ -181,6 +183,7 @@ pub(crate) fn catalog() -> LwCatalog {
                 id: plain(m.id),
                 name: plain(m.name),
                 how: plain(m.how),
+                style: plain(m.style),
                 events: world_events(m.id).into_iter().map(plain).collect(),
             })
             .collect(),

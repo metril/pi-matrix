@@ -1722,7 +1722,7 @@ pub struct LwRotation {
     pub mode: LwRotationMode,
     /// World id used by `fixed` (default `skyline`).
     pub fixed_world: String,
-    /// World ids used by `daily_shuffle` and `random_loop` (at least one, default all).
+    /// World ids used by `daily_shuffle` and `random_loop` (at least one, default the classic ones).
     pub pool: Vec<String>,
     pub seasons: LwSeasons,
 }
@@ -1732,7 +1732,8 @@ impl Default for LwRotation {
         Self {
             mode: LwRotationMode::Fixed,
             fixed_world: "skyline".into(),
-            pool: ids(&crate::lw::world::WORLD_IDS),
+            // Classic only: a saved pool that names a newer world is refused by an older app.
+            pool: ids(&crate::lw::world::CLASSIC_IDS),
             seasons: LwSeasons::default(),
         }
     }
@@ -2210,7 +2211,7 @@ mod tests {
         s.rotation.fixed_world = "orbit".into();
         s.rotation.pool = vec!["tide".into(), "x".into()];
         assert!(s.validate().is_err());
-        s.rotation.pool = vec!["tide".into(); 21];
+        s.rotation.pool = vec!["tide".into(); crate::lw::world::WORLD_IDS.len() + 1];
         assert!(s.validate().is_err());
         s.rotation.mode = LwRotationMode::RandomLoop;
         s.rotation.pool = vec![];

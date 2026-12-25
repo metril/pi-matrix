@@ -1,8 +1,7 @@
-//! World layer: the 20 backdrops, their shared helpers and the REF `worldFrame` pipeline.
+//! World layer: the registry of every backdrop. The 20 classic worlds live here, converted
+//! styles in their own crates under `app/worlds/styles/`, the shared types in the kit.
 
-/// Set by the device engine: worlds with heavy one-off init may seed on a background thread
-/// (the ev RNG stream is consumed identically on the render thread).
-pub static ASYNC_INIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub use pi_matrix_worlds_kit::world::*;
 
 pub mod alpine;
 pub mod aurora;
@@ -21,172 +20,13 @@ pub mod marsh;
 pub mod orbit;
 pub mod rail;
 pub mod reef;
-pub mod sky;
 pub mod skyline;
 pub mod snowvillage;
 pub mod terrace;
 pub mod tide;
 pub mod weave;
 
-use super::events::ev_tick;
-pub use super::events::{Act, EvDef, EvQ, EvState};
-use super::gfx::canvas::{bayer, Canvas, H, W};
-use super::gfx::color::clamp;
-use super::m;
-use super::rng::Rand;
-pub use sky::Sky;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tod {
-    Day,
-    Dusk,
-    Night,
-}
-
-impl Tod {
-    /// REF TOD table: (el, bx, by).
-    pub fn params(self) -> (f64, f64, f64) {
-        match self {
-            Tod::Day => (0.72, 62.0, 12.0),
-            Tod::Dusk => (0.12, 104.0, 41.0),
-            Tod::Night => (-0.45, 60.0, 14.0),
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Wx {
-    Clear,
-    Cloudy,
-    Rain,
-    Snow,
-    Storm,
-}
-
-/// Raw world state (REF `wnorm` input); `None` = undefined.
-#[derive(Clone, Copy, Default)]
-pub struct WorldIn {
-    pub tod: Option<Tod>,
-    pub wx: Option<Wx>,
-    pub wind: Option<f64>,
-    pub haze: Option<f64>,
-    pub lights: Option<bool>,
-    pub future: Option<Wx>,
-    pub future_wind: Option<f64>,
-    pub sky: Option<Sky>,
-}
-
-/// REF `wnorm` result.
-#[derive(Clone, Copy, Debug)]
-pub struct WorldOpts {
-    pub tod: Tod,
-    pub wx: Wx,
-    pub wind: f64,
-    pub haze: f64,
-    pub lights: bool,
-    pub fx: Option<Wx>,
-    pub fwind: Option<f64>,
-    /// Read only by worlds that draw all twelve skies.
-    pub sky: Sky,
-}
-
-/// REF `wnorm` (unknown or missing wx falls back to clear).
-pub fn wnorm(s: &WorldIn) -> WorldOpts {
-    let wx = s.wx.unwrap_or(Wx::Clear);
-    let tod = s.tod.unwrap_or(Tod::Day);
-    let wind = match s.wind {
-        None => {
-            if wx == Wx::Storm {
-                30.0
-            } else {
-                7.0
-            }
-        }
-        Some(w) => clamp(w, 0.0, 40.0),
-    };
-    WorldOpts {
-        tod,
-        wx,
-        wind,
-        haze: match s.haze {
-            None => 0.1,
-            Some(h) => clamp(h, 0.0, 1.0),
-        },
-        lights: s.lights.unwrap_or(tod != Tod::Day),
-        fx: s.future.filter(|f| *f != wx),
-        fwind: s.future_wind.map(|w| clamp(w, 0.0, 40.0)),
-        sky: s.sky.unwrap_or_else(|| Sky::from_wx(wx, wind)),
-    }
-}
-
-/// REF `c.s` fields the world layer reads.
-#[derive(Clone, Copy, Default)]
-pub struct WorldCtx<'a> {
-    /// REF `nightPlaylist`: amber LUT, night-capable events only, x3 means.
-    pub night_playlist: bool,
-    /// REF `pauseEvents`: timers and the running event freeze.
-    pub paused: bool,
-    /// REF `eventRate === 'demo'`.
-    pub demo: bool,
-    /// REF `forceEvent`: starts that event once per value change, ignoring `ok` and cool-down.
-    pub force: Option<&'a str>,
-    /// REF `triggerEvent`: any change of value fires a random event (the first value is a baseline).
-    pub trigger: Option<u64>,
-}
-
-/// Per-frame inputs of a world draw. `ev` = crypto stream (`u()`), `amb` = `Math.random` (`frac()`).
-pub struct Fx<'a> {
-    pub t: f64,
-    /// Raw frame step (REF `c.dt`); worlds clamp it themselves (`min(0.1, dt)`).
-    pub dt: f64,
-    pub ev: &'a mut dyn Rand,
-    pub amb: &'a mut dyn Rand,
-    /// The running event (REF `evOf`); `None` during the future blend and while idle.
-    pub act: Option<&'a Act>,
-}
-
-impl Fx<'_> {
-    /// REF `evOf(c, id)`.
-    pub fn ev_of(&self, id: &str) -> Option<&Act> {
-        self.act.filter(|a| a.id == id)
-    }
-}
-
-/// One of the 20 worlds. Event hooks dispatch on `a.id`.
-pub trait World: Send {
-    fn id(&self) -> &'static str;
-    /// `false` while a world is still a stub; parity skips its scenarios.
-    fn ported(&self) -> bool {
-        true
-    }
-    fn draw(&mut self, cv: &mut Canvas, f: &mut Fx, o: &WorldOpts);
-    /// `true` when the world draws all twelve [`Sky`] scenes.
-    fn all_skies(&self) -> bool {
-        false
-    }
-    /// Cap (0..1) on the display's brightness floor for the frame just drawn; 0 keeps true black.
-    fn floor_cap(&self) -> f64 {
-        1.0
-    }
-    /// REF `EVD[id]`.
-    fn events(&self) -> &'static [EvDef] {
-        &[]
-    }
-    /// REF `d.start(e, q, c)`: set `a.dir`/`a.dur`/`a.skip` and `a.ext`; draws only `ev`.
-    fn ev_start(&mut self, _a: &mut Act, _q: &EvQ, _ev: &mut dyn Rand) {}
-    /// REF `d.draw(e, q, c)`, clipped to x 0..95 by the caller. `a` is mutable (flocks step here).
-    fn ev_draw(&mut self, _cv: &mut Canvas, _a: &mut Act, _q: &EvQ, _f: &mut Fx) {}
-    /// REF `d.end(e, q, c)` (called after the event is cleared).
-    fn ev_end(&mut self, _a: &Act) {}
-}
-
-pub struct WorldMeta {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub how: &'static str,
-}
-
-pub const WORLD_IDS: [&str; 20] = [
+pub const CLASSIC_IDS: [&str; 20] = [
     "skyline",
     "lakeside",
     "coast",
@@ -210,10 +50,15 @@ pub const WORLD_IDS: [&str; 20] = [
 ];
 
 const fn meta(id: &'static str, name: &'static str, how: &'static str) -> WorldMeta {
-    WorldMeta { id, name, how }
+    WorldMeta {
+        id,
+        name,
+        how,
+        style: "classic",
+    }
 }
 
-pub const WORLD_META: [WorldMeta; 20] = [
+const CLASSIC_META: [WorldMeta; 20] = [
     meta("skyline", "Skyline", "Wind slants the rain and bends chimney smoke; windows glow when lights are on"),
     meta("lakeside", "Lakeside", "Rain rings the lake, wind ruffles the mirror, the cabin window glows"),
     meta("coast", "Coast", "Wind builds the waves; the lighthouse beam sweeps at night; gulls by day"),
@@ -235,6 +80,61 @@ pub const WORLD_META: [WorldMeta; 20] = [
     meta("marsh", "Boardwalk Marsh", "Reeds bend with the wind, rain rings the channel, the lantern reflects in the water"),
     meta("aurora", "Taiga Aurora", "Aurora shows below -6 degrees of sun; wind speeds the folds, overcast hides it"),
 ];
+
+/// One converted style: its worlds and how to make one. Adding a style is one line here.
+struct Style {
+    meta: &'static [WorldMeta],
+    make: fn(&str) -> Option<Box<dyn World>>,
+}
+
+const STYLES: [Style; 1] = [Style {
+    meta: &pi_matrix_worlds_cycled::META,
+    make: pi_matrix_worlds_cycled::make,
+}];
+
+const fn count() -> usize {
+    let (mut n, mut i) = (CLASSIC_META.len(), 0);
+    while i < STYLES.len() {
+        n += STYLES[i].meta.len();
+        i += 1;
+    }
+    n
+}
+
+const fn all_meta() -> [WorldMeta; count()] {
+    let mut out = [CLASSIC_META[0]; count()];
+    let mut n = 0;
+    while n < CLASSIC_META.len() {
+        out[n] = CLASSIC_META[n];
+        n += 1;
+    }
+    let mut s = 0;
+    while s < STYLES.len() {
+        let mut i = 0;
+        while i < STYLES[s].meta.len() {
+            out[n] = STYLES[s].meta[i];
+            n += 1;
+            i += 1;
+        }
+        s += 1;
+    }
+    out
+}
+
+/// Every world: the classic ones first, then style by style.
+pub const WORLD_META: [WorldMeta; count()] = all_meta();
+
+const fn all_ids() -> [&'static str; count()] {
+    let mut out = [""; count()];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = WORLD_META[i].id;
+        i += 1;
+    }
+    out
+}
+
+pub const WORLD_IDS: [&str; count()] = all_ids();
 
 /// A fresh instance of world `id`.
 pub fn make_world(id: &str) -> Option<Box<dyn World>> {
@@ -259,9 +159,24 @@ pub fn make_world(id: &str) -> Option<Box<dyn World>> {
         "terrace" => Box::new(terrace::Terrace::new()),
         "marsh" => Box::new(marsh::Marsh::new()),
         "aurora" => Box::new(aurora::Aurora::new()),
-        _ => return None,
+        _ => return STYLES.iter().find_map(|s| (s.make)(id)),
     })
 }
+
+/// The registry as the kit's [`Factory`].
+pub struct Registry;
+
+impl Factory for Registry {
+    fn make(id: &str) -> Option<Box<dyn World>> {
+        make_world(id)
+    }
+    fn fallback() -> Box<dyn World> {
+        Box::new(skyline::Skyline::new())
+    }
+}
+
+/// One mounted world of this registry.
+pub type WorldState = pi_matrix_worlds_kit::world::WorldState<Registry>;
 
 /// Event ids of one world (empty for unknown ids and for worlds not ported yet).
 pub fn world_events(id: &str) -> Vec<&'static str> {
@@ -273,185 +188,11 @@ pub fn event_ids() -> Vec<&'static str> {
     WORLD_IDS.iter().flat_map(|w| world_events(w)).collect()
 }
 
-/// One mounted world: the instance, its future-blend twin, the event scheduler and scratch buffers.
-pub struct WorldState {
-    pub world: Box<dyn World>,
-    fut: Option<Box<dyn World>>,
-    pub ev: Option<EvState>,
-    futbuf: Vec<u8>,
-}
-
-impl WorldState {
-    /// Unknown ids fall back to the skyline.
-    pub fn new(id: &str) -> Self {
-        WorldState {
-            world: make_world(id).unwrap_or_else(|| Box::new(skyline::Skyline::new())),
-            fut: None,
-            ev: None,
-            futbuf: vec![0; W * H * 3],
-        }
-    }
-
-    /// The inputs as this world draws them: a twelve-sky world takes `wx` from its sky and has
-    /// no +3 h band.
-    pub fn opts(&self, o: &WorldOpts) -> WorldOpts {
-        let mut o = *o;
-        if self.world.all_skies() {
-            o.wx = o.sky.wx();
-            o.fx = None;
-        }
-        o
-    }
-
-    /// See [`World::floor_cap`].
-    pub fn floor_cap(&self) -> f64 {
-        self.world.floor_cap().clamp(0.0, 1.0)
-    }
-}
-
-impl Default for WorldState {
-    fn default() -> Self {
-        Self::new("skyline")
-    }
-}
-
-pub fn hsh(n: f64) -> f64 {
-    let n = m::sin(n * 127.1 + 311.7) * 43758.5453;
-    n - m::floor(n)
-}
-
-pub fn wnoise(x: f64, y: f64) -> f64 {
-    let xi = m::floor(x);
-    let yi = m::floor(y);
-    let mut xf = x - xi;
-    let mut yf = y - yi;
-    xf = xf * xf * (3.0 - 2.0 * xf);
-    yf = yf * yf * (3.0 - 2.0 * yf);
-    let a = hsh(xi + yi * 57.0);
-    let b = hsh(xi + 1.0 + yi * 57.0);
-    let c = hsh(xi + (yi + 1.0) * 57.0);
-    let d = hsh(xi + 1.0 + (yi + 1.0) * 57.0);
-    a + (b - a) * xf + (c - a) * yf + (a - b - c + d) * xf * yf
-}
-
-pub fn wfbm(x: f64, y: f64) -> f64 {
-    wnoise(x, y) * 0.55
-        + wnoise(x * 2.1 + 5.2, y * 2.1 + 1.3) * 0.3
-        + wnoise(x * 4.3 + 9.1, y * 4.3 + 3.7) * 0.15
-}
-
-/// REF `worldFrame`: evTick, world draw, +3 h future blend (x 88..W, Bayer dither over 16 px),
-/// event draw (clipped to x 0..95), amber LUT. `ev` = crypto stream, `amb` = `Math.random` stream.
-#[allow(clippy::too_many_arguments)]
-pub fn world_frame(
-    cv: &mut Canvas,
-    t: f64,
-    dt: f64,
-    st: &mut WorldState,
-    ctx: &WorldCtx,
-    o: &WorldOpts,
-    ev: &mut dyn Rand,
-    amb: &mut dyn Rand,
-) {
-    let o = &st.opts(o);
-    let q = EvQ::new(o, t, dt, ctx.night_playlist);
-    ev_tick(&mut st.ev, &mut *st.world, &q, ctx, dt, ev);
-    {
-        let act = st.ev.as_ref().and_then(|s| s.act.as_ref());
-        let mut f = Fx {
-            t,
-            dt,
-            ev: &mut *ev,
-            amb: &mut *amb,
-            act,
-        };
-        st.world.draw(cv, &mut f, o);
-    }
-    if let Some(fx) = o.fx {
-        let id = st.world.id();
-        let fut = st
-            .fut
-            .get_or_insert_with(|| make_world(id).expect("world id"));
-        let mut o2 = *o;
-        o2.wx = fx;
-        o2.fx = None;
-        if let Some(fw) = o.fwind {
-            o2.wind = fw;
-        }
-        cv.render_to(&mut st.futbuf, |cv| {
-            cv.clr();
-            cv.set_clip(88.0, 0.0, (W - 88) as f64, H as f64);
-            let mut f = Fx {
-                t,
-                dt,
-                ev: &mut *ev,
-                amb: &mut *amb,
-                act: None,
-            };
-            fut.draw(cv, &mut f, &o2);
-            cv.no_clip();
-        });
-        for x in 88..W {
-            let r = f64::min(1.0, (x - 88) as f64 / 16.0);
-            for y in 0..H {
-                if bayer(x as i32, y as i32) < r {
-                    let i = (y * W + x) * 3;
-                    cv.fb[i..i + 3].copy_from_slice(&st.futbuf[i..i + 3]);
-                }
-            }
-        }
-    }
-    if let Some(a) = st.ev.as_mut().and_then(|s| s.act.as_mut()) {
-        cv.set_clip(0.0, 0.0, 95.0, H as f64);
-        let mut f = Fx {
-            t,
-            dt,
-            ev: &mut *ev,
-            amb: &mut *amb,
-            act: None,
-        };
-        st.world.ev_draw(cv, a, &q, &mut f);
-        cv.no_clip();
-    }
-    if ctx.night_playlist {
-        amber_lut(cv);
-    }
-}
-
-/// REF `amberLut` (Uint8 stores truncate).
-pub fn amber_lut(cv: &mut Canvas) {
-    let (px, _) = cv.fb.as_chunks_mut::<3>();
-    for p in px {
-        let mx = f64::max(f64::max(p[0] as f64, p[1] as f64), p[2] as f64) * 0.8;
-        p[0] = mx as u8;
-        p[1] = (mx * 0.52) as u8;
-        p[2] = (mx * 0.08) as u8;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gfx::canvas::Canvas;
     use crate::rng::Seq;
-    use std::sync::{Arc, Mutex};
-
-    type Seen = Arc<Mutex<Vec<(Wx, Sky, Option<Wx>)>>>;
-
-    struct All(Seen);
-    impl World for All {
-        fn id(&self) -> &'static str {
-            "all"
-        }
-        fn draw(&mut self, _cv: &mut Canvas, _f: &mut Fx, o: &WorldOpts) {
-            self.0.lock().unwrap().push((o.wx, o.sky, o.fx));
-        }
-        fn all_skies(&self) -> bool {
-            true
-        }
-        fn floor_cap(&self) -> f64 {
-            -1.0
-        }
-    }
 
     fn frames(st: &mut WorldState, s: &WorldIn) -> Vec<u8> {
         let mut cv = Canvas::new();
@@ -474,7 +215,7 @@ mod tests {
 
     #[test]
     fn five_state_worlds_ignore_the_sky() {
-        for id in WORLD_IDS {
+        for id in CLASSIC_IDS {
             let base = WorldIn {
                 wx: Some(Wx::Clear),
                 wind: Some(24.0),
@@ -493,43 +234,49 @@ mod tests {
     }
 
     #[test]
-    fn twelve_sky_worlds_take_wx_from_the_sky() {
-        let seen = Seen::default();
-        let mut st = WorldState {
-            world: Box::new(All(seen.clone())),
-            fut: None,
-            ev: None,
-            futbuf: vec![0; W * H * 3],
-        };
-        let mut run = |s: WorldIn| {
-            seen.lock().unwrap().clear();
-            frames(&mut st, &s);
-            let v = seen.lock().unwrap();
-            assert_eq!(v.len(), 3, "one draw per frame: no +3 h band");
-            v[2]
-        };
-        let got = run(WorldIn {
-            wx: Some(Wx::Cloudy),
-            sky: Some(Sky::Partly),
-            future: Some(Wx::Rain),
-            ..WorldIn::default()
-        });
-        assert_eq!(got, (Wx::Clear, Sky::Partly, None));
-        // Missing sky is filled from wx and wind.
-        let got = run(WorldIn {
-            wx: Some(Wx::Clear),
-            wind: Some(25.0),
-            ..WorldIn::default()
-        });
-        assert_eq!(got, (Wx::Clear, Sky::Windy, None));
-        // A hail shower during a storm draws as rain.
-        let got = run(WorldIn {
-            wx: Some(Wx::Storm),
-            sky: Some(Sky::Hail),
-            ..WorldIn::default()
-        });
-        assert_eq!(got, (Wx::Rain, Sky::Hail, None));
-        assert!(st.fut.is_none());
-        assert_eq!(st.floor_cap(), 0.0);
+    fn every_world_has_complete_metadata() {
+        let mut seen = std::collections::HashSet::new();
+        for (m, id) in WORLD_META.iter().zip(WORLD_IDS) {
+            assert_eq!(m.id, id);
+            assert!(seen.insert(id), "duplicate id {id}");
+            assert!(
+                !m.name.is_empty() && !m.how.is_empty() && !m.style.is_empty(),
+                "{id}"
+            );
+            let w = make_world(id).unwrap_or_else(|| panic!("{id} does not build"));
+            assert_eq!(w.id(), id);
+            assert_eq!(w.all_skies(), m.style != "classic", "{id}");
+        }
+        assert!(make_world("nope").is_none());
+    }
+
+    /// One test per style, so that nextest runs them side by side.
+    fn draws_every_sky(style: &str) {
+        for m in WORLD_META.iter().filter(|m| m.style == style) {
+            let mut st = WorldState::new(m.id);
+            for tod in [Tod::Day, Tod::Dusk, Tod::Night] {
+                for sky in Sky::ALL {
+                    frames(
+                        &mut st,
+                        &WorldIn {
+                            tod: Some(tod),
+                            sky: Some(sky),
+                            wx: Some(sky.wx()),
+                            ..WorldIn::default()
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn classic_draws_every_sky() {
+        draws_every_sky("classic");
+    }
+
+    #[test]
+    fn cycled_draws_every_sky() {
+        draws_every_sky("cycled");
     }
 }

@@ -58,6 +58,42 @@ jobs:
         with: { tool: nextest }
       - run: cargo nextest run --workspace --no-tests=pass --partition count:${{ matrix.shard }}/2
 
+  # Converted worlds: the committed Rust must be what the converter writes, and draw what the mockups draw.
+  worlds:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        style: [cycled]
+    defaults:
+      run:
+        working-directory: app/worlds/convert
+    env:
+      PORT_JOBS: 2
+      CARGO_BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable (2026-12)
+        with: { toolchain: stable }
+      # exact: the tables are deflated by node's zlib and must come out the same
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26.15.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app
+          prefix-key: worlds-${{ matrix.style }}
+          cache-directories: /tmp/pim-port/target
+      - run: npm ci
+        working-directory: app/worlds/convert/node
+      - name: Regenerate and compare with the committed output
+        run: |
+          rm -rf ../styles/${{ matrix.style }}/src
+          node port.mjs gen ${{ matrix.style }}
+          git status --porcelain -- ../styles | tee /tmp/changed
+          test ! -s /tmp/changed
+      - run: node port.mjs check ${{ matrix.style }} --warm
+
   web:
     runs-on: ubuntu-latest
     defaults:
@@ -112,7 +148,7 @@ jobs:
 
   tests:
     if: always()
-    needs: [os-version, fmt, clippy, test, web, lw-parity, deny, cross]
+    needs: [os-version, fmt, clippy, test, web, lw-parity, deny, cross, worlds]
     runs-on: ubuntu-latest
     defaults:
       run:

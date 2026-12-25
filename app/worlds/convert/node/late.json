@@ -1,0 +1,396 @@
+{
+ "aquarium": [
+  {
+   "name": "LMAP,SMAP",
+   "text": "(function () {\n  var x, y, i; for (y = 7; y < 57; y++) for (x = X0; x < X1; x++) { i = y * W + x; var d = y - 7, hw = 27 + d * 0.3, u = Math.abs(x - 40.5) / hw; LMAP[i] = Math.max(0, 1 - Math.pow(u, 3)) * Math.pow(1 - d / 62, 1.6);\n    var f = (x - X0) / (X1 - X0), c = 21 + (1 - f) * 17, w = 9 + (1 - f) * 7; SMAP[i] = Math.pow(f, 1.1) * 0.55 * Math.exp(-Math.pow((y - c) / (w * 1.7), 2)) + 0.62 * Math.exp(-Math.pow((y - c) / w, 4)) * (0.35 + 0.65 * f);\n    var r = Math.pow((x - HEX) / 24, 2) + Math.pow((y - 33) / 19, 2); HMAP[i] = r < 1 ? (1 - r) * (1 - r) : 0; }\n  for (x = X0; x < X1; x++) GRV.push(Math.round(GY + 0.7 * Math.sin(x * 0.13 + 1) + 0.5 * Math.sin(x * 0.31)));\n})();",
+   "by": "",
+   "run": "(function () {\n  var x, y, i; for (y = 7; y < 57; y++) for (x = X0; x < X1; x++) { i = y * W + x; var d = y - 7, hw = 27 + d * 0.3, u = Math.abs(x - 40.5) / hw; LMAP[i] = Math.max(0, 1 - Math.pow(u, 3)) * Math.pow(1 - d / 62, 1.6);\n    var f = (x - X0) / (X1 - X0), c = 21 + (1 - f) * 17, w = 9 + (1 - f) * 7; SMAP[i] = Math.pow(f, 1.1) * 0.55 * Math.exp(-Math.pow((y - c) / (w * 1.7), 2)) + 0.62 * Math.exp(-Math.pow((y - c) / w, 4)) * (0.35 + 0.65 * f);\n    var r = Math.pow((x - HEX) / 24, 2) + Math.pow((y - 33) / 19, 2); HMAP[i] = r < 1 ? (1 - r) * (1 - r) : 0; }\n  for (x = X0; x < X1; x++) GRV.push(Math.round(GY + 0.7 * Math.sin(x * 0.13 + 1) + 0.5 * Math.sin(x * 0.31)));\n})();"
+  }
+ ],
+ "bamboogrove": [
+  {
+   "name": "PH,AM",
+   "text": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }",
+   "by": "",
+   "run": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }"
+  },
+  {
+   "name": "NZ",
+   "text": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);",
+   "by": "",
+   "run": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);"
+  },
+  {
+   "name": "NZ,GR",
+   "text": "for (y = 0; y < H; y++) for (x = 0; x < W; x++) { n = y * W + x; NZ[n] = clamp(0.5 + (noise(x / 8, y / 1.6) - 0.5) * 1.2, 0.02, 0.98); GR[n] = 0.012 * Math.sin((y + 4 * noise(x / 40, y / 13)) * 2.1); }",
+   "by": "",
+   "run": "for (y = 0; y < H; y++) for (x = 0; x < W; x++) { n = y * W + x; NZ[n] = clamp(0.5 + (noise(x / 8, y / 1.6) - 0.5) * 1.2, 0.02, 0.98); GR[n] = 0.012 * Math.sin((y + 4 * noise(x / 40, y / 13)) * 2.1); }"
+  },
+  {
+   "name": "SMK",
+   "text": "for (x = 0; x < W; x++) { a = along(SYC, x) + 0.4 * Math.sin(x * 0.3); b = along(SHW, x); for (y = 45; y < H; y++) { u = Math.abs(y - a) / b; if (u < 2.6) { n = y * W + x; SMK[n] = u; STM.push([x, y, u, y - rn(a)]); } } }",
+   "by": "",
+   "run": "for (x = 0; x < W; x++) { a = along(SYC, x) + 0.4 * Math.sin(x * 0.3); b = along(SHW, x); for (y = 45; y < H; y++) { u = Math.abs(y - a) / b; if (u < 2.6) { n = y * W + x; SMK[n] = u; STM.push([x, y, u, y - rn(a)]); } } }"
+  }
+ ],
+ "bonsai": [
+  {
+   "name": "SKF",
+   "text": "for (y = 0; y < H; y++) for (x = 0; x < W; x++) SKF[y * W + x] = fbm(x * .022 + 3 + y * .03, y * .19 + 1) + .25 * (nz(x * .05, y * .5 + 7) - .5);",
+   "by": "",
+   "run": "for (y = 0; y < H; y++) for (x = 0; x < W; x++) SKF[y * W + x] = fbm(x * .022 + 3 + y * .03, y * .19 + 1) + .25 * (nz(x * .05, y * .5 + 7) - .5);"
+  },
+  {
+   "name": "FOGF",
+   "text": "for (y = 0; y < H; y++) for (x = 0; x < W * 2; x++) { var q = x / (W * 2); FOGF[y * W * 2 + x] = lerp(fbm(x * .028, y * .12 + 20), fbm((x - W * 2) * .028, y * .12 + 20), smooth01(q, .7, 1)); }",
+   "by": "",
+   "run": "for (y = 0; y < H; y++) for (x = 0; x < W * 2; x++) { var q = x / (W * 2); FOGF[y * W * 2 + x] = lerp(fbm(x * .028, y * .12 + 20), fbm((x - W * 2) * .028, y * .12 + 20), smooth01(q, .7, 1)); }"
+  }
+ ],
+ "bridgeshower": [
+  {
+   "name": "PH,AM",
+   "text": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }",
+   "by": "",
+   "run": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }"
+  },
+  {
+   "name": "NZ",
+   "text": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);",
+   "by": "",
+   "run": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);"
+  },
+  {
+   "name": "NT",
+   "text": "(function () { var x, y, a, b, c; for (y = 0; y < 64; y++) { ISC.push(1 / (2.2 + Math.max(0, y - 42) * 0.24)); RSP.push(0.35 + Math.max(0, y - 42) * 0.075); for (x = 0; x < 256; x++) { a = x >> 2; b = (x & 3) / 4; b = b * b * (3 - 2 * b); c = lerp(hs(a * 1.37 + y * 71.3), hs(((a + 1) & 63) * 1.37 + y * 71.3), b); NT[y * 256 + x] = c * 0.8 + 0.2 * lerp(hs(a * 1.37 + (y & ~1) * 31.3 + 500), hs(((a + 1) & 63) * 1.37 + (y & ~1) * 31.3 + 500), b); } } })();",
+   "by": "",
+   "run": "(function () { var x, y, a, b, c; for (y = 0; y < 64; y++) { ISC.push(1 / (2.2 + Math.max(0, y - 42) * 0.24)); RSP.push(0.35 + Math.max(0, y - 42) * 0.075); for (x = 0; x < 256; x++) { a = x >> 2; b = (x & 3) / 4; b = b * b * (3 - 2 * b); c = lerp(hs(a * 1.37 + y * 71.3), hs(((a + 1) & 63) * 1.37 + y * 71.3), b); NT[y * 256 + x] = c * 0.8 + 0.2 * lerp(hs(a * 1.37 + (y & ~1) * 31.3 + 500), hs(((a + 1) & 63) * 1.37 + (y & ~1) * 31.3 + 500), b); } } })();"
+  }
+ ],
+ "cliffmonastery": [
+  {
+   "name": "NV",
+   "text": "var NV = (function () { var a = new Float32Array(4096), i; for (i = 0; i < 4096; i++) a[i] = hsh(i * 4.37 + 31); return a; })();",
+   "by": "var NV = null;",
+   "run": "NV = (function () { var a = new Float32Array(4096), i; for (i = 0; i < 4096; i++) a[i] = hsh(i * 4.37 + 31); return a; })();"
+  }
+ ],
+ "clockbench": [
+  {
+   "name": "MLAMP,MGLOW",
+   "text": "(function () { var x, y, p, d, b; for (y = 0; y < H; y++) for (x = 0; x < W; x++) { p = y * W + x; d = ((x - 38) * (x - 38) + (y - 33) * (y - 33)) / 3000; MLAMP[p] = .34 / (1 + d) - .17; d = y - (x - 28) * .13; b = cl((d - 6) * .3) * cl((41 - d) * .3) * (1 - .55 * cl(1.6 - M.abs(d - 22))); MBEAM[p] = b * .3 - .17; MGLOW[p] = M.exp(-((x - 33) * (x - 33) + (y - 40) * (y - 40)) / 420); d = M.abs(x - 34) / (4 + (y - 34) * .8); MCONE[p] = y >= 34 && y < 62 && d < 1 ? .16 * (1 - d * d) * (1 - (y - 34) / 34) : 0; DIAG[p] = x * 9 + y * 5; } })();",
+   "by": "",
+   "run": "(function () { var x, y, p, d, b; for (y = 0; y < H; y++) for (x = 0; x < W; x++) { p = y * W + x; d = ((x - 38) * (x - 38) + (y - 33) * (y - 33)) / 3000; MLAMP[p] = .34 / (1 + d) - .17; d = y - (x - 28) * .13; b = cl((d - 6) * .3) * cl((41 - d) * .3) * (1 - .55 * cl(1.6 - M.abs(d - 22))); MBEAM[p] = b * .3 - .17; MGLOW[p] = M.exp(-((x - 33) * (x - 33) + (y - 40) * (y - 40)) / 420); d = M.abs(x - 34) / (4 + (y - 34) * .8); MCONE[p] = y >= 34 && y < 62 && d < 1 ? .16 * (1 - d * d) * (1 - (y - 34) / 34) : 0; DIAG[p] = x * 9 + y * 5; } })();"
+  }
+ ],
+ "frostedcabin": [
+  {
+   "name": "NT",
+   "text": "for (ni = 0; ni < 65536; ni++) NT[ni] = hs(ni * 0.731 + 2.2);",
+   "by": "",
+   "run": "for (ni = 0; ni < 65536; ni++) NT[ni] = hs(ni * 0.731 + 2.2);"
+  }
+ ],
+ "greatswell": [
+  {
+   "name": "PH,AM",
+   "text": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }",
+   "by": "",
+   "run": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }"
+  },
+  {
+   "name": "NZ",
+   "text": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);",
+   "by": "",
+   "run": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);"
+  },
+  {
+   "name": "SUN,MOON,LACE",
+   "text": "(function () {\n  var x, y, d, j, a;\n  for (y = 0; y < H; y++) for (x = 0; x < W; x++) { d = Math.sqrt((x - SX) * (x - SX) + (y - SY) * (y - SY) * 1.3); SUN[y * W + x] = Math.pow(Math.max(0, 1 - d / 46), 1.4); d = Math.sqrt((x - MXX) * (x - MXX) * 0.6 + (y - MYY) * (y - MYY)); MOON[y * W + x] = Math.pow(Math.max(0, 1 - d / 66), 1.2); }\n  for (x = 0; x < W; x++) SHORE.push(x < 22 || x > 78 ? 0 : 1 + (hs(fl(x / 3) * 3.7) > 0.45 ? 1 : 0) + (x % 13 > 3 && x % 13 < 8 && x < 68 ? 1 : 0));\n  /* lace: the net of foam that a spent wave leaves on the water; 1 on the strands */\n  for (y = 0; y < 16; y++) for (x = 0; x < 128; x++) { d = 0.62 * n2(x / 8, y / 2.6, 16, 3) + 0.38 * n2(x / 4, y / 1.6, 32, 9); LACE[y * 128 + x] = 1 - Math.min(1, Math.abs(d - 0.5) * 4.6); }\n  /* the sea rock: flat top, a step down towards the sea, cut in upright facets lit from the right */\n  fp(RK, [[-2, 37], [2, 37], [2, 36], [14, 36], [15, 35], [24, 35], [25, 38], [29, 38.6], [30, 42], [35, 43], [35.6, 47], [37, 49], [41, 50], [42, 54], [40, 58], [42, 66], [-2, 66]], 14);\n  [[[-2, 40], [3, 38], [5, 42], [3, 48], [5, 55], [4, 66], [-2, 66]], [[8, 41], [12, 39], [13, 45], [11, 50], [14, 56], [13, 66], [7, 66], [9, 50]], [[18, 39], [22, 37.6], [24, 41], [22, 47], [24, 54], [22, 66], [16, 66], [19, 52]], [[25, 41], [29, 41], [29.4, 46], [28, 52], [30, 58], [29, 66], [25, 66], [26, 52]], [[31, 45], [35, 45], [35, 50], [36, 53], [35, 66], [32, 66]], [[38, 54], [42, 53.6], [40, 58], [41, 66], [37, 66]]].forEach(function (o) { fp(RK, o, 13, 14); });\n  [[[3, 37], [14, 37], [14, 38.4], [10, 39.4], [4, 38.6]], [[15, 35], [24, 35], [24.6, 37.6], [19, 37.6], [15, 38.6]], [[5.6, 42], [8, 41], [8.4, 48], [6, 49]], [[15, 41], [17, 40], [18, 49], [15.6, 52]], [[24, 38], [29.6, 38.4], [30, 41], [25, 40.6]], [[23, 47], [25.4, 45], [25.6, 54], [24, 55]], [[30, 42], [35.4, 43], [35.4, 45], [30.4, 45]], [[29.6, 48], [31.6, 47], [32, 58], [30, 58]], [[36, 49], [41, 50.4], [41.6, 53.6], [37, 53.4]]].forEach(function (o) { fp(RK, o, 15, 14); });\n  for (x = 0; x < 44; x++) for (y = 1; y < H; y++) if (RK[y * W + x] && !RK[(y - 1) * W + x]) { TOP[x] = y; break; }\n  for (j = 0; j < RUN.length; j++) RUN[j][1] = Math.max(RUN[j][1] - 3, TOP[RUN[j][0]] || 0);\n})();",
+   "by": "",
+   "run": "(function () {\n  var x, y, d, j, a;\n  for (y = 0; y < H; y++) for (x = 0; x < W; x++) { d = Math.sqrt((x - SX) * (x - SX) + (y - SY) * (y - SY) * 1.3); SUN[y * W + x] = Math.pow(Math.max(0, 1 - d / 46), 1.4); d = Math.sqrt((x - MXX) * (x - MXX) * 0.6 + (y - MYY) * (y - MYY)); MOON[y * W + x] = Math.pow(Math.max(0, 1 - d / 66), 1.2); }\n  for (x = 0; x < W; x++) SHORE.push(x < 22 || x > 78 ? 0 : 1 + (hs(fl(x / 3) * 3.7) > 0.45 ? 1 : 0) + (x % 13 > 3 && x % 13 < 8 && x < 68 ? 1 : 0));\n  /* lace: the net of foam that a spent wave leaves on the water; 1 on the strands */\n  for (y = 0; y < 16; y++) for (x = 0; x < 128; x++) { d = 0.62 * n2(x / 8, y / 2.6, 16, 3) + 0.38 * n2(x / 4, y / 1.6, 32, 9); LACE[y * 128 + x] = 1 - Math.min(1, Math.abs(d - 0.5) * 4.6); }\n  /* the sea rock: flat top, a step down towards the sea, cut in upright facets lit from the right */\n  fp(RK, [[-2, 37], [2, 37], [2, 36], [14, 36], [15, 35], [24, 35], [25, 38], [29, 38.6], [30, 42], [35, 43], [35.6, 47], [37, 49], [41, 50], [42, 54], [40, 58], [42, 66], [-2, 66]], 14);\n  [[[-2, 40], [3, 38], [5, 42], [3, 48], [5, 55], [4, 66], [-2, 66]], [[8, 41], [12, 39], [13, 45], [11, 50], [14, 56], [13, 66], [7, 66], [9, 50]], [[18, 39], [22, 37.6], [24, 41], [22, 47], [24, 54], [22, 66], [16, 66], [19, 52]], [[25, 41], [29, 41], [29.4, 46], [28, 52], [30, 58], [29, 66], [25, 66], [26, 52]], [[31, 45], [35, 45], [35, 50], [36, 53], [35, 66], [32, 66]], [[38, 54], [42, 53.6], [40, 58], [41, 66], [37, 66]]].forEach(function (o) { fp(RK, o, 13, 14); });\n  [[[3, 37], [14, 37], [14, 38.4], [10, 39.4], [4, 38.6]], [[15, 35], [24, 35], [24.6, 37.6], [19, 37.6], [15, 38.6]], [[5.6, 42], [8, 41], [8.4, 48], [6, 49]], [[15, 41], [17, 40], [18, 49], [15.6, 52]], [[24, 38], [29.6, 38.4], [30, 41], [25, 40.6]], [[23, 47], [25.4, 45], [25.6, 54], [24, 55]], [[30, 42], [35.4, 43], [35.4, 45], [30.4, 45]], [[29.6, 48], [31.6, 47], [32, 58], [30, 58]], [[36, 49], [41, 50.4], [41.6, 53.6], [37, 53.4]]].forEach(function (o) { fp(RK, o, 15, 14); });\n  for (x = 0; x < 44; x++) for (y = 1; y < H; y++) if (RK[y * W + x] && !RK[(y - 1) * W + x]) { TOP[x] = y; break; }\n  for (j = 0; j < RUN.length; j++) RUN[j][1] = Math.max(RUN[j][1] - 3, TOP[RUN[j][0]] || 0);\n})();"
+  }
+ ],
+ "kitchenwindow": [
+  {
+   "name": "NZ",
+   "text": "for (var nq = 0; nq < 4096; nq++) NZ[nq] = hsh(nq * 1.37 + 0.11);",
+   "by": "",
+   "run": "for (var nq = 0; nq < 4096; nq++) NZ[nq] = hsh(nq * 1.37 + 0.11);"
+  }
+ ],
+ "kitehill": [
+  {
+   "name": "NV",
+   "text": "var NV = (function () { var a = new Float32Array(4096), i; for (i = 0; i < 4096; i++) a[i] = hsh(i * 3.91 + 77); return a; })();",
+   "by": "var NV = null;",
+   "run": "NV = (function () { var a = new Float32Array(4096), i; for (i = 0; i < 4096; i++) a[i] = hsh(i * 3.91 + 77); return a; })();"
+  }
+ ],
+ "koipond": [
+  {
+   "name": "PH,AM",
+   "text": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }",
+   "by": "",
+   "run": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }"
+  },
+  {
+   "name": "NZ",
+   "text": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);",
+   "by": "",
+   "run": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);"
+  },
+  {
+   "name": "IC",
+   "text": "for (y = 0; y < H; y++) for (x = 0; x < W; x++) {\n    i = y * W + x; SOL[i] = y < SHO[x] - 2 || y < 21 || y > 62 || x < 1 || x > 126 ? 1 : 0; EDG[i] = Math.min(1, 0.72 + 0.07 * Math.min(x, W - 1 - x, H - 1 - y)) * 0.968;\n    for (j = 0; j < STN.length; j++) { z = STN[j]; u = (x + 0.5 - z[0]) / (z[2] + 0.4); v = (y + 0.5 - z[1] - 0.6) / (z[3] + 0.6); if (u * u + v * v < 1) SOL[i] = 1; }\n    /* the bottom: rounded pebbles, small far off, broad near by */\n    if (y > 20) {\n      u = 1.4 + (y - 21) * 0.06; a = (x - 64) / u + 60; b = 9.5 * Math.log(1 + (y - 18) * 0.42); d = d2 = 9; id = 0;\n      for (gy = fl(b) - 1; gy <= fl(b) + 1; gy++) for (gx = fl(a / 1.7) - 1; gx <= fl(a / 1.7) + 1; gx++) { v = gx * 31.7 + gy * 7.3; k = (gx + 0.15 + 0.7 * hs(v)) * 1.7 - a; z = gy + 0.15 + 0.7 * hs(v + 5) - b; k = Math.sqrt(k * k * 0.5 + z * z); if (k < d) { d2 = d; d = k; id = v; } else if (k < d2) d2 = k; }\n      PEB[i] = d2 - d < 0.17 ? 0 : 1 + fl(hs(id * 1.3 + 2) * 3.99);\n      d = Math.max(0, y - SHO[x]) / 34; IC[i] = clamp(0.06 + d * 0.72 + 0.5 * fbm(x * 0.06, y * 0.15, 12), 0.03, 1.1); if (IC[i] > 0.86) IC[i] = 0.86 + 0.14 * hs(fl(x / 3) * 3.7 + fl(y / 2) * 9.1);\n      u = (x - 18) / 15; v = (y - 32) / 6; if (u * u + v * v < 1 + 0.6 * fbm(x * 0.2, y * 0.3, 14)) IC[i] = 9;\n    }\n  }",
+   "by": "",
+   "run": "for (y = 0; y < H; y++) for (x = 0; x < W; x++) {\n    i = y * W + x; SOL[i] = y < SHO[x] - 2 || y < 21 || y > 62 || x < 1 || x > 126 ? 1 : 0; EDG[i] = Math.min(1, 0.72 + 0.07 * Math.min(x, W - 1 - x, H - 1 - y)) * 0.968;\n    for (j = 0; j < STN.length; j++) { z = STN[j]; u = (x + 0.5 - z[0]) / (z[2] + 0.4); v = (y + 0.5 - z[1] - 0.6) / (z[3] + 0.6); if (u * u + v * v < 1) SOL[i] = 1; }\n    /* the bottom: rounded pebbles, small far off, broad near by */\n    if (y > 20) {\n      u = 1.4 + (y - 21) * 0.06; a = (x - 64) / u + 60; b = 9.5 * Math.log(1 + (y - 18) * 0.42); d = d2 = 9; id = 0;\n      for (gy = fl(b) - 1; gy <= fl(b) + 1; gy++) for (gx = fl(a / 1.7) - 1; gx <= fl(a / 1.7) + 1; gx++) { v = gx * 31.7 + gy * 7.3; k = (gx + 0.15 + 0.7 * hs(v)) * 1.7 - a; z = gy + 0.15 + 0.7 * hs(v + 5) - b; k = Math.sqrt(k * k * 0.5 + z * z); if (k < d) { d2 = d; d = k; id = v; } else if (k < d2) d2 = k; }\n      PEB[i] = d2 - d < 0.17 ? 0 : 1 + fl(hs(id * 1.3 + 2) * 3.99);\n      d = Math.max(0, y - SHO[x]) / 34; IC[i] = clamp(0.06 + d * 0.72 + 0.5 * fbm(x * 0.06, y * 0.15, 12), 0.03, 1.1); if (IC[i] > 0.86) IC[i] = 0.86 + 0.14 * hs(fl(x / 3) * 3.7 + fl(y / 2) * 9.1);\n      u = (x - 18) / 15; v = (y - 32) / 6; if (u * u + v * v < 1 + 0.6 * fbm(x * 0.2, y * 0.3, 14)) IC[i] = 9;\n    }\n  }"
+  }
+ ],
+ "lamproom": [
+  {
+   "name": "NA,NB",
+   "text": "(function () { for (var i = 0; i < 2048; i++) { NA[i] = n1(i / 40, 40); NB[i] = n1(i / 40, 41); } })();",
+   "by": "",
+   "run": "(function () { for (var i = 0; i < 2048; i++) { NA[i] = n1(i / 40, 40); NB[i] = n1(i / 40, 41); } })();"
+  }
+ ],
+ "maplegorge": [
+  {
+   "name": "PH,AM",
+   "text": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }",
+   "by": "",
+   "run": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }"
+  },
+  {
+   "name": "NZ",
+   "text": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);",
+   "by": "",
+   "run": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);"
+  },
+  {
+   "name": "BN",
+   "text": "for (y = 0; y < 96; y++) for (x = 0; x < 256; x++) { var c0 = x >> 3, e0 = (x & 7) / 8, r0 = fl(y / 8), g0 = (y & 7) / 8, H4 = function (a, b) { return hs((a & 31) + b * 57); }; e0 = e0 * e0 * (3 - 2 * e0); g0 = g0 * g0 * (3 - 2 * g0); BN[y * 256 + x] = lerp(lerp(H4(c0, r0), H4(c0 + 1, r0), e0), lerp(H4(c0, r0 + 1), H4(c0 + 1, r0 + 1), e0), g0); }",
+   "by": "",
+   "run": "for (y = 0; y < 96; y++) for (x = 0; x < 256; x++) { var c0 = x >> 3, e0 = (x & 7) / 8, r0 = fl(y / 8), g0 = (y & 7) / 8, H4 = function (a, b) { return hs((a & 31) + b * 57); }; e0 = e0 * e0 * (3 - 2 * e0); g0 = g0 * g0 * (3 - 2 * g0); BN[y * 256 + x] = lerp(lerp(H4(c0, r0), H4(c0 + 1, r0), e0), lerp(H4(c0, r0 + 1), H4(c0 + 1, r0 + 1), e0), g0); }"
+  }
+ ],
+ "marblerun": [
+  {
+   "name": "LMAP",
+   "text": "var LMP = [[4.5, 31.5, 28], [75.5, 6, 30], [104, 31, 26], [50.5, 22.5, 24]], LMAP = (function () { var m = new Float32Array(N), p, i, d; for (p = 0; p < N; p++) { for (i = 0; i < 4; i++) { d = M.hypot(p % W + .5 - LMP[i][0], ((p / W | 0) + .5 - LMP[i][1]) * 1.05) / (LMP[i][2] * 1.5); if (d < 1) m[p] += (1 - d) * (1 - d) * (i === 2 ? .7 : 1); } if (m[p] < .01) m[p] = 0; } return m; })();",
+   "by": "var LMP = [[4.5, 31.5, 28], [75.5, 6, 30], [104, 31, 26], [50.5, 22.5, 24]], LMAP = null;",
+   "run": "LMAP = (function () { var m = new Float32Array(N), p, i, d; for (p = 0; p < N; p++) { for (i = 0; i < 4; i++) { d = M.hypot(p % W + .5 - LMP[i][0], ((p / W | 0) + .5 - LMP[i][1]) * 1.05) / (LMP[i][2] * 1.5); if (d < 1) m[p] += (1 - d) * (1 - d) * (i === 2 ? .7 : 1); } if (m[p] < .01) m[p] = 0; } return m; })();"
+  },
+  {
+   "name": "CL",
+   "text": "for (y = 0; y < 64; y++) for (x = 0; x < 256; x++) { q = (CD[y * 256 + x] - CD[((y + 61) & 63) * 256 + ((x + 253) & 255)]); CL[y * 256 + x] = clamp(.5 + q * 1.5 + (CD[y * 256 + x] - .5) * .5, 0, 1); }",
+   "by": "",
+   "run": "for (y = 0; y < 64; y++) for (x = 0; x < 256; x++) { q = (CD[y * 256 + x] - CD[((y + 61) & 63) * 256 + ((x + 253) & 255)]); CL[y * 256 + x] = clamp(.5 + q * 1.5 + (CD[y * 256 + x] - .5) * .5, 0, 1); }"
+  }
+ ],
+ "moonlitgeese": [
+  {
+   "name": "PH,AM",
+   "text": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }",
+   "by": "",
+   "run": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }"
+  },
+  {
+   "name": "NZ",
+   "text": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);",
+   "by": "",
+   "run": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);"
+  },
+  {
+   "name": "HSH",
+   "text": "(function () { for (var i = 0; i < W * H; i++) HSH[i] = hs(i * 1.37); })();",
+   "by": "",
+   "run": "(function () { for (var i = 0; i < W * H; i++) HSH[i] = hs(i * 1.37); })();"
+  },
+  {
+   "name": "GH,IC,TX,SC",
+   "text": "for (var y = 0; y < H; y++) for (x = 0; x < W; x++) {\n    var i = y * W + x, b = (y - YB[x]) * 0.9 + (x - 64) * 0.045 * (y > YB[x] ? 1 : 0), it = lerp(43, 37, sm(x, 86, 97)) + (vn(x * 0.4, 9, 7) - 0.5), is = y < 47 ? Math.min((y - it) * 1.2, (41.8 + (x - 90) * 0.02 - y) * 1.6) + (x > 96 ? 1.4 : 0) * (y >= it && y < 42 ? 1 : 0) : -9;\n    GH[i] = Math.max(b, is);\n    var d = Math.min(Math.max(0, YB[x] - y), Math.max(0, Math.abs(y - 39.5) - 2) + Math.max(0, 92 - x), x < 14 ? Math.max(0, Math.abs(y - 49) - 1.5) + Math.max(0, x - 6) * 0.8 : 99);\n    IC[i] = Math.max(0.02, d / 24 + 0.5 * (fbm(x * 0.07, y * 0.16, 12)) + 0.1); if (IC[i] > 0.6) IC[i] = 0.6 + 0.38 * (1 - Math.exp(-(IC[i] - 0.6) * 0.9));\n    if (y < 38) IC[i] = 1.3 - (y > 35 ? (y - 35) * 0.12 : 0) + 0.25 * fbm(x * 0.06, y * 0.3, 5);\n    var pd = Math.sqrt((x - 70) * (x - 70) / 260 + (y - 48.6) * (y - 48.6) / 9); if (pd < 1.25) IC[i] = Math.max(IC[i], 1.6 - pd * 0.55 + 0.5 * fbm(x * 0.12, y * 0.3, 8));\n    TX[i] = fbm(x * 0.06, y * 0.32, 21) + 0.5; SC[i] = clamp(0.5 + 1.1 * fbm(x * 0.09, y * 0.34, 31), 0.03, 0.98);\n  }",
+   "by": "",
+   "run": "for (var y = 0; y < H; y++) for (x = 0; x < W; x++) {\n    var i = y * W + x, b = (y - YB[x]) * 0.9 + (x - 64) * 0.045 * (y > YB[x] ? 1 : 0), it = lerp(43, 37, sm(x, 86, 97)) + (vn(x * 0.4, 9, 7) - 0.5), is = y < 47 ? Math.min((y - it) * 1.2, (41.8 + (x - 90) * 0.02 - y) * 1.6) + (x > 96 ? 1.4 : 0) * (y >= it && y < 42 ? 1 : 0) : -9;\n    GH[i] = Math.max(b, is);\n    var d = Math.min(Math.max(0, YB[x] - y), Math.max(0, Math.abs(y - 39.5) - 2) + Math.max(0, 92 - x), x < 14 ? Math.max(0, Math.abs(y - 49) - 1.5) + Math.max(0, x - 6) * 0.8 : 99);\n    IC[i] = Math.max(0.02, d / 24 + 0.5 * (fbm(x * 0.07, y * 0.16, 12)) + 0.1); if (IC[i] > 0.6) IC[i] = 0.6 + 0.38 * (1 - Math.exp(-(IC[i] - 0.6) * 0.9));\n    if (y < 38) IC[i] = 1.3 - (y > 35 ? (y - 35) * 0.12 : 0) + 0.25 * fbm(x * 0.06, y * 0.3, 5);\n    var pd = Math.sqrt((x - 70) * (x - 70) / 260 + (y - 48.6) * (y - 48.6) / 9); if (pd < 1.25) IC[i] = Math.max(IC[i], 1.6 - pd * 0.55 + 0.5 * fbm(x * 0.12, y * 0.3, 8));\n    TX[i] = fbm(x * 0.06, y * 0.32, 21) + 0.5; SC[i] = clamp(0.5 + 1.1 * fbm(x * 0.09, y * 0.34, 31), 0.03, 0.98);\n  }"
+  }
+ ],
+ "orrery": [
+  {
+   "name": "SPK,DST,ANG,LM,SNL,FRO,STK",
+   "text": "(function () { var x, y, p, d, dx, dy, a, b;\n  for (y = 0; y < H; y++) for (x = 0; x < W; x++) { p = y * W + x; SPK[p] = hsh(x * 1.7 + y * 131.3);\n    REG[p] = y >= TB ? 3 : x >= WX0 && x < WX1 && y < WY1 ? (x === MU || x === MU + 1 ? 2 : 1) : x >= WX0 - 3 && x < WX1 + 2 && y < WY1 + 2 || x < WX1 + 4 && y >= WY1 + 1 && y < WY1 + 4 ? 2 : 0;\n    dx = x + .5 - LX; dy = y + .5 - LY; d = M.sqrt(dx * dx + dy * dy); DST[p] = d; ANG[p] = M.atan2(dy, dx);\n    LM[p] = y >= TB ? .75 * M.exp(-M.pow(M.sqrt(dx * dx + (y - 52) * (y - 52) * 5) / 44, 1.6)) : .95 * M.exp(-d / 21) + .3 * M.exp(-d / 60);\n    /* high light: a slanting path from the window over the table, up the case and its wheels */\n    a = x - (y - 40) * 1.7; TLM[p] = y >= 43 ? sm((a - 7) / 3) * sm((37 - a) / 3) * (1 - .86 * sm(1.7 - M.abs(a - 26.5))) : 0;\n    /* low light: the shape of the window on the far wall */\n    a = x - (y - 20) * .16; DPM[p] = y < TB ? sm((y - 6.2) / 1.6) * sm((40.5 - y) / 1.6) * sm((a - 82) / 1.6) * sm((123 - a) / 1.6) * (1 - .8 * sm(1.9 - M.abs(a - 111))) : .3 * sm((x - 60) / 30) * sm((y - 46) / 9);\n    SNL[p] = y < TB ? M.exp(-y / 15) * (.5 + .5 * M.exp(-M.abs(x - 40) / 50)) : .35 * M.exp(-M.abs(x - 40) / 30);\n    /* star chart painted on the wall round the lamp */\n    d = M.sqrt(dx * dx + dy * dy); if (x > WX1 + 1 && y < TB) CHA[p] = M.max(0, 1 - M.abs(d - 27) / .8, 1 - M.abs(d - 41) / .8) * .8;\n    if (REG[p] === 1) { a = M.min(x - WX0, x < MU ? MU - 1 - x : 40, WX1 - 1 - x, x > MU + 1 ? x - MU - 2 : 40); b = WY1 - 1 - y; FRO[p] = M.min(a * .9 + b * .32, b * .8 + a * .22) + 5 * nz(x * .55 + y * .3, y * .5 - x * .2) - 1.5; } }\n  for (x = 0; x < 128; x++) { HILL[x] = M.round(35.5 - 3.2 * M.exp(-M.pow((x - 31) / 11, 2)) - 1.4 * M.exp(-M.pow((x - 8) / 7, 2)) - nt1(x * .3, 4) * 1.3); HIL2[x] = M.round(39 - 3 * M.exp(-M.pow((x - 47) / 9, 2)) - 1.5 * M.exp(-M.pow((x - 4) / 12, 2)) - nt1(x * .24, 9)); }\n  for (y = 0; y < 40; y++) for (x = 0; x < 256; x++) { a = nz(x * .035 + y * .05, y * .2 + 7) * .75 + nz(x * .1, y * .45 + 30) * .25; b = nz((x - 256) * .035 + y * .05, y * .2 + 7) * .75 + nz((x - 256) * .1, y * .45 + 30) * .25; STK[y * 256 + x] = a + (b - a) * smooth01(x, 180, 256) - .5; } })();",
+   "by": "",
+   "run": "(function () { var x, y, p, d, dx, dy, a, b;\n  for (y = 0; y < H; y++) for (x = 0; x < W; x++) { p = y * W + x; SPK[p] = hsh(x * 1.7 + y * 131.3);\n    REG[p] = y >= TB ? 3 : x >= WX0 && x < WX1 && y < WY1 ? (x === MU || x === MU + 1 ? 2 : 1) : x >= WX0 - 3 && x < WX1 + 2 && y < WY1 + 2 || x < WX1 + 4 && y >= WY1 + 1 && y < WY1 + 4 ? 2 : 0;\n    dx = x + .5 - LX; dy = y + .5 - LY; d = M.sqrt(dx * dx + dy * dy); DST[p] = d; ANG[p] = M.atan2(dy, dx);\n    LM[p] = y >= TB ? .75 * M.exp(-M.pow(M.sqrt(dx * dx + (y - 52) * (y - 52) * 5) / 44, 1.6)) : .95 * M.exp(-d / 21) + .3 * M.exp(-d / 60);\n    /* high light: a slanting path from the window over the table, up the case and its wheels */\n    a = x - (y - 40) * 1.7; TLM[p] = y >= 43 ? sm((a - 7) / 3) * sm((37 - a) / 3) * (1 - .86 * sm(1.7 - M.abs(a - 26.5))) : 0;\n    /* low light: the shape of the window on the far wall */\n    a = x - (y - 20) * .16; DPM[p] = y < TB ? sm((y - 6.2) / 1.6) * sm((40.5 - y) / 1.6) * sm((a - 82) / 1.6) * sm((123 - a) / 1.6) * (1 - .8 * sm(1.9 - M.abs(a - 111))) : .3 * sm((x - 60) / 30) * sm((y - 46) / 9);\n    SNL[p] = y < TB ? M.exp(-y / 15) * (.5 + .5 * M.exp(-M.abs(x - 40) / 50)) : .35 * M.exp(-M.abs(x - 40) / 30);\n    /* star chart painted on the wall round the lamp */\n    d = M.sqrt(dx * dx + dy * dy); if (x > WX1 + 1 && y < TB) CHA[p] = M.max(0, 1 - M.abs(d - 27) / .8, 1 - M.abs(d - 41) / .8) * .8;\n    if (REG[p] === 1) { a = M.min(x - WX0, x < MU ? MU - 1 - x : 40, WX1 - 1 - x, x > MU + 1 ? x - MU - 2 : 40); b = WY1 - 1 - y; FRO[p] = M.min(a * .9 + b * .32, b * .8 + a * .22) + 5 * nz(x * .55 + y * .3, y * .5 - x * .2) - 1.5; } }\n  for (x = 0; x < 128; x++) { HILL[x] = M.round(35.5 - 3.2 * M.exp(-M.pow((x - 31) / 11, 2)) - 1.4 * M.exp(-M.pow((x - 8) / 7, 2)) - nt1(x * .3, 4) * 1.3); HIL2[x] = M.round(39 - 3 * M.exp(-M.pow((x - 47) / 9, 2)) - 1.5 * M.exp(-M.pow((x - 4) / 12, 2)) - nt1(x * .24, 9)); }\n  for (y = 0; y < 40; y++) for (x = 0; x < 256; x++) { a = nz(x * .035 + y * .05, y * .2 + 7) * .75 + nz(x * .1, y * .45 + 30) * .25; b = nz((x - 256) * .035 + y * .05, y * .2 + 7) * .75 + nz((x - 256) * .1, y * .45 + 30) * .25; STK[y * 256 + x] = a + (b - a) * smooth01(x, 180, 256) - .5; } })();"
+  }
+ ],
+ "pinecliff": [
+  {
+   "name": "PH,AM",
+   "text": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }",
+   "by": "",
+   "run": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }"
+  },
+  {
+   "name": "NZ",
+   "text": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);",
+   "by": "",
+   "run": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);"
+  },
+  {
+   "name": "NZ,GR,WOB",
+   "text": "for (y = 0; y < H; y++) for (x = 0; x < W; x++) { n = y * W + x; NZ[n] = clamp(0.5 + (noise(x / 7, y / 1.7) - 0.5) * 1.15, 0.02, 0.98); GR[n] = 0.014 * Math.sin((y + 4 * noise(x / 40, y / 13)) * 2.1); WOB[n] = 260 * (noise(x / 15 + 4, y / 7) - 0.5); }",
+   "by": "",
+   "run": "for (y = 0; y < H; y++) for (x = 0; x < W; x++) { n = y * W + x; NZ[n] = clamp(0.5 + (noise(x / 7, y / 1.7) - 0.5) * 1.15, 0.02, 0.98); GR[n] = 0.014 * Math.sin((y + 4 * noise(x / 40, y / 13)) * 2.1); WOB[n] = 260 * (noise(x / 15 + 4, y / 7) - 0.5); }"
+  },
+  {
+   "name": "AM",
+   "text": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { n = y * W + x; v = Math.log((y - HZ + 3) / 3); PH[n] = fl(mod(v * 118 + x * 0.3 + (noise(x / 17, v * 2.6) - 0.5) * 46, 64)); AM[n] = (0.3 + 0.95 * noise(x / 10 + 9, v * 7 + 5)) * sm(y, HZ, HZ + 8); }",
+   "by": "",
+   "run": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { n = y * W + x; v = Math.log((y - HZ + 3) / 3); PH[n] = fl(mod(v * 118 + x * 0.3 + (noise(x / 17, v * 2.6) - 0.5) * 46, 64)); AM[n] = (0.3 + 0.95 * noise(x / 10 + 9, v * 7 + 5)) * sm(y, HZ, HZ + 8); }"
+  }
+ ],
+ "plumgarden": [
+  {
+   "name": "PH,AM",
+   "text": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }",
+   "by": "",
+   "run": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }"
+  },
+  {
+   "name": "NZ",
+   "text": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);",
+   "by": "",
+   "run": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);"
+  },
+  {
+   "name": "SF,GF",
+   "text": "(function () {\n  var x, y, d, n, i, u, PU = [[16, 62, 8, 1.1, 1], [44, 61.5, 9, 1, 1.5], [70, 62.5, 6, 1, 1.2]];\n  for (x = 0; x < W; x++) HIL.push(rn(34.5 - 13.5 * sm(x, -26, 12) * (1 - 0.72 * sm(x, 14, 40)) * (1 - sm(x, 36, 66)) - 3 * sm(x, 96, 126) + 1.6 * fbm(x * 0.12, 1, 5)));\n  for (y = HOR; y < H; y++) for (x = 0; x < W; x++) {\n    i = y * W + x; n = fbm(x * 0.09, y * 0.26, 2); SF[i] = clamp(0.5 + n * 1.3 + (hs(i) - 0.5) * 0.14, 0.02, 0.98);\n    /* below nought: pond, and how far from the shore. Above: how high the water must rise to cover this spot */\n    d = Math.max(farShore(x) - y, y - nearShore(x)); u = (Math.sqrt((x - 8) * (x - 8) / 64 + (y - 50) * (y - 50) / 5) - 1) * -3; d = Math.max(d, u);\n    d = d < 0 ? d - 0.2 : 2.4 + d * 1.1 + n * 2 + (x > 80 && y > 50 ? 5 : 0);\n    PU.forEach(function (p) { var e = Math.sqrt((x - p[0]) * (x - p[0]) / (p[2] * p[2]) + (y - p[1]) * (y - p[1]) / (p[3] * p[3])); e = e < 1.6 ? p[4] + (e - 0.55) * 2.4 + n : 99; if (d > 0.4 && e < d) d = Math.max(0.5, e); });\n    GF[i] = d;\n    /* 0 moss, 1 moss in shade, 2 raked gravel, 3 the rake's furrows */\n    GK[i] = y > 58 && x < 86 - (y - 58) * 1.4 && y - nearShore(x) > 0.9 ? ((y + (x > 58 ? 1 : 0)) % 2 ? 2 : 3) : (n > 0.13 || y < 38.5 ? 1 : 0);\n  }\n  for (x = 0; x < W; x++) { var tp = 35.2 - 6 * Math.pow(vn(x * 0.13, 3, 4), 1.4) + 2.4 * fbm(x * 0.6, 9, 6), bt = 37.6 + 1.4 * fbm(x * 0.4, 2, 9); if (vn(x * 0.13, 3, 4) < 0.2 || x > 40 && x < 64 + 2 * vn(x, 1, 2)) continue; for (y = rn(tp); y < bt; y++) { d = fbm(x * 0.22, y * 0.5, 8) + (y - tp) * 0.05; if (d > 0.34) continue; ORC.push([x, y, d > 0.1 ? 1 : 0]); } if (x % 9 === 4) for (y = rn(bt); y < 40; y++) ORC.push([x, y, 2]); }\n})();",
+   "by": "",
+   "run": "(function () {\n  var x, y, d, n, i, u, PU = [[16, 62, 8, 1.1, 1], [44, 61.5, 9, 1, 1.5], [70, 62.5, 6, 1, 1.2]];\n  for (x = 0; x < W; x++) HIL.push(rn(34.5 - 13.5 * sm(x, -26, 12) * (1 - 0.72 * sm(x, 14, 40)) * (1 - sm(x, 36, 66)) - 3 * sm(x, 96, 126) + 1.6 * fbm(x * 0.12, 1, 5)));\n  for (y = HOR; y < H; y++) for (x = 0; x < W; x++) {\n    i = y * W + x; n = fbm(x * 0.09, y * 0.26, 2); SF[i] = clamp(0.5 + n * 1.3 + (hs(i) - 0.5) * 0.14, 0.02, 0.98);\n    /* below nought: pond, and how far from the shore. Above: how high the water must rise to cover this spot */\n    d = Math.max(farShore(x) - y, y - nearShore(x)); u = (Math.sqrt((x - 8) * (x - 8) / 64 + (y - 50) * (y - 50) / 5) - 1) * -3; d = Math.max(d, u);\n    d = d < 0 ? d - 0.2 : 2.4 + d * 1.1 + n * 2 + (x > 80 && y > 50 ? 5 : 0);\n    PU.forEach(function (p) { var e = Math.sqrt((x - p[0]) * (x - p[0]) / (p[2] * p[2]) + (y - p[1]) * (y - p[1]) / (p[3] * p[3])); e = e < 1.6 ? p[4] + (e - 0.55) * 2.4 + n : 99; if (d > 0.4 && e < d) d = Math.max(0.5, e); });\n    GF[i] = d;\n    /* 0 moss, 1 moss in shade, 2 raked gravel, 3 the rake's furrows */\n    GK[i] = y > 58 && x < 86 - (y - 58) * 1.4 && y - nearShore(x) > 0.9 ? ((y + (x > 58 ? 1 : 0)) % 2 ? 2 : 3) : (n > 0.13 || y < 38.5 ? 1 : 0);\n  }\n  for (x = 0; x < W; x++) { var tp = 35.2 - 6 * Math.pow(vn(x * 0.13, 3, 4), 1.4) + 2.4 * fbm(x * 0.6, 9, 6), bt = 37.6 + 1.4 * fbm(x * 0.4, 2, 9); if (vn(x * 0.13, 3, 4) < 0.2 || x > 40 && x < 64 + 2 * vn(x, 1, 2)) continue; for (y = rn(tp); y < bt; y++) { d = fbm(x * 0.22, y * 0.5, 8) + (y - tp) * 0.05; if (d > 0.34) continue; ORC.push([x, y, d > 0.1 ? 1 : 0]); } if (x % 9 === 4) for (y = rn(bt); y < 40; y++) ORC.push([x, y, 2]); }\n})();"
+  },
+  {
+   "name": "BKF",
+   "text": "BK.forEach(function (b, i) { var ax = SX - b[0], ay = SY - b[1], al = Math.sqrt(ax * ax + ay * ay) || 1, cx = MX - b[0], cy = MY - b[1], cl = Math.sqrt(cx * cx + cy * cy) || 1; BKX[i] = b[0]; BKY[i] = b[1]; BKK[i] = b[5]; BKF.set([b[2], b[3], b[4], b[7], ax / al, ay / al, cx / cl, cy / cl, Math.max(0, 1.05 - (Math.abs(ax) + Math.abs(ay)) / 75)], i * 9); });",
+   "by": "",
+   "run": "BK.forEach(function (b, i) { var ax = SX - b[0], ay = SY - b[1], al = Math.sqrt(ax * ax + ay * ay) || 1, cx = MX - b[0], cy = MY - b[1], cl = Math.sqrt(cx * cx + cy * cy) || 1; BKX[i] = b[0]; BKY[i] = b[1]; BKK[i] = b[5]; BKF.set([b[2], b[3], b[4], b[7], ax / al, ay / al, cx / cl, cy / cl, Math.max(0, 1.05 - (Math.abs(ax) + Math.abs(ay)) / 75)], i * 9); });"
+  },
+  {
+   "name": "PH",
+   "text": "for (i9 = 0; i9 < N; i9++) { x9 = i9 % W; y9 = fl(i9 / W); PH[i9] = hs((x9 >> 1) * 3.1 + y9 * 57.7) / (y9 > 48 && y9 < 57 ? 0.6 : 0.34); }",
+   "by": "",
+   "run": "for (i9 = 0; i9 < N; i9++) { x9 = i9 % W; y9 = fl(i9 / W); PH[i9] = hs((x9 >> 1) * 3.1 + y9 * 57.7) / (y9 > 48 && y9 < 57 ? 0.6 : 0.34); }"
+  }
+ ],
+ "redpeak": [
+  {
+   "name": "PH,AM",
+   "text": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }",
+   "by": "",
+   "run": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }"
+  },
+  {
+   "name": "NZ",
+   "text": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);",
+   "by": "",
+   "run": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);"
+  },
+  {
+   "name": "NZ,GR",
+   "text": "for (y = 0; y < H; y++) for (x = 0; x < W; x++) { NZ[y * W + x] = clamp(0.5 + (noise(x / 9, y / 1.7) - 0.5) * 1.15, 0.02, 0.98); GR[y * W + x] = 0.014 * Math.sin((y + 5 * noise(x / 34, y / 13)) * 2.1); }",
+   "by": "",
+   "run": "for (y = 0; y < H; y++) for (x = 0; x < W; x++) { NZ[y * W + x] = clamp(0.5 + (noise(x / 9, y / 1.7) - 0.5) * 1.15, 0.02, 0.98); GR[y * W + x] = 0.014 * Math.sin((y + 5 * noise(x / 34, y / 13)) * 2.1); }"
+  },
+  {
+   "name": "WN",
+   "text": "for (y = 0; y < 64; y++) for (x = 0; x < 256; x++) { a = noise(x / 13, y * 0.9 + 3); b = noise((x - 256) / 13, y * 0.9 + 3); u = sm(x, 200, 255); WN[y * 256 + x] = a * (1 - u) + b * u; }",
+   "by": "",
+   "run": "for (y = 0; y < 64; y++) for (x = 0; x < 256; x++) { a = noise(x / 13, y * 0.9 + 3); b = noise((x - 256) / 13, y * 0.9 + 3); u = sm(x, 200, 255); WN[y * 256 + x] = a * (1 - u) + b * u; }"
+  }
+ ],
+ "sandcastle": [
+  {
+   "name": "GR,UPN,GUL,GE",
+   "text": "(function () {\n  var x, y, i, p, q, e, m;\n  for (p = 0; p < FBZ; p++) { x = p % W; y = p / W | 0; GR[p] = (hsh(p * 1.37) - 0.5) * 0.09 + (hsh(Math.floor(x / 2) * 3.1 + y * 17.7) - 0.5) * 0.06; UPN[p] = 0.42 + 0.5 * nz(x * 5, y * 4) + 0.22 * (hsh(p * 2.3) - 0.5); }\n  /* hail craters: dark cup, light lower rim, spaced by hand of a grid */\n  for (y = 3; y < 64; y += 4) for (x = 2; x < W - 3; x += 5) { q = x + Math.floor(hsh(x * 3.3 + y) * 4); e = y + Math.floor(hsh(x + y * 5.1) * 3); if (e > 62 || q > 125) continue; p = e * W + q; PIT[p] -= 0.42; PIT[p + 1] -= 0.3; PIT[p + W] += 0.2; PIT[p + W + 1] += 0.26; }\n  /* gullies: each starts at a height and wanders down, wider below */\n  for (i = 0; i < 30; i++) { x = 40 + hsh(i * 4.3) * 84; y = 20 + Math.floor(hsh(i * 7.9) * 22); m = hsh(i * 2.9); for (e = 0; e < 26 && y + e < 57; e++) { x += (nz(i * 31 + e * 5, i * 7) - 0.5) * 1.6; p = (y + e) * W + Math.round(x); if (GUL[p] > m) GUL[p] = m * 0.8 + e * 0.006; if (e > 9 && GUL[p + 1] > m) GUL[p + 1] = m * 0.8 + 0.3; } }\n  /* height of the beach: rises towards us and to the right; moat and channel cut in */\n  for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { p = y * W + x; e = 0.1 + (y - 47) / 17 * 0.66 + (nz(x * 2.2, y * 5) - 0.5) * 0.16; e += smooth01(x, 42 + (y - 58) * 0.8, 58 + (y - 58) * 0.8) * 1.3; if (y < 56) e += smooth01(x, 36, 44) * 1; if (x > 12 && x < 44) { q = 56.6 + 0.5 * Math.sin(x * 0.13); m = Math.abs(y - q) / (2.2 + (44 - x) * 0.06); if (m < 1) e = Math.min(e, 0.02 + 0.3 * m * m + (44 - x) * 0.012); }\n    if (x >= 44) { /* moat: narrow by the spit with the toys, wide before the gate, narrow again behind the turret; the near sand rises gently from it */\n      q = 59.4 + 5.2 * smooth01(x, 62, 70) - 1.4 * smooth01(x, 86, 92) - 4.6 * smooth01(x, 96, 104) + 0.5 * Math.sin(x * 0.5); if (y < q) { m = Math.abs(y - (56 + q) / 2) / ((q - 55) / 2); e = 0.02 + 0.3 * m * m; } else e = Math.min(1.35, 0.36 + (y - q) * 0.13 + smooth01(x, 98, 112) * 0.3 + (nz(x * 3, y * 7) - 0.5) * 0.1);\n      m = Math.pow((x - 98.5) / 5.6, 2) + Math.pow((y - 62) / 1.7, 2); if (m < 1.3 && y > 59) e = Math.min(e, 0.3 * m - 0.12); }\n    GE[p] = e; }\n})();",
+   "by": "",
+   "run": "(function () {\n  var x, y, i, p, q, e, m;\n  for (p = 0; p < FBZ; p++) { x = p % W; y = p / W | 0; GR[p] = (hsh(p * 1.37) - 0.5) * 0.09 + (hsh(Math.floor(x / 2) * 3.1 + y * 17.7) - 0.5) * 0.06; UPN[p] = 0.42 + 0.5 * nz(x * 5, y * 4) + 0.22 * (hsh(p * 2.3) - 0.5); }\n  /* hail craters: dark cup, light lower rim, spaced by hand of a grid */\n  for (y = 3; y < 64; y += 4) for (x = 2; x < W - 3; x += 5) { q = x + Math.floor(hsh(x * 3.3 + y) * 4); e = y + Math.floor(hsh(x + y * 5.1) * 3); if (e > 62 || q > 125) continue; p = e * W + q; PIT[p] -= 0.42; PIT[p + 1] -= 0.3; PIT[p + W] += 0.2; PIT[p + W + 1] += 0.26; }\n  /* gullies: each starts at a height and wanders down, wider below */\n  for (i = 0; i < 30; i++) { x = 40 + hsh(i * 4.3) * 84; y = 20 + Math.floor(hsh(i * 7.9) * 22); m = hsh(i * 2.9); for (e = 0; e < 26 && y + e < 57; e++) { x += (nz(i * 31 + e * 5, i * 7) - 0.5) * 1.6; p = (y + e) * W + Math.round(x); if (GUL[p] > m) GUL[p] = m * 0.8 + e * 0.006; if (e > 9 && GUL[p + 1] > m) GUL[p + 1] = m * 0.8 + 0.3; } }\n  /* height of the beach: rises towards us and to the right; moat and channel cut in */\n  for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { p = y * W + x; e = 0.1 + (y - 47) / 17 * 0.66 + (nz(x * 2.2, y * 5) - 0.5) * 0.16; e += smooth01(x, 42 + (y - 58) * 0.8, 58 + (y - 58) * 0.8) * 1.3; if (y < 56) e += smooth01(x, 36, 44) * 1; if (x > 12 && x < 44) { q = 56.6 + 0.5 * Math.sin(x * 0.13); m = Math.abs(y - q) / (2.2 + (44 - x) * 0.06); if (m < 1) e = Math.min(e, 0.02 + 0.3 * m * m + (44 - x) * 0.012); }\n    if (x >= 44) { /* moat: narrow by the spit with the toys, wide before the gate, narrow again behind the turret; the near sand rises gently from it */\n      q = 59.4 + 5.2 * smooth01(x, 62, 70) - 1.4 * smooth01(x, 86, 92) - 4.6 * smooth01(x, 96, 104) + 0.5 * Math.sin(x * 0.5); if (y < q) { m = Math.abs(y - (56 + q) / 2) / ((q - 55) / 2); e = 0.02 + 0.3 * m * m; } else e = Math.min(1.35, 0.36 + (y - q) * 0.13 + smooth01(x, 98, 112) * 0.3 + (nz(x * 3, y * 7) - 0.5) * 0.1);\n      m = Math.pow((x - 98.5) / 5.6, 2) + Math.pow((y - 62) / 1.7, 2); if (m < 1.3 && y > 59) e = Math.min(e, 0.3 * m - 0.12); }\n    GE[p] = e; }\n})();"
+  },
+  {
+   "name": "CL9",
+   "text": "for (y = 0; y < 64; y++) for (x = 0; x < 256; x++) { q = 0; [[2, 2, 0.6], [4, 5, 0.4]].forEach(function (d) { q += (CD[y * 256 + x] - CD[((y + 64 - d[1]) & 63) * 256 + ((x + 256 - d[0]) & 255)]) * d[2]; }); CL9[y * 256 + x] = clamp(0.5 + q * 1.5 + (CD[y * 256 + x] - 0.5) * 0.35, 0, 1); }",
+   "by": "",
+   "run": "for (y = 0; y < 64; y++) for (x = 0; x < 256; x++) { q = 0; [[2, 2, 0.6], [4, 5, 0.4]].forEach(function (d) { q += (CD[y * 256 + x] - CD[((y + 64 - d[1]) & 63) * 256 + ((x + 256 - d[0]) & 255)]) * d[2]; }); CL9[y * 256 + x] = clamp(0.5 + q * 1.5 + (CD[y * 256 + x] - 0.5) * 0.35, 0, 1); }"
+  }
+ ],
+ "seaofclouds": [
+  {
+   "name": "NV",
+   "text": "var NV = (function () { var a = new Float32Array(4096), i; for (i = 0; i < 4096; i++) a[i] = hsh(i * 2.73 + 41); return a; })();",
+   "by": "var NV = null;",
+   "run": "NV = (function () { var a = new Float32Array(4096), i; for (i = 0; i < 4096; i++) a[i] = hsh(i * 2.73 + 41); return a; })();"
+  }
+ ],
+ "shipbottle": [
+  {
+   "name": "MISTP",
+   "text": "MISTP = new Float32Array(MISTP);",
+   "by": "",
+   "run": "MISTP = new Float32Array(MISTP);"
+  }
+ ],
+ "snowglobe": [
+  {
+   "name": "UPL",
+   "text": "(function () { for (var y = 0; y < YB; y++) for (var x = 40; x < 122; x++) { var d = Math.sqrt(Math.pow((x - CX) / 1.15, 2) + Math.pow(y - 52, 2)); UPL[y * W + x] = Math.pow(clamp(1 - d / 48, 0, 1), 1.35); } })();",
+   "by": "",
+   "run": "(function () { for (var y = 0; y < YB; y++) for (var x = 40; x < 122; x++) { var d = Math.sqrt(Math.pow((x - CX) / 1.15, 2) + Math.pow(y - 52, 2)); UPL[y * W + x] = Math.pow(clamp(1 - d / 48, 0, 1), 1.35); } })();"
+  },
+  {
+   "name": "BRE",
+   "text": "(function () { var i, x, y, a, p; /* frost: a plain white ring on the outer 5 px of the glass, nothing further in */\n  for (i = 0; i < GP.length; i++) { p = GP[i]; x = p % W; y = p / W | 0; a = (1 - RR[p]) * R; if (a < 5) FRO[p] = a / 6.4 + 0.16 * (nz(x * 3, y * 3) - 0.5); BRE[p] = clamp(0.5 + 0.5 * smooth01(RR[p], 0.2, 0.9) + 0.35 * (nz(x * 3, y * 4) - 0.5) - 0.42 * Math.exp(-Math.pow((x - 80) / 15, 2) - Math.pow((y - 34) / 12, 2)), 0, 1); } })();",
+   "by": "",
+   "run": "(function () { var i, x, y, a, p; /* frost: a plain white ring on the outer 5 px of the glass, nothing further in */\n  for (i = 0; i < GP.length; i++) { p = GP[i]; x = p % W; y = p / W | 0; a = (1 - RR[p]) * R; if (a < 5) FRO[p] = a / 6.4 + 0.16 * (nz(x * 3, y * 3) - 0.5); BRE[p] = clamp(0.5 + 0.5 * smooth01(RR[p], 0.2, 0.9) + 0.35 * (nz(x * 3, y * 4) - 0.5) - 0.42 * Math.exp(-Math.pow((x - 80) / 15, 2) - Math.pow((y - 34) / 12, 2)), 0, 1); } })();"
+  }
+ ],
+ "stormplain": [
+  {
+   "name": "NV",
+   "text": "var NV = (function () { var a = new Float32Array(4096), i; for (i = 0; i < 4096; i++) a[i] = hsh(i * 2.17 + 41); return a; })();",
+   "by": "var NV = null;",
+   "run": "NV = (function () { var a = new Float32Array(4096), i; for (i = 0; i < 4096; i++) a[i] = hsh(i * 2.17 + 41); return a; })();"
+  }
+ ],
+ "terrarium": [
+  {
+   "name": "GN,CM,BM,MM,COND",
+   "text": "(function () {\n  var x, y, i;\n  for (x = OX0; x < OX1; x++) { var r = Math.floor(ridge(x) + (hsh(x >> 1) > 0.5 ? 0.4 : 0)); for (y = r; y < 62; y++) { var d = y - r, s = 55 + 0.8 * Math.sin(x * 0.3), q = d < 1 ? 0 : d < 4 + Math.sin(x * 0.2) ? 1 : y < s ? (y > s - 3 ? 3 : 2) : y < 58 ? 4 : 5; GR.push((y * W + x) * 3, q); } }\n  for (y = 0; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; GN[i] = clamp(0.5 + 0.28 * Math.sin(x * 0.23 + y * 0.31 + 1) + 0.22 * Math.sin(x * 0.11 - y * 0.5) + 0.12 * Math.sin(x * 0.7 + y * 0.2), 0.02, 0.98);\n    CM[i] = 1 / (1 + Math.pow((x - 20) / 26, 2) + Math.pow((y - 45) / 26, 2)); BM[i] = y < 40 ? 0 : Math.exp(-Math.pow((x - SX) / (9 + (y - 40) * 1.7), 2)); var dm = Math.pow((x - 100) / 15, 2) + Math.pow((y - 30) / 13, 2); MM[i] = Math.exp(-dm); COND[i] = 0.58 + 0.24 * GN[i]; }\n})();",
+   "by": "",
+   "run": "(function () {\n  var x, y, i;\n  for (x = OX0; x < OX1; x++) { var r = Math.floor(ridge(x) + (hsh(x >> 1) > 0.5 ? 0.4 : 0)); for (y = r; y < 62; y++) { var d = y - r, s = 55 + 0.8 * Math.sin(x * 0.3), q = d < 1 ? 0 : d < 4 + Math.sin(x * 0.2) ? 1 : y < s ? (y > s - 3 ? 3 : 2) : y < 58 ? 4 : 5; GR.push((y * W + x) * 3, q); } }\n  for (y = 0; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; GN[i] = clamp(0.5 + 0.28 * Math.sin(x * 0.23 + y * 0.31 + 1) + 0.22 * Math.sin(x * 0.11 - y * 0.5) + 0.12 * Math.sin(x * 0.7 + y * 0.2), 0.02, 0.98);\n    CM[i] = 1 / (1 + Math.pow((x - 20) / 26, 2) + Math.pow((y - 45) / 26, 2)); BM[i] = y < 40 ? 0 : Math.exp(-Math.pow((x - SX) / (9 + (y - 40) * 1.7), 2)); var dm = Math.pow((x - 100) / 15, 2) + Math.pow((y - 30) / 13, 2); MM[i] = Math.exp(-dm); COND[i] = 0.58 + 0.24 * GN[i]; }\n})();"
+  },
+  {
+   "name": "GLOW9",
+   "text": "var GLOW9 = (function () { var o = [], x, y, a; for (y = 14; y < 64; y++) for (x = 0; x < 52; x++) { a = 1 - ((x - 15) * (x - 15) / 1150 + (y - 43) * (y - 43) / (y < 43 ? 780 : 1000)); if (a > 0) { a = a * a * (y > 53 ? 0.62 : 0.5) * (0.35 + 0.65 * smooth01(y, 14, 34)); if (x > 27 && y < 52) a *= 0.25; if (a > 0.004) o.push((y * W + x) * 3, a); } } return new Float64Array(o); })();",
+   "by": "var GLOW9 = null;",
+   "run": "GLOW9 = (function () { var o = [], x, y, a; for (y = 14; y < 64; y++) for (x = 0; x < 52; x++) { a = 1 - ((x - 15) * (x - 15) / 1150 + (y - 43) * (y - 43) / (y < 43 ? 780 : 1000)); if (a > 0) { a = a * a * (y > 53 ? 0.62 : 0.5) * (0.35 + 0.65 * smooth01(y, 14, 34)); if (x > 27 && y < 52) a *= 0.25; if (a > 0.004) o.push((y * W + x) * 3, a); } } return new Float64Array(o); })();"
+  }
+ ],
+ "toriishore": [
+  {
+   "name": "PH,AM",
+   "text": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }",
+   "by": "",
+   "run": "for (y = HZ; y < H; y++) for (x = 0; x < W; x++) { i = y * W + x; PH[i] = cyc(y + 0.5) + BEND[x] + 40; v = 0.5 + 0.5 * Math.sin(x * (0.5 - (y - HZ) * 0.013) + fl(y / 2) * 2.7) * Math.sin(x * 0.11 + y * 1.3); AM[i] = 0.35 + 0.75 * v; }"
+  },
+  {
+   "name": "NZ",
+   "text": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);",
+   "by": "",
+   "run": "for (i = 0; i < N; i++) NZ[i] = hs(i * 1.37);"
+  },
+  {
+   "name": "SUN,MOON,LACE",
+   "text": "(function () {\n  var x, y, d, j, a;\n  for (y = 0; y < H; y++) for (x = 0; x < W; x++) { d = Math.sqrt((x - SX) * (x - SX) + (y - SY) * (y - SY) * 1.3); SUN[y * W + x] = Math.pow(Math.max(0, 1 - d / 46), 1.4); d = Math.sqrt((x - MXX) * (x - MXX) * 0.6 + (y - MYY) * (y - MYY)); MOON[y * W + x] = Math.pow(Math.max(0, 1 - d / 66), 1.2); }\n  for (x = 0; x < W; x++) SHORE.push(x < 22 || x > 78 ? 0 : 1 + (hs(fl(x / 3) * 3.7) > 0.45 ? 1 : 0) + (x % 13 > 3 && x % 13 < 8 && x < 68 ? 1 : 0));\n  /* lace: the net of foam that a spent wave leaves on the water; 1 on the strands */\n  for (y = 0; y < 16; y++) for (x = 0; x < 128; x++) { d = 0.62 * n2(x / 8, y / 2.6, 16, 3) + 0.38 * n2(x / 4, y / 1.6, 32, 9); LACE[y * 128 + x] = 1 - Math.min(1, Math.abs(d - 0.5) * 4.6); }\n  /* the sea rock: flat top, a step down towards the sea, cut in upright facets lit from the right */\n  fp(RK, [[-2, 37], [2, 37], [2, 36], [14, 36], [15, 35], [24, 35], [25, 38], [29, 38.6], [30, 42], [35, 43], [35.6, 47], [37, 49], [41, 50], [42, 54], [40, 58], [42, 66], [-2, 66]], 14);\n  [[[-2, 40], [3, 38], [5, 42], [3, 48], [5, 55], [4, 66], [-2, 66]], [[8, 41], [12, 39], [13, 45], [11, 50], [14, 56], [13, 66], [7, 66], [9, 50]], [[18, 39], [22, 37.6], [24, 41], [22, 47], [24, 54], [22, 66], [16, 66], [19, 52]], [[25, 41], [29, 41], [29.4, 46], [28, 52], [30, 58], [29, 66], [25, 66], [26, 52]], [[31, 45], [35, 45], [35, 50], [36, 53], [35, 66], [32, 66]], [[38, 54], [42, 53.6], [40, 58], [41, 66], [37, 66]]].forEach(function (o) { fp(RK, o, 13, 14); });\n  [[[3, 37], [14, 37], [14, 38.4], [10, 39.4], [4, 38.6]], [[15, 35], [24, 35], [24.6, 37.6], [19, 37.6], [15, 38.6]], [[5.6, 42], [8, 41], [8.4, 48], [6, 49]], [[15, 41], [17, 40], [18, 49], [15.6, 52]], [[24, 38], [29.6, 38.4], [30, 41], [25, 40.6]], [[23, 47], [25.4, 45], [25.6, 54], [24, 55]], [[30, 42], [35.4, 43], [35.4, 45], [30.4, 45]], [[29.6, 48], [31.6, 47], [32, 58], [30, 58]], [[36, 49], [41, 50.4], [41.6, 53.6], [37, 53.4]]].forEach(function (o) { fp(RK, o, 15, 14); });\n  for (x = 0; x < 44; x++) for (y = 1; y < H; y++) if (RK[y * W + x] && !RK[(y - 1) * W + x]) { TOP[x] = y; break; }\n  for (j = 0; j < RUN.length; j++) RUN[j][1] = Math.max(RUN[j][1] - 3, TOP[RUN[j][0]] || 0);\n})();",
+   "by": "",
+   "run": "(function () {\n  var x, y, d, j, a;\n  for (y = 0; y < H; y++) for (x = 0; x < W; x++) { d = Math.sqrt((x - SX) * (x - SX) + (y - SY) * (y - SY) * 1.3); SUN[y * W + x] = Math.pow(Math.max(0, 1 - d / 46), 1.4); d = Math.sqrt((x - MXX) * (x - MXX) * 0.6 + (y - MYY) * (y - MYY)); MOON[y * W + x] = Math.pow(Math.max(0, 1 - d / 66), 1.2); }\n  for (x = 0; x < W; x++) SHORE.push(x < 22 || x > 78 ? 0 : 1 + (hs(fl(x / 3) * 3.7) > 0.45 ? 1 : 0) + (x % 13 > 3 && x % 13 < 8 && x < 68 ? 1 : 0));\n  /* lace: the net of foam that a spent wave leaves on the water; 1 on the strands */\n  for (y = 0; y < 16; y++) for (x = 0; x < 128; x++) { d = 0.62 * n2(x / 8, y / 2.6, 16, 3) + 0.38 * n2(x / 4, y / 1.6, 32, 9); LACE[y * 128 + x] = 1 - Math.min(1, Math.abs(d - 0.5) * 4.6); }\n  /* the sea rock: flat top, a step down towards the sea, cut in upright facets lit from the right */\n  fp(RK, [[-2, 37], [2, 37], [2, 36], [14, 36], [15, 35], [24, 35], [25, 38], [29, 38.6], [30, 42], [35, 43], [35.6, 47], [37, 49], [41, 50], [42, 54], [40, 58], [42, 66], [-2, 66]], 14);\n  [[[-2, 40], [3, 38], [5, 42], [3, 48], [5, 55], [4, 66], [-2, 66]], [[8, 41], [12, 39], [13, 45], [11, 50], [14, 56], [13, 66], [7, 66], [9, 50]], [[18, 39], [22, 37.6], [24, 41], [22, 47], [24, 54], [22, 66], [16, 66], [19, 52]], [[25, 41], [29, 41], [29.4, 46], [28, 52], [30, 58], [29, 66], [25, 66], [26, 52]], [[31, 45], [35, 45], [35, 50], [36, 53], [35, 66], [32, 66]], [[38, 54], [42, 53.6], [40, 58], [41, 66], [37, 66]]].forEach(function (o) { fp(RK, o, 13, 14); });\n  [[[3, 37], [14, 37], [14, 38.4], [10, 39.4], [4, 38.6]], [[15, 35], [24, 35], [24.6, 37.6], [19, 37.6], [15, 38.6]], [[5.6, 42], [8, 41], [8.4, 48], [6, 49]], [[15, 41], [17, 40], [18, 49], [15.6, 52]], [[24, 38], [29.6, 38.4], [30, 41], [25, 40.6]], [[23, 47], [25.4, 45], [25.6, 54], [24, 55]], [[30, 42], [35.4, 43], [35.4, 45], [30.4, 45]], [[29.6, 48], [31.6, 47], [32, 58], [30, 58]], [[36, 49], [41, 50.4], [41.6, 53.6], [37, 53.4]]].forEach(function (o) { fp(RK, o, 15, 14); });\n  for (x = 0; x < 44; x++) for (y = 1; y < H; y++) if (RK[y * W + x] && !RK[(y - 1) * W + x]) { TOP[x] = y; break; }\n  for (j = 0; j < RUN.length; j++) RUN[j][1] = Math.max(RUN[j][1] - 3, TOP[RUN[j][0]] || 0);\n})();"
+  }
+ ]
+}

@@ -1,0 +1,4 @@
+// node patchcheck.mjs <world>...   a patched mockup must draw exactly what the unpatched one draws
+import {frames} from './ref.mjs'; import {src} from './bundle.mjs';
+globalThis.NOLATE=true; // late tables are built by __frame only; port.mjs check covers them
+let bad=0; for(const id of process.argv.slice(2)){ if(src(id,true)===src(id,false)){ console.log(id,'no patches'); continue; } const a=frames(id,true,false),b=frames(id,true,true); let n=0,d=0; for(;;){ const x=a.next(),y=b.next(); if(x.done!==y.done){d++;break} if(x.done)break; if(!x.value.fb)continue; n++; if(Buffer.compare(Buffer.from(x.value.fb),Buffer.from(y.value.fb))||x.value.nev!==y.value.nev||x.value.namb!==y.value.namb||x.value.wf!==y.value.wf)d++; } console.log(id,d?'PATCH CHANGES THE PICTURE in '+d+' of':'patches leave the picture alone,',n,'frames'); if(d)bad=1; } process.exitCode=bad;

@@ -3,7 +3,7 @@
 
 use super::m;
 use super::rng::{r_e, r_r, Rand};
-use super::world::{Tod, World, WorldCtx, WorldOpts, Wx};
+use super::world::{Sky, Tod, World, WorldCtx, WorldOpts, Wx};
 use std::any::Any;
 
 /// REF `evCtx`: what an event definition may look at.
@@ -28,6 +28,8 @@ pub struct EvQ {
     pub wf: f64,
     /// REF `c.s.nightPlaylist`.
     pub np: bool,
+    /// The scene by name, for worlds that draw all twelve.
+    pub sky: Sky,
 }
 
 impl EvQ {
@@ -50,6 +52,7 @@ impl EvQ {
             dt: if dt == 0.0 { 0.05 } else { dt },
             wf: o.wind / 40.0,
             np,
+            sky: o.sky,
         }
     }
 }

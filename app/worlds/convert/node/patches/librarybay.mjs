@@ -1,0 +1,2 @@
+export default [[/var CATS = \{.*?\};/, m => m + ' var CATN = {}, CATT = {}; for (var cq in CATS) { CATN[cq] = CATS[cq].filter(function (v, i) { return !(i & 1); }); CATT[cq] = CATS[cq].filter(function (v, i) { return i & 1; }); }'],
+  ['var st = ST, L = CATS[G.pg];', 'var st = ST, L = CATN[G.pg], LT_ = CATT[G.pg];'], ['L[st.ci * 2 + 1]', 'LT_[st.ci]'], ['(L.length >> 1)', 'L.length'], ['return L[st.ci * 2];', 'return L[st.ci];']];

@@ -1,0 +1,1 @@
+export default [['f[bad ? 1 : 0]', '(bad ? f[1] : f[0])'], ['BU = new Int8Array(n);', 'BU = new Int8Array(n); var GP = {};'], ["G['p' + i + '_' + j] = [x, y]", "GP[i + '_' + j] = [x, y]"], ["q = G['p' + i + '_' + j]", "q = GP[i + '_' + j]"]];

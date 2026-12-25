@@ -364,8 +364,10 @@ async fn enable_disable_restores_content_and_strip() {
     assert_eq!(cat["test_cards"].as_array().unwrap().len(), 9);
     assert_eq!(cat["playlists"][0]["id"], "lw-auto");
     let worlds = cat["worlds"].as_array().unwrap();
-    assert_eq!(worlds.len(), 20);
+    assert_eq!(worlds.len(), 30);
     assert_eq!(worlds[0]["id"], "skyline");
+    assert_eq!(worlds[0]["style"], "classic");
+    assert_eq!(worlds[20]["style"], "cycled");
     assert!(worlds[1]["events"].as_array().unwrap().len() == 4);
 
     // M3 controls and rotation settings.

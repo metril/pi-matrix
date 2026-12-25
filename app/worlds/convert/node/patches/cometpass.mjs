@@ -1,0 +1,1 @@
+export default [['[[16, 34], [23, 35.5]', 'var FR_ = [[16, 34], [23, 35.5]'], ['[104, 33], [112, 35]].forEach(function (q, n, A) { var p = A[n + 1];', '[104, 33], [112, 35]]; FR_.forEach(function (q, n) { var p = FR_[n + 1];']];

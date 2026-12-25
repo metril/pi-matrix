@@ -1,0 +1,4 @@
+export default [
+  // the animals never change: drawn once when the file loads, so they are plain data in the port
+  ['function zoo() { if (ZOO) return ZOO; var Z = ZOO = {};', 'function zoo() { return ZOO; }\nfunction zoo0() { var Z = ZOO = {};'], ['return Z; }\nfunction swim', 'return Z; }\nzoo0();\nfunction swim'],
+  ['var z = h + d, v = B[z], i, r; if (v) return v; v = C(h);', 'var ch = C(h), z = ch[0] + "," + ch[1] + "," + ch[2] + "," + d, v = B[z], i, r; if (v) return v; v = ch;'], ["for (i in R) R[i] = i === 'p' || i === 'n' || i === 'm' ? new Int32Array(R[i]) : new Float32Array(R[i]);", 'R.p = new Int32Array(R.p); R.n = new Int32Array(R.n); R.m = new Int32Array(R.m); R.c = new Float32Array(R.c); R.lv = new Float32Array(R.lv); R.wv = new Float32Array(R.wv); R.ca = new Float32Array(R.ca);']];
