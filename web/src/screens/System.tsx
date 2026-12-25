@@ -178,7 +178,7 @@ function Remote({ unit }: { unit: string }) {
       st.set({ toast: r.response.status === 204 || r.response.status === 409 ? `Enter the code on ${unit}'s panel` : errorText('generic', r.response.status, unit) });
     } catch { st.set({ toast: errorText('generic', 'network', unit) }); }
   };
-  const load = () => void client.GET('/system/ssh-key').then((r) => { if (r.data) { setS(r.data); setLoadErr(''); } else setLoadErr(errorText('generic', r.response.status, unit)); }).catch(() => setLoadErr(errorText('generic', 'network', unit)));
+  const load = () => void client.GET('/system/ssh-key').then((r) => { if (r.data) { setS(r.data); setLoadErr(''); } else { setS(null); setLoadErr(errorText('ssh-load', r.response.status, unit)); } }).catch(() => { setS(null); setLoadErr(errorText('generic', 'network', unit)); });
   useEffect(load, []);
   const save = async () => {
     setBusy(true);
@@ -188,8 +188,7 @@ function Remote({ unit }: { unit: string }) {
       if (r.response.status === 204) { setText(''); setCode(''); st.set({ toast: 'SSH keys saved' }); load(); }
       else if (r.response.status === 422) setErr("One of these lines isn't a valid public key.");
       else if (r.response.status === 403) setErr('Wrong or expired code. Show a new one.');
-      else if (r.response.status === 503) setErr(`${cap1(unit)} cannot do this right now (helper unavailable).`);
-      else setErr(errorText('generic', r.response.status, unit));
+      else setErr(errorText('ssh', r.response.status, unit));
     } catch { setErr(errorText('generic', 'network', unit)); }
     setBusy(false);
   };
@@ -197,12 +196,12 @@ function Remote({ unit }: { unit: string }) {
     try {
       const r = await client.DELETE('/system/ssh-key');
       if (r.response.status === 204) { st.set({ toast: 'SSH is off' }); load(); }
-      else st.set({ toast: errorText('generic', r.response.status, unit) });
+      else st.set({ toast: errorText('ssh', r.response.status, unit) });
     } catch { st.set({ toast: errorText('generic', 'network', unit) }); }
   };
   return (
     <Fold title="Remote access (SSH)">
-      {loadErr && !s && <div class="pad"><p class="errmsg" role="alert">{loadErr}</p></div>}
+      {loadErr && <div class="pad"><p class="errmsg" role="alert">{loadErr}</p></div>}
       {s && <Row label="Status"><span class="num">{sshText(s)}</span></Row>}
       {s?.keys.map((k) => (
         <Row key={k.fingerprint} label={`${k.type} ${k.comment}`.trim()} secondary={<span class="mono">{k.fingerprint}</span>} />

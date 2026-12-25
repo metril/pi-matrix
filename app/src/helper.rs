@@ -99,6 +99,8 @@ pub enum Req {
     SshKeys {
         keys: Option<String>,
     },
+    /// The installed authorized keys (public keys only); empty when there are none. Since OS 0.7.5.
+    SshKeysRead,
     /// `Some`: write the app-owned chrony sources file and reload; `None`: drop DHCP sources.
     ChronySources {
         content: Option<String>,
@@ -238,7 +240,7 @@ impl Req {
             Req::Hostname { name } => valid_hostname(name),
             Req::Nmcli { args } => nmcli_ok(args),
             Req::OsUpdate { url } => valid_os_url(url),
-            Req::RaucStatus | Req::ChronyReload => true,
+            Req::RaucStatus | Req::ChronyReload | Req::SshKeysRead => true,
             Req::Pmc { .. } => true,
             Req::State { file, content } => match file.as_str() {
                 "country" => {
@@ -349,6 +351,7 @@ pub fn run_local(r: &Req, p: &OsPaths, deadline: Duration) -> Result<String, Str
         }
         Req::Timezone { name } => crate::system::set_localtime(p, name)?,
         Req::SshKeys { keys } => crate::system::write_ssh_keys(keys.as_deref(), p)?,
+        Req::SshKeysRead => return crate::system::read_ssh_keys(p),
         Req::ChronySources { content } => {
             let dir = Path::new(crate::lw::chrony::DIR);
             let changed = match content {
@@ -732,6 +735,13 @@ mod tests {
         )
         .unwrap();
         assert!(p.run_pim.join("ptp.env").exists());
+        assert_eq!(h.privileged(&Req::SshKeysRead, &p).unwrap(), "");
+        let keys = "ssh-ed25519 AAAA you@laptop\n";
+        let set = Req::SshKeys {
+            keys: Some(keys.into()),
+        };
+        h.privileged(&set, &p).unwrap();
+        assert_eq!(h.privileged(&Req::SshKeysRead, &p).unwrap(), keys);
         assert!(h.run(&["sh", "-c", "touch x"]).is_err());
         assert!(h.run(&["systemctl", "restart", "sshd"]).is_err());
     }

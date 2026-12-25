@@ -2,6 +2,7 @@ import { expect, test, vi } from 'vitest';
 import { render } from 'preact-render-to-string';
 import { System, connText, ptpText, sshText } from '../src/screens/System';
 import { CHECK_ERROR, checkResult } from '../src/lib/system';
+import { errorText } from '../src/lib/copy';
 import { AppCtx, createStore } from '../src/lib/store';
 
 const health = { hostname: 'unit', ok: true, setup_mode: false, unit_id: 'u1', version: '1.4.0' } as never;
@@ -31,6 +32,8 @@ test('network and ssh status text', () => {
   expect(connText({ interface: 'none' })).toBe('Not connected');
   expect(sshText({ enabled: false, keys: [] })).toBe('Off');
   expect(sshText({ enabled: true, keys: [{}, {}] as never })).toBe('On, 2 keys');
+  expect(errorText('ssh-load', 503, 'unit')).toContain('SSH status');
+  expect(errorText('ssh', 503, 'unit')).toContain('helper unavailable');
 });
 
 test('withGain keeps earlier channel edits', async () => {

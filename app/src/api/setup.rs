@@ -303,12 +303,16 @@ pub async fn fallback(State(c): State<Shared>, req: Request) -> Response {
 }
 
 #[utoipa::path(get, path = "/system/ssh-key", tag = "system", security(("bearer" = [])),
-    responses((status = 200, body = SshStatus), (status = 500, body = ErrorBody)))]
+    responses((status = 200, body = SshStatus), (status = 500, body = ErrorBody),
+        (status = 503, body = ErrorBody, description = "helper unavailable")))]
 pub async fn get_ssh_key(State(c): State<Shared>) -> Result<Json<SshStatus>, ApiError> {
-    tokio::task::spawn_blocking(move || ssh_status(&c.cfg.os))
-        .await
-        .map(Json)
-        .map_err(|e| ApiError::Server(e.to_string()))
+    need_helper(&c)?;
+    match tokio::task::spawn_blocking(move || ssh_status(&c.cfg.os, &*c.cfg.ops)).await {
+        Ok(Ok(s)) => Ok(Json(s)),
+        Ok(Err(e)) if e.starts_with(crate::helper::UNAVAILABLE) => Err(helper_down()),
+        Ok(Err(e)) => Err(ApiError::Server(e)),
+        Err(e) => Err(ApiError::Server(e.to_string())),
+    }
 }
 
 #[utoipa::path(get, path = "/system/network", tag = "system", security(("bearer" = [])),
