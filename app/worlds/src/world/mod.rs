@@ -87,10 +87,40 @@ struct Style {
     make: fn(&str) -> Option<Box<dyn World>>,
 }
 
-const STYLES: [Style; 1] = [Style {
-    meta: &pi_matrix_worlds_cycled::META,
-    make: pi_matrix_worlds_cycled::make,
-}];
+const STYLES: [Style; 8] = [
+    Style {
+        meta: &pi_matrix_worlds_cycled::META,
+        make: pi_matrix_worlds_cycled::make,
+    },
+    Style {
+        meta: &pi_matrix_worlds_painted::META,
+        make: pi_matrix_worlds_painted::make,
+    },
+    Style {
+        meta: &pi_matrix_worlds_inside::META,
+        make: pi_matrix_worlds_inside::make,
+    },
+    Style {
+        meta: &pi_matrix_worlds_journeys::META,
+        make: pi_matrix_worlds_journeys::make,
+    },
+    Style {
+        meta: &pi_matrix_worlds_papercut::META,
+        make: pi_matrix_worlds_papercut::make,
+    },
+    Style {
+        meta: &pi_matrix_worlds_space::META,
+        make: pi_matrix_worlds_space::make,
+    },
+    Style {
+        meta: &pi_matrix_worlds_tiny::META,
+        make: pi_matrix_worlds_tiny::make,
+    },
+    Style {
+        meta: &pi_matrix_worlds_woodblock::META,
+        make: pi_matrix_worlds_woodblock::make,
+    },
+];
 
 const fn count() -> usize {
     let (mut n, mut i) = (CLASSIC_META.len(), 0);
@@ -278,5 +308,40 @@ mod tests {
     #[test]
     fn cycled_draws_every_sky() {
         draws_every_sky("cycled");
+    }
+
+    #[test]
+    fn painted_draws_every_sky() {
+        draws_every_sky("painted");
+    }
+
+    #[test]
+    fn inside_draws_every_sky() {
+        draws_every_sky("inside");
+    }
+
+    #[test]
+    fn journeys_draws_every_sky() {
+        draws_every_sky("journeys");
+    }
+
+    #[test]
+    fn papercut_draws_every_sky() {
+        draws_every_sky("papercut");
+    }
+
+    #[test]
+    fn space_draws_every_sky() {
+        draws_every_sky("space");
+    }
+
+    #[test]
+    fn tiny_draws_every_sky() {
+        draws_every_sky("tiny");
+    }
+
+    #[test]
+    fn woodblock_draws_every_sky() {
+        draws_every_sky("woodblock");
     }
 }

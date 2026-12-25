@@ -64,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        style: [cycled]
+        style: [cycled, painted, inside, journeys, papercut, space, tiny, woodblock]
     defaults:
       run:
         working-directory: app/worlds/convert

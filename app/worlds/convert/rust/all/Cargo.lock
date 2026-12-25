@@ -53,11 +53,32 @@ version = "0.1.0"
 dependencies = [
  "libm",
  "pi-matrix-worlds-cycled",
+ "pi-matrix-worlds-inside",
+ "pi-matrix-worlds-journeys",
  "pi-matrix-worlds-kit",
+ "pi-matrix-worlds-painted",
+ "pi-matrix-worlds-papercut",
+ "pi-matrix-worlds-space",
+ "pi-matrix-worlds-tiny",
+ "pi-matrix-worlds-woodblock",
 ]
 
 [[package]]
 name = "pi-matrix-worlds-cycled"
+version = "0.1.0"
+dependencies = [
+ "pi-matrix-worlds-kit",
+]
+
+[[package]]
+name = "pi-matrix-worlds-inside"
+version = "0.1.0"
+dependencies = [
+ "pi-matrix-worlds-kit",
+]
+
+[[package]]
+name = "pi-matrix-worlds-journeys"
 version = "0.1.0"
 dependencies = [
  "pi-matrix-worlds-kit",
@@ -70,6 +91,41 @@ dependencies = [
  "getrandom",
  "libm",
  "miniz_oxide",
+]
+
+[[package]]
+name = "pi-matrix-worlds-painted"
+version = "0.1.0"
+dependencies = [
+ "pi-matrix-worlds-kit",
+]
+
+[[package]]
+name = "pi-matrix-worlds-papercut"
+version = "0.1.0"
+dependencies = [
+ "pi-matrix-worlds-kit",
+]
+
+[[package]]
+name = "pi-matrix-worlds-space"
+version = "0.1.0"
+dependencies = [
+ "pi-matrix-worlds-kit",
+]
+
+[[package]]
+name = "pi-matrix-worlds-tiny"
+version = "0.1.0"
+dependencies = [
+ "pi-matrix-worlds-kit",
+]
+
+[[package]]
+name = "pi-matrix-worlds-woodblock"
+version = "0.1.0"
+dependencies = [
+ "pi-matrix-worlds-kit",
 ]
 
 [[package]]

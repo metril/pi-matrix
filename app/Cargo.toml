@@ -58,11 +58,53 @@ strip = true
 [profile.release.package.pi-matrix-worlds-cycled]
 opt-level = "s"
 
+[profile.release.package.pi-matrix-worlds-painted]
+opt-level = "s"
+
+[profile.release.package.pi-matrix-worlds-inside]
+opt-level = "s"
+
+[profile.release.package.pi-matrix-worlds-journeys]
+opt-level = "s"
+
+[profile.release.package.pi-matrix-worlds-papercut]
+opt-level = "s"
+
+[profile.release.package.pi-matrix-worlds-space]
+opt-level = "s"
+
+[profile.release.package.pi-matrix-worlds-tiny]
+opt-level = "s"
+
+[profile.release.package.pi-matrix-worlds-woodblock]
+opt-level = "s"
+
 # Without optimisation the converted worlds are far too slow to test.
 [profile.dev.package.pi-matrix-worlds-kit]
 opt-level = 2
 
 [profile.dev.package.pi-matrix-worlds-cycled]
+opt-level = 2
+
+[profile.dev.package.pi-matrix-worlds-painted]
+opt-level = 2
+
+[profile.dev.package.pi-matrix-worlds-inside]
+opt-level = 2
+
+[profile.dev.package.pi-matrix-worlds-journeys]
+opt-level = 2
+
+[profile.dev.package.pi-matrix-worlds-papercut]
+opt-level = 2
+
+[profile.dev.package.pi-matrix-worlds-space]
+opt-level = 2
+
+[profile.dev.package.pi-matrix-worlds-tiny]
+opt-level = 2
+
+[profile.dev.package.pi-matrix-worlds-woodblock]
 opt-level = 2
 
 [dependencies]
