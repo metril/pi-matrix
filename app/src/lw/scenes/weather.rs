@@ -3,12 +3,14 @@
 use std::borrow::Cow;
 
 use super::{FrameCtx, Scene, SceneFlags};
+use crate::lw::data::now_caption;
 use crate::lw::gfx::canvas::Canvas;
 use crate::lw::gfx::color::{clamp, mix_lab, p, Rgb};
 use crate::lw::gfx::font::{
     draw_clock, measure, text, Align, ClockCfg, ClockOpts, FontId, TextOpts,
 };
 use crate::lw::m;
+use crate::lw::world::Sky;
 use crate::lw::world::{wnorm, world_frame, Tod, WorldCtx, WorldIn, WorldOpts, WorldState, Wx};
 
 /// Inputs of the weather scene (REF `c.s`).
@@ -66,9 +68,13 @@ fn tod_clock(t: Tod) -> (i32, i32, i32) {
     }
 }
 
-fn caption(o: &WorldOpts) -> &'static str {
+/// The mock caption (no real data). `by_sky`: the sky was given or is what the world draws.
+fn caption(o: &WorldOpts, by_sky: bool) -> &'static str {
     if o.wx == Wx::Clear && o.fx == Some(Wx::Rain) {
         return "RAIN 3PM";
+    }
+    if by_sky {
+        return now_caption(o.sky);
     }
     match o.wx {
         Wx::Clear => "CLEAR",
@@ -103,6 +109,7 @@ pub fn draw_overlay(
     k: &ClockCfg,
     t: f64,
     ov: Option<&Overlay>,
+    by_sky: bool,
 ) {
     let (hh, mm, dt) = tod_clock(o.tod);
     let (wt, (h, l)) = wx_table(o.wx);
@@ -113,7 +120,7 @@ pub fn draw_overlay(
     let since = ov.map_or(f64::INFINITY, |v| v.frac);
     let cap = match ov {
         Some(v) => v.caption.as_str(),
-        None => caption(o),
+        None => caption(o, by_sky),
     };
     let right = TextOpts {
         align: Align::Right,
@@ -210,24 +217,126 @@ fn world_ctx(c: &WeatherCtx) -> WorldCtx<'_> {
     }
 }
 
+#[cfg(test)]
+struct After(Box<dyn crate::lw::world::World>, u32);
+#[cfg(test)]
+impl crate::lw::world::World for After {
+    fn id(&self) -> &'static str {
+        self.0.id()
+    }
+    fn prepare(&mut self, _t: f64, _dt: f64, _o: &WorldOpts) -> bool {
+        self.1 = self.1.saturating_sub(1);
+        self.1 == 0
+    }
+    fn draw(&mut self, cv: &mut Canvas, f: &mut crate::lw::world::Fx, o: &WorldOpts) {
+        self.0.draw(cv, f, o);
+    }
+}
+
+/// Longest wait for a world that is still being built before it is mounted anyway.
+const HANDOVER_S: f64 = 3.0;
+
+/// The requested world, not yet mounted.
+struct Next {
+    id: &'static str,
+    st: WorldState,
+    since: Option<f64>,
+}
+
 pub struct Weather {
     pub ctx: WeatherCtx,
+    /// The mounted world (`ctx.world_id` may already name the next one).
+    id: &'static str,
     st: WorldState,
+    /// The mounted world has been on screen.
+    drawn: bool,
+    next: Option<Next>,
+}
+
+/// REF `def(c.s, {tod:'day', wx:'rain'})`: wx defaults to rain here, clear inside wnorm. A given
+/// sky (simulator) names its own wx.
+fn opts_in(world: &WorldIn) -> WorldOpts {
+    let mut s = *world;
+    s.tod = Some(s.tod.unwrap_or(Tod::Day));
+    s.wx = Some(s.wx.or(s.sky.map(Sky::wx)).unwrap_or(Wx::Rain));
+    wnorm(&s)
 }
 
 impl Weather {
     pub fn new(ctx: WeatherCtx) -> Self {
         let st = WorldState::new(ctx.world_id);
-        Weather { ctx, st }
+        Weather {
+            id: ctx.world_id,
+            ctx,
+            st,
+            drawn: false,
+            next: None,
+        }
     }
     /// The running event of the mounted world.
     pub fn event(&self) -> Option<&'static str> {
         self.st.ev.as_ref().and_then(|e| e.active_id())
     }
-    /// Mounts a fresh world (new scheduler and state).
+    /// Asks for another world; [`Weather::poll`] mounts it. The last request wins.
     pub fn set_world(&mut self, id: &'static str) {
         self.ctx.world_id = id;
-        self.st = WorldState::new(id);
+        if id == self.id {
+            self.next = None;
+        } else if self.next.as_ref().is_none_or(|n| n.id != id) {
+            self.next = Some(Next {
+                id,
+                st: WorldState::new(id),
+                since: None,
+            });
+        }
+    }
+    /// Mounts the requested world (fresh scheduler and state) once it can draw, after
+    /// `HANDOVER_S` of the weather scene being wanted (`on`) at the latest, or at once with `now`
+    /// (nothing to keep on screen). `true` if it took the place of a world that has been on screen.
+    pub fn poll(&mut self, world: &WorldIn, t: f64, dt: f64, on: bool, now: bool) -> bool {
+        let Some(n) = &mut self.next else {
+            return false;
+        };
+        let o = n.st.opts(&opts_in(world));
+        // Off screen it is only built: nobody is waiting.
+        if !on {
+            n.since = None;
+        }
+        let late = on && t - *n.since.get_or_insert(t) >= HANDOVER_S;
+        if !(n.st.world.prepare(t, dt, &o) || now || late) {
+            return false;
+        }
+        let Some(n) = self.next.take() else {
+            return false;
+        };
+        (self.id, self.st) = (n.id, n.st);
+        std::mem::take(&mut self.drawn)
+    }
+    /// A stand-in world that is ready after `polls`.
+    #[cfg(test)]
+    pub(crate) fn set_next_world_after(&mut self, id: &'static str, polls: u32) {
+        let mut st = WorldState::new(id);
+        st.world = Box::new(After(st.world, polls));
+        self.set_next(id, st);
+    }
+    #[cfg(test)]
+    fn set_next(&mut self, id: &'static str, st: WorldState) {
+        self.next = Some(Next {
+            id,
+            st,
+            since: None,
+        });
+    }
+    /// A requested world is still being built.
+    pub fn waiting(&self) -> bool {
+        self.next.is_some()
+    }
+    pub fn drawn(&self) -> bool {
+        self.drawn
+    }
+    /// The mounted world.
+    pub fn world_id(&self) -> &'static str {
+        self.id
     }
     /// Lets the same forced event fire again.
     pub fn rearm_force(&mut self) {
@@ -293,28 +402,33 @@ impl Scene for Weather {
         self.st.floor_cap()
     }
     fn draw(&mut self, cv: &mut Canvas, c: &mut FrameCtx) {
-        // REF `def(c.s, {tod:'day', wx:'rain'})`: wx defaults to rain here, clear inside wnorm.
-        let mut s = self.ctx.world;
-        s.tod = Some(s.tod.unwrap_or(Tod::Day));
-        s.wx = Some(s.wx.unwrap_or(Wx::Rain));
-        let o = self.st.opts(&wnorm(&s));
-        let wc = world_ctx(&self.ctx);
+        let o = self.st.opts(&opts_in(&self.ctx.world));
+        // While another world is being built the old one keeps moving, without events.
+        let mut wc = world_ctx(&self.ctx);
+        wc.paused |= self.next.is_some();
         world_frame(cv, c.t, c.dt, &mut self.st, &wc, &o, c.ev, c.amb);
-        // A twelve-sky world has no future band, so no `+3H` either.
+        self.drawn = true;
+        // A twelve-sky world has no future band, so no `+3H` either; it also draws the hail
+        // showers of a storm, which the data's caption does not know about.
+        let all = self.st.world.all_skies();
         let ov = self.ctx.ov.as_ref().map(|v| {
             let mut v = Cow::Borrowed(v);
-            if self.st.world.all_skies() && v.future {
+            if all && v.future {
                 v.to_mut().future = false;
+            }
+            if all && o.sky == Sky::Hail && v.caption == now_caption(Sky::Storm) {
+                v.to_mut().caption = now_caption(Sky::Hail).into();
             }
             v
         });
         draw_overlay(
             cv,
-            self.ctx.world_id,
+            self.id,
             &o,
             &self.ctx.clock,
             c.t,
             ov.as_deref(),
+            self.ctx.world.sky.is_some() || all,
         );
     }
     fn strip(&self, cv: &Canvas) -> Vec<Rgb> {
@@ -342,7 +456,7 @@ mod tests {
     fn render(ov: Overlay) -> Canvas {
         let mut cv = Canvas::new();
         let o = wnorm(&WorldIn::default());
-        draw_overlay(&mut cv, "", &o, &ClockCfg::default(), 0.0, Some(&ov));
+        draw_overlay(&mut cv, "", &o, &ClockCfg::default(), 0.0, Some(&ov), false);
         cv
     }
 
@@ -504,6 +618,164 @@ mod tests {
                 }
             }
             assert!(edges > 50);
+        }
+    }
+
+    use crate::lw::world::{Fx, World};
+
+    /// Draws one colour; `ready_after` polls until it can draw.
+    struct Slow {
+        ready_after: u32,
+        colour: u8,
+        all: bool,
+    }
+    impl World for Slow {
+        fn id(&self) -> &'static str {
+            "slow"
+        }
+        fn prepare(&mut self, _t: f64, _dt: f64, _o: &WorldOpts) -> bool {
+            self.ready_after = self.ready_after.saturating_sub(1);
+            self.ready_after == 0
+        }
+        fn draw(&mut self, cv: &mut Canvas, _f: &mut Fx, _o: &WorldOpts) {
+            cv.fb.fill(self.colour);
+        }
+        fn all_skies(&self) -> bool {
+            self.all
+        }
+    }
+
+    fn slow(ready_after: u32, colour: u8) -> WorldState {
+        WorldState::with(Box::new(Slow {
+            ready_after,
+            colour,
+            all: false,
+        }))
+    }
+
+    fn mounted() -> Weather {
+        let mut w = Weather::new(WeatherCtx::default());
+        w.st = slow(0, 40);
+        frame(&mut w);
+        w
+    }
+
+    fn ask(w: &mut Weather, id: &'static str, st: WorldState) {
+        w.set_next(id, st);
+        assert!(w.waiting());
+    }
+
+    /// Red of a pixel clear of the overlay.
+    fn shown(w: &mut Weather) -> u8 {
+        frame(w).getpx(64.0, 45.0)[0]
+    }
+
+    #[test]
+    fn a_world_is_mounted_when_it_is_ready() {
+        let mut w = mounted();
+        let old = shown(&mut w);
+        ask(&mut w, "tide", slow(4, 200));
+        for k in 0..3 {
+            assert!(!w.poll(&WorldIn::default(), f64::from(k) * 0.1, 0.1, true, false));
+            assert_eq!(shown(&mut w), old, "frame {k}");
+            assert_eq!(w.world_id(), "");
+        }
+        assert!(w.poll(&WorldIn::default(), 0.3, 0.1, true, false));
+        assert_eq!(w.world_id(), "tide");
+        assert!(!w.waiting() && shown(&mut w) != old);
+    }
+
+    #[test]
+    fn a_slow_world_is_waited_for_at_most_three_seconds() {
+        let mut w = mounted();
+        ask(&mut w, "tide", slow(u32::MAX, 200));
+        assert!(!w.poll(&WorldIn::default(), 10.0, 0.1, true, false));
+        assert!(!w.poll(&WorldIn::default(), 12.9, 0.1, true, false));
+        assert!(w.poll(&WorldIn::default(), 13.0, 0.1, true, false));
+        // With nothing to keep there is no wait at all.
+        ask(&mut w, "flow", slow(u32::MAX, 200));
+        assert!(!w.poll(&WorldIn::default(), 13.0, 0.1, true, true));
+        assert_eq!(w.world_id(), "flow");
+    }
+
+    #[test]
+    fn the_limit_counts_only_while_the_weather_is_wanted() {
+        let mut w = mounted();
+        ask(&mut w, "tide", slow(u32::MAX, 200));
+        assert!(!w.poll(&WorldIn::default(), 0.0, 0.1, true, false));
+        for t in [1.0, 20.0, 60.0] {
+            assert!(!w.poll(&WorldIn::default(), t, 0.1, false, false), "{t}");
+        }
+        assert!(!w.poll(&WorldIn::default(), 61.0, 0.1, true, false));
+        assert!(!w.poll(&WorldIn::default(), 63.9, 0.1, true, false));
+        assert!(w.poll(&WorldIn::default(), 64.0, 0.1, true, false));
+    }
+
+    #[test]
+    fn the_last_request_wins() {
+        let mut w = mounted();
+        ask(&mut w, "tide", slow(3, 200));
+        ask(&mut w, "flow", slow(2, 90));
+        assert!(!w.poll(&WorldIn::default(), 0.0, 0.1, true, false));
+        assert!(w.poll(&WorldIn::default(), 0.1, 0.1, true, false));
+        assert_eq!(w.world_id(), "flow");
+        // Asking for the mounted world again drops the pending one.
+        ask(&mut w, "tide", slow(1, 200));
+        w.set_world("flow");
+        assert!(!w.waiting());
+        assert!(!w.poll(&WorldIn::default(), 0.2, 0.1, true, false));
+        assert_eq!(w.world_id(), "flow");
+    }
+
+    #[test]
+    fn mock_captions_name_every_sky_and_stay_left_of_the_seam() {
+        let names: Vec<&str> = Sky::ALL
+            .into_iter()
+            .map(|k| {
+                let o = wnorm(&WorldIn {
+                    wx: Some(k.wx()),
+                    sky: Some(k),
+                    ..WorldIn::default()
+                });
+                let cap = caption(&o, true);
+                assert_eq!(cap, now_caption(k));
+                assert!(4 + measure(FontId::Mote, cap, 1) < 63, "{cap}");
+                assert!(cap.chars().all(crate::lw::gfx::font::renderable), "{cap}");
+                cap
+            })
+            .collect();
+        let mut unique = names.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), Sky::ALL.len());
+    }
+
+    /// The overlay says STORM NOW; only a twelve-sky world draws the shower's hail.
+    #[test]
+    fn hail_in_a_storm_is_named_only_where_it_is_drawn() {
+        for (all, want) in [(true, "HAIL NOW"), (false, "STORM NOW")] {
+            let ctx = |caption: &str, sky| WeatherCtx {
+                world: WorldIn {
+                    wx: Some(Wx::Storm),
+                    sky: Some(sky),
+                    ..WorldIn::default()
+                },
+                ov: Some(overlay(20, caption)),
+                ..WeatherCtx::default()
+            };
+            let draw = |c| {
+                let mut w = Weather::new(c);
+                w.st = WorldState::with(Box::new(Slow {
+                    ready_after: 0,
+                    colour: 40,
+                    all,
+                }));
+                frame(&mut w).fb.to_vec()
+            };
+            assert!(
+                draw(ctx("STORM NOW", Sky::Hail)) == draw(ctx(want, Sky::Storm)),
+                "{all}"
+            );
         }
     }
 }
