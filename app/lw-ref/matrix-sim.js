@@ -2250,7 +2250,7 @@ EVD.reef = [
 
 /* time/temp/caption overlay stays on top of every world */
 var WXN = { clear: 'CLEAR', cloudy: 'CLOUDY', rain: 'RAIN NOW', snow: 'SNOW NOW', storm: 'STORM NOW' };
-/* coral, tide, flow, lamp: no caption backing rect (port: weather.rs; its hi/lo edge applies to real data only, the mock is outlined) */
+/* coral, tide, flow, lamp: no caption backing rect (port: weather.rs) */
 var SOFT_DIM = { coral: 1, tide: 1, flow: 1, lamp: 1 };
 function drawOverlay(c, o, id) {
   var s = c.s, T = TOD[o.tod] || TOD.day, W0 = WX[o.wx] || WX.clear, k = kf(s), tmp = W0.t + T.dt;
