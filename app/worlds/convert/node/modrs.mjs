@@ -6,7 +6,8 @@ const str = s => JSON.stringify(s);
 function nameOf(style, id) {
   const own = path.join(MOCKUPS, 'worlds', `${style}.${id}.js`);
   const code = fs.readFileSync(fs.existsSync(own) ? own : path.join(MOCKUPS, 'styles', style + '.js'), 'utf8');
-  const m = new RegExp(`id: '${id}', name: '((?:[^'\\\\]|\\\\.)*)'`).exec(code);
+  // flags like `noBank: true` may stand between the two
+  const m = new RegExp(`id: '${id}', (?:\\w+: [\\w.]+, )*name: '((?:[^'\\\\]|\\\\.)*)'`).exec(code);
   if (!m) throw new Error('no name for ' + id);
   return m[1].replace(/\\(.)/g, '$1');
 }
