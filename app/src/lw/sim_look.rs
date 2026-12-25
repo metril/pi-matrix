@@ -79,6 +79,80 @@ fn clock_cfg(v: &Value) -> ClockCfg {
     c
 }
 
+/// Seconds into a world at which its thumbnail is taken.
+pub const THUMB_T: f64 = 8.0;
+
+/// The web picker's thumbnail of one world: a clear day, no overlay, no brightness floor.
+pub fn thumb(id: &'static str) -> Result<RgbImage, String> {
+    let ctx = WeatherCtx {
+        world_id: id,
+        world: WorldIn {
+            tod: Some(Tod::Day),
+            wx: Some(Wx::Clear),
+            sky: Some(Sky::Clear),
+            ..WorldIn::default()
+        },
+        ..WeatherCtx::default()
+    };
+    let mut run = Run::new("world", SceneInput::Weather(ctx), true, (1, 4001))?;
+    run.floor = (0.0, 1.0, 0.0);
+    let fb = still_from_start(&mut run, THUMB_T);
+    Ok(raw_look(&fb, 1.0, 1))
+}
+
+/// A style, its world ids and its sprite.
+pub type ThumbSheet = (&'static str, Vec<&'static str>, RgbImage);
+
+/// One sprite per style, the style's worlds top to bottom in catalog order.
+pub fn thumb_sheets() -> Result<Vec<ThumbSheet>, String> {
+    let mut styles: Vec<(&str, Vec<&str>)> = Vec::new();
+    for m in &crate::lw::world::WORLD_META {
+        match styles.iter_mut().find(|s| s.0 == m.style) {
+            Some(s) => s.1.push(m.id),
+            None => styles.push((m.style, vec![m.id])),
+        }
+    }
+    styles
+        .into_iter()
+        .map(|(style, ids)| {
+            let mut sheet = RgbImage::new(W as u32, (H * ids.len()) as u32);
+            for (i, id) in ids.iter().enumerate() {
+                image::imageops::replace(&mut sheet, &thumb(id)?, 0, (H * i) as i64);
+            }
+            Ok((style, ids, sheet))
+        })
+        .collect()
+}
+
+/// Writes `<style>.png` per style and `ids.txt` (`style id` per line, sheet order) into `dir`.
+pub fn write_thumbs(dir: &std::path::Path) -> Result<(), String> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    let sheets = thumb_sheets()?;
+    let err = |e: std::io::Error| e.to_string();
+    std::fs::create_dir_all(dir).map_err(err)?;
+    for f in std::fs::read_dir(dir).map_err(err)? {
+        let p = f.map_err(err)?.path();
+        if p.extension().is_some_and(|x| x == "png") {
+            std::fs::remove_file(p).map_err(err)?;
+        }
+    }
+    let mut list = String::new();
+    for (style, ids, sheet) in sheets {
+        let f = std::fs::File::create(dir.join(format!("{style}.png"))).map_err(err)?;
+        sheet
+            .write_with_encoder(PngEncoder::new_with_quality(
+                std::io::BufWriter::new(f),
+                CompressionType::Best,
+                FilterType::Adaptive,
+            ))
+            .map_err(|e| e.to_string())?;
+        for id in ids {
+            list.push_str(&format!("{style} {id}\n"));
+        }
+    }
+    std::fs::write(dir.join("ids.txt"), list).map_err(err)
+}
+
 /// State JSON (REF scenario `state` shape plus the extras below) to scene input.
 /// weather: tod, wx, wind, haze, lights, future, futureWind, sky, clock{h12,seconds,lead0,colon}.
 /// night: hh, mm, ss (default REF mock). washer: program, elapsed, known, done, done_t, or `raw`
@@ -723,6 +797,7 @@ pub fn bench(scene: &str, state: &str, frames: usize) -> Result<(u32, u32), Stri
             control: None,
             paused: false,
             paused_until: None,
+            show_until: None,
         };
         let hour = if mode == "night" { 23 } else { 12 };
         let mut d = Director::new();
@@ -767,4 +842,17 @@ pub fn bench(scene: &str, state: &str, frames: usize) -> Result<(u32, u32), Stri
         us[us.len() / 2],
         us[(us.len() * 99 / 100).min(us.len() - 1)],
     ))
+}
+
+#[cfg(test)]
+mod thumb_tests {
+    #[test]
+    fn thumbnails_are_deterministic() {
+        for id in ["skyline", "lamp"] {
+            assert!(
+                super::thumb(id).unwrap() == super::thumb(id).unwrap(),
+                "{id}"
+            );
+        }
+    }
 }

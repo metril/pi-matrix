@@ -805,6 +805,7 @@ mod tests {
             control: None,
             paused: false,
             paused_until: None,
+            show_until: None,
         })
     }
 
