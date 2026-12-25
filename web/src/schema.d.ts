@@ -1150,7 +1150,7 @@ export interface components {
             message: string;
         };
         FullState: {
-            /** @description Changes on every boot; lets clients notice a restart. */
+            /** @description Changes on every start of the app; lets clients notice a restart. */
             boot_id: string;
             display: components["schemas"]["DisplayStatus"];
             fans?: components["schemas"]["FanStatus"] | null;

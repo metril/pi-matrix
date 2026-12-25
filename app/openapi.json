@@ -4439,7 +4439,7 @@
         "properties": {
           "boot_id": {
             "type": "string",
-            "description": "Changes on every boot; lets clients notice a restart."
+            "description": "Changes on every start of the app; lets clients notice a restart."
           },
           "display": {
             "$ref": "#/components/schemas/DisplayStatus"

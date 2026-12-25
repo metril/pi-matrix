@@ -51,7 +51,7 @@ pub struct FullState {
     pub display: DisplayStatus,
     pub library_revision: u64,
     pub update: UpdateStatus,
-    /// Changes on every boot; lets clients notice a restart.
+    /// Changes on every start of the app; lets clients notice a restart.
     pub boot_id: String,
     pub time: TimeStatus,
     /// Director status; null unless Living Window (or a test card) is running.
@@ -474,16 +474,12 @@ pub struct AppState {
     boot_id: String,
 }
 
-fn read_boot_id() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
-        .map(|s| s.trim().to_string())
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            let mut b = [0u8; 16];
-            let _ = getrandom::fill(&mut b);
-            hex::encode(b)
-        })
+/// Random per process, not the kernel's boot id: an app update restarts only the app, and
+/// clients must resend what it held in RAM.
+fn new_boot_id() -> String {
+    let mut b = [0u8; 16];
+    let _ = getrandom::fill(&mut b);
+    hex::encode(b)
 }
 
 pub fn utc_now_s() -> f64 {
@@ -674,7 +670,7 @@ impl AppState {
             lw: Mutex::new(LwRt::default()),
             time: Mutex::new(TimePoller::new()),
             ptp: Default::default(),
-            boot_id: read_boot_id(),
+            boot_id: new_boot_id(),
         })
     }
 
@@ -1880,6 +1876,11 @@ impl EngineInputs for AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boot_id_is_new_on_every_start() {
+        assert_ne!(new_boot_id(), new_boot_id());
+    }
 
     use crate::display::Source;
     use crate::library::{Page, PageKind};

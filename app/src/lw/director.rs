@@ -180,6 +180,8 @@ pub struct Director {
     over_look: (Option<Sky>, Option<Tod>),
     /// A Home loop began (or the rotation settings changed) and no pick was made yet.
     new_loop: bool,
+    /// A loop began while a `show` or test card held the panel.
+    loop_owed: bool,
     seen_rev: Option<u64>,
     force: Option<&'static str>,
     trig_n: Option<u64>,
@@ -488,6 +490,7 @@ impl Director {
             over_world: None,
             over_look: (None, None),
             new_loop: false,
+            loop_owed: false,
             seen_rev: None,
             force: None,
             trig_n: None,
@@ -667,10 +670,13 @@ impl Director {
         self.sched.alm_ok = alm_ok;
         self.sched.t = self.t;
         let plan = self.sched.tick(now, &wall, inputs, mode);
-        if plan.loop_start {
+        let mut sel = self.choose(now, mode, &plan);
+        // A `show` or test card restarts the loop every frame; the world is picked when it ends.
+        self.loop_owed |= plan.loop_start;
+        let held = self.over.is_some() || matches!(sel, Sel::Card(_));
+        if !held && std::mem::take(&mut self.loop_owed) {
             self.new_loop = true;
         }
-        let mut sel = self.choose(now, mode, &plan);
         if sel == Sel::Weather {
             preview(&mut wctx, self.over_look);
         }
@@ -1716,6 +1722,34 @@ mod tests {
         let t2 = t1 + Duration::from_secs(1);
         run(&mut d, t2, wall(12, 0), &ctl(3, LwControl::Release), &AUTO);
         assert_eq!(d.world, "skyline");
+    }
+
+    #[test]
+    fn a_held_weather_scene_keeps_its_world() {
+        let t0 = Instant::now();
+        let mut d = Director::new();
+        let mut i = ctl(1, LwControl::Release);
+        i.settings.rotation.mode = crate::models::LwRotationMode::RandomLoop;
+        run(&mut d, t0, wall(12, 0), &i, &AUTO);
+        let show = LwControl::Show {
+            scene: "weather".into(),
+            hold_s: 30,
+            world: None,
+            sky: None,
+            tod: None,
+        };
+        i.control = Some((2, show));
+        let at = |ms| t0 + Duration::from_millis(ms);
+        run(&mut d, at(1000), wall(12, 0), &i, &AUTO);
+        let world = d.world;
+        for k in 1..100 {
+            run(&mut d, at(1000 + k * 100), wall(12, 0), &i, &AUTO);
+            assert_eq!(d.world, world);
+        }
+        // The pick held back is made when the hold ends.
+        i.control = Some((3, LwControl::Release));
+        run(&mut d, at(12_000), wall(12, 0), &i, &AUTO);
+        assert_ne!(d.world, world);
     }
 
     #[test]
