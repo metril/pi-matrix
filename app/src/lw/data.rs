@@ -646,24 +646,59 @@ pub fn haze_from_pm25(pm: f64) -> f64 {
     }
 }
 
-fn word(w: Wx) -> &'static str {
-    match w {
-        Wx::Clear => "CLEAR",
-        Wx::Cloudy => "CLOUDY",
-        Wx::Rain => "RAIN",
-        Wx::Snow => "SNOW",
-        Wx::Storm => "STORM",
+/// Caption of the sky being drawn. At most 13 Mote glyphs: left of the seam.
+pub fn now_caption(s: Sky) -> &'static str {
+    match s {
+        Sky::Clear => "CLEAR",
+        Sky::Partly => "PARTLY CLOUDY",
+        Sky::Windy => "WINDY",
+        Sky::Cloudy => "CLOUDY",
+        Sky::Fog => "FOG",
+        Sky::Rain => "RAIN NOW",
+        Sky::Downpour => "DOWNPOUR",
+        Sky::Hail => "HAIL NOW",
+        Sky::Sleet => "SLEET NOW",
+        Sky::Snow => "SNOW NOW",
+        Sky::Lightning => "LIGHTNING",
+        Sky::Storm => "STORM NOW",
     }
 }
 
-fn now_word(w: Wx) -> &'static str {
-    match w {
-        Wx::Clear => "CLEAR",
-        Wx::Cloudy => "CLOUDY",
-        Wx::Rain => "RAIN NOW",
-        Wx::Snow => "SNOW NOW",
-        Wx::Storm => "STORM NOW",
+/// The word before a forecast's hour.
+fn word(s: Sky) -> &'static str {
+    match s {
+        Sky::Partly => "PARTLY",
+        Sky::Rain => "RAIN",
+        Sky::Hail => "HAIL",
+        Sky::Sleet => "SLEET",
+        Sky::Snow => "SNOW",
+        Sky::Storm => "STORM",
+        s => now_caption(s),
     }
+}
+
+/// The first change of `wx` in the next 12 h (`RAIN 3PM`), otherwise the sky now.
+fn caption_of(w: &LwWeather, sky: Sky, now: i64, hour_of: impl Fn(i64) -> u8) -> Option<String> {
+    let cur = map_condition(w.condition.as_deref()?)?.0;
+    let next = w
+        .hourly
+        .iter()
+        .filter_map(|h| {
+            let t = parse_rfc3339(&h.t)?;
+            let c = h.condition.as_deref()?;
+            let change = t > now && t <= now + CAPTION_WINDOW_S && map_condition(c)?.0 != cur;
+            change.then_some((t, c))
+        })
+        .min_by_key(|h| h.0);
+    Some(match next {
+        // no wind: a forecast is named by its condition alone
+        Some((t, c)) => format!(
+            "{} {}",
+            word(sky_of(c, None, None, None, None)?),
+            hour_label(hour_of(t))
+        ),
+        None => now_caption(sky).to_string(),
+    })
 }
 
 fn hour_label(h: u8) -> String {
@@ -775,17 +810,7 @@ pub fn derive_weather(
         .iter()
         .min_by_key(|h| (h.0 - want).abs())
         .filter(|h| (h.0 - want).abs() <= FUTURE_TOL_S);
-    let caption = cur.map(|(c, _)| {
-        let mut ahead: Vec<_> = hours
-            .iter()
-            .filter(|h| h.0 > now && h.0 <= now + CAPTION_WINDOW_S)
-            .collect();
-        ahead.sort_by_key(|h| h.0);
-        ahead.into_iter().find(|h| h.1 != c).map_or_else(
-            || now_word(c).to_string(),
-            |h| format!("{} {}", word(h.1), hour_label(hour_of(h.0))),
-        )
-    });
+    let caption = sky.and_then(|k| caption_of(w, k, now, hour_of));
     WxDerived {
         wx: cur.map(|c| wx_name(c.0).into()),
         haze,
@@ -1310,6 +1335,10 @@ impl LwData {
         let w = self.weather(now)?;
         let mut d = derive_weather(w, utc_s, None, local_hour);
         d.sky = self.sky.map(|k| k.name().into());
+        // the caption names the held sky, not the one without hysteresis
+        d.caption = self
+            .sky
+            .and_then(|k| caption_of(w, k, utc_s.floor() as i64, local_hour));
         Some(d)
     }
 
@@ -1521,11 +1550,68 @@ mod tests {
             derive_weather(&w, T0 as f64, None, utc_hour)
                 .caption
                 .as_deref(),
-            Some("CLOUDY 2PM")
+            Some("PARTLY 2PM")
         );
         // Unknown current condition: no caption, no wx.
         let d = derive_weather(&wx("bogus", vec![]), T0 as f64, None, utc_hour);
         assert_eq!((d.wx, d.caption), (None, None));
+    }
+
+    #[test]
+    fn now_captions_follow_the_sky() {
+        let cap = |c: &str, precip: Option<f64>| {
+            let mut w = wx(c, vec![]);
+            w.precip_mm_h = precip;
+            derive_weather(&w, T0 as f64, None, utc_hour).caption
+        };
+        for (c, precip, want) in [
+            ("sunny", None, "CLEAR"),
+            ("partlycloudy", None, "PARTLY CLOUDY"),
+            ("windy", None, "WINDY"),
+            ("cloudy", None, "CLOUDY"),
+            ("fog", None, "FOG"),
+            ("rainy", None, "RAIN NOW"),
+            ("pouring", None, "DOWNPOUR"),
+            ("hail", None, "HAIL NOW"),
+            ("snowy-rainy", None, "SLEET NOW"),
+            ("snowy", None, "SNOW NOW"),
+            ("lightning", Some(0.0), "LIGHTNING"),
+            ("lightning-rainy", None, "STORM NOW"),
+        ] {
+            assert_eq!(cap(c, precip).as_deref(), Some(want), "{c}");
+        }
+        // Forecast words are as true, on the same change of `wx` as before.
+        for (c, want) in [
+            ("partlycloudy", "PARTLY 2PM"),
+            ("fog", "FOG 2PM"),
+            ("pouring", "DOWNPOUR 2PM"),
+            ("snowy-rainy", "SLEET 2PM"),
+        ] {
+            let d = derive_weather(&wx("sunny", vec![hr(2, c)]), T0 as f64, None, utc_hour);
+            assert_eq!(d.caption.as_deref(), Some(want), "{c}");
+        }
+    }
+
+    #[test]
+    fn now_caption_keeps_the_hysteresis_of_the_sky() {
+        let (mut data, t0) = (LwData::default(), Instant::now());
+        for (wind, want) in [(20.0, "WINDY"), (17.0, "WINDY"), (15.0, "CLOUDY")] {
+            let mut w = wx("cloudy", vec![]);
+            w.wind_mph = Some(wind);
+            data.apply(
+                &LwSnapshot {
+                    weather: Some(Some(w)),
+                    ..Default::default()
+                },
+                t0,
+                true,
+            );
+            assert_eq!(
+                data.derived(t0, T0 as f64).unwrap().caption.as_deref(),
+                Some(want),
+                "{wind}"
+            );
+        }
     }
 
     #[test]

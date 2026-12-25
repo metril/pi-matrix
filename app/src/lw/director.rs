@@ -25,7 +25,7 @@ use super::scenes::{self, render_frame_tone, FrameCtx, Scene, SceneInput};
 use super::scenes::{air::AirView, energy::EnergyView};
 use super::sched::{self, P1Kind, Plan, Sched};
 use super::sky::HailShower;
-use super::world::{world_events, Sky, Tod, WORLD_IDS};
+use super::world::{world_events, Sky, Tod, WorldIn, WORLD_IDS};
 use super::{testcards, LwControl, LwInputs, LwMode, LwOut, LwPlaylist, LwStatus, Wall};
 use crate::models::{LwClock, LwColon, LwRotation};
 use crate::render::{Frame, STRIP_LEDS};
@@ -423,7 +423,10 @@ impl Director {
             cv: Canvas::new(),
             memo: FloorMemo::new(),
             lux_smooth: LuxSmooth::default(),
-            weather: Weather::new(WeatherCtx::default()),
+            weather: Weather::new(WeatherCtx {
+                world_id: "skyline",
+                ..WeatherCtx::default()
+            }),
             hail: HailShower::default(),
             alm: None,
             alm_supported: scenes::make("almanac", SceneInput::Almanac(AlmanacView::reference()))
@@ -619,8 +622,9 @@ impl Director {
         if plan.loop_start {
             self.new_loop = true;
         }
-        let sel = self.choose(now, mode, &plan);
+        let mut sel = self.choose(now, mode, &plan);
         self.update_world(&sel, inputs, &wall, now);
+        sel = self.hand_over(sel, &wctx.world, dt);
         if self.sel.as_ref() != Some(&sel) {
             self.switch(&sel);
         }
@@ -642,7 +646,7 @@ impl Director {
         };
         self.status.scene = sel.id().to_string();
         self.status.world = match sel {
-            Sel::Weather => Some(self.world.into()),
+            Sel::Weather => Some(self.weather.world_id().into()),
             Sel::Almanac => Some("skyline".into()),
             _ => None,
         };
@@ -700,17 +704,35 @@ impl Director {
         }
         let want = self
             .over_world
-            .filter(|_| *sel == Sel::Weather)
+            // an alert or a test card only interrupts the shown world
+            .filter(|_| matches!(sel, Sel::Weather | Sel::Alert(_) | Sel::Card(_)))
             .unwrap_or(self.rot_world);
         if want != self.world {
             self.world = want;
             self.weather.set_world(want);
             self.force = None;
-            self.away = 0.0;
-            // Weather to weather has no scene change to dissolve with.
-            if *sel == Sel::Weather && self.sel == Some(Sel::Weather) {
-                self.start_dissolve();
+        }
+    }
+
+    /// Mounts the requested world once it is ready and returns the scene to show: coming to the
+    /// weather scene, the one on screen stays while the world is still being built.
+    fn hand_over(&mut self, sel: Sel, world: &WorldIn, dt: f64) -> Sel {
+        let weather = sel == Sel::Weather;
+        let nothing = weather && matches!(self.sel, None | Some(Sel::Card(_) | Sel::Alert(_)));
+        let swapped =
+            self.weather
+                .poll(world, self.t, dt, weather, nothing && !self.weather.drawn());
+        // Weather to weather has no scene change to dissolve with.
+        if swapped && weather && self.sel == Some(Sel::Weather) {
+            self.start_dissolve();
+        }
+        match &self.sel {
+            Some(p @ (Sel::Almanac | Sel::Data(_) | Sel::Night | Sel::Fonts))
+                if weather && self.weather.waiting() =>
+            {
+                p.clone()
             }
+            _ => sel,
         }
     }
 
@@ -1714,6 +1736,76 @@ mod tests {
         i.paused = false;
         step(&mut d, &i);
         assert_eq!(step(&mut d, &i), Some(Sky::Storm));
+    }
+
+    #[test]
+    fn the_scene_on_screen_stays_while_the_next_world_is_built() {
+        let mut d = Director::new();
+        let t0 = Instant::now();
+        let mut i = inputs(1, true, None);
+        run(&mut d, t0, wall(12, 0), &i, &AUTO);
+        assert_eq!(d.status().scene, "weather");
+        let show = |scene: &str, world: Option<&str>| LwControl::Show {
+            scene: scene.into(),
+            hold_s: 600,
+            world: world.map(String::from),
+        };
+        let step = |d: &mut Director, i: &LwInputs, k: u64| {
+            run(
+                d,
+                t0 + Duration::from_millis(100 * k),
+                wall(12, 0),
+                i,
+                &AUTO,
+            );
+            (d.status().scene, d.trans.is_some())
+        };
+        i.control = Some((1, show("fonts", None)));
+        step(&mut d, &i, 1);
+        // Back to the weather with a world that takes a while: the other scene stays, with no
+        // dissolve and no event timers.
+        d.weather.set_next_world_after("lakeside", 3);
+        i.control = Some((2, show("weather", Some("lakeside"))));
+        for k in 2..4 {
+            assert_eq!(step(&mut d, &i, k).0, "fonts", "frame {k}");
+        }
+        assert_eq!(step(&mut d, &i, 4), ("weather".to_string(), true));
+        assert_eq!(d.status().world.as_deref(), Some("lakeside"));
+        // On the weather scene the old world stays and the dissolve starts when the new one is in.
+        for k in 5..15 {
+            step(&mut d, &i, k);
+        }
+        d.weather.set_next_world_after("tide", 3);
+        i.control = Some((3, show("weather", Some("tide"))));
+        for k in 15..17 {
+            assert_eq!(step(&mut d, &i, k), ("weather".to_string(), false));
+            assert_eq!(d.status().world.as_deref(), Some("lakeside"));
+        }
+        assert!(step(&mut d, &i, 17).1);
+        assert_eq!(d.status().world.as_deref(), Some("tide"));
+    }
+
+    #[test]
+    fn a_shown_world_stays_mounted_under_a_test_card() {
+        let mut d = Director::new();
+        let t0 = Instant::now();
+        let mut i = inputs(1, true, None);
+        run(&mut d, t0, wall(12, 0), &i, &AUTO);
+        i.control = Some((
+            1,
+            LwControl::Show {
+                scene: "weather".into(),
+                hold_s: 600,
+                world: Some("lakeside".into()),
+            },
+        ));
+        run(&mut d, t0 + Duration::from_secs(1), wall(12, 0), &i, &AUTO);
+        let card = LwMode::TestCard {
+            id: crate::lw::testcards::IDS[0].into(),
+            until: t0 + Duration::from_secs(3),
+        };
+        run(&mut d, t0 + Duration::from_secs(2), wall(12, 0), &i, &card);
+        assert_eq!(d.world, "lakeside");
     }
 
     #[test]
