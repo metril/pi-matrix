@@ -623,6 +623,9 @@ fn render_with(cv: &mut Canvas, t: f64, v: &EnergyView, lay: &Layout) {
         }
         mote(cv, &line, 74.0, 9.0, p::WARN, Align::Left);
     }
+    // The runtime layout leaves two rows free above the sparkline: it and the UPS names move up,
+    // clear of the batteries.
+    let up = if v.legend { 2.0 } else { 0.0 };
     // 24 h sparkline.
     let ch = |i: usize| v.chart.get(i).copied().unwrap_or(0.0);
     for x in 0..128 {
@@ -636,12 +639,12 @@ fn render_with(cv: &mut Canvas, t: f64, v: &EnergyView, lay: &Layout) {
             } else {
                 hex("#1c2a78")
             };
-            cv.px(x as f64, (50 - j) as f64, c, 1.0);
+            cv.px(x as f64, (50 - j) as f64 - up, c, 1.0);
         }
     }
     cv.vl(
         127.0,
-        43.0,
+        43.0 - up,
         8,
         p::TEXT,
         0.45 + 0.4 * (0.5 + 0.5 * m::sin(t * TAU / 3.0)),
@@ -672,7 +675,7 @@ fn render_with(cv: &mut Canvas, t: f64, v: &EnergyView, lay: &Layout) {
             cv,
             &u.name,
             bx + 5.0,
-            52.0,
+            52.0 - up,
             if onb { p::WARN } else { p::TEXT2 },
             Align::Center,
         );
@@ -976,6 +979,27 @@ mod tests {
                 render(&mut cv, 1.0, &v);
                 assert!(seamlog_take().is_empty(), "{set:?}");
             }
+        }
+    }
+
+    #[test]
+    fn ups_names_are_clear_of_the_batteries_and_the_chart() {
+        use crate::lw::gfx::canvas::W;
+        let labels = ["SRV1", "SRV2", "DSK1", "DSK2", "APC", "TV", "APPL"];
+        let mut v = rt_view(&labels, &[220.0, 180.0, 150.0, 90.0, 60.0, 40.0, 300.0]);
+        v.chart = vec![2600.0; 48];
+        let mut cv = Canvas::new();
+        render(&mut cv, 1.0, &v);
+        let empty = |y: usize| {
+            let row = &cv.fb[y * W * 3..(y + 1) * W * 3];
+            row.iter().all(|&b| b == 0)
+        };
+        // legend | chart | names | batteries
+        for y in [40, 49, 55, 56] {
+            assert!(empty(y), "row {y}");
+        }
+        for y in [39, 41, 48, 50, 54, 57] {
+            assert!(!empty(y), "row {y}");
         }
     }
 
