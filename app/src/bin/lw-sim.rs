@@ -1,4 +1,4 @@
-//! Living Window simulator: `lw-sim render ...` and `lw-sim sheet [--diff] --out sheet.png`.
+//! Living Window simulator: `lw-sim render ...`, `lw-sim thumbs` and `lw-sim sheet [--diff] --out sheet.png`.
 
 use image::codecs::gif::{GifEncoder, Repeat};
 use image::{Delay, Frame};
@@ -7,7 +7,7 @@ use pi_matrix::lw::sim_look::{
 };
 use std::path::PathBuf;
 
-const USAGE: &str = "usage:\n  lw-sim render --scene <id> [--world skyline] [--state s.json] [--t 5] [--zoom 8] [--sky S] [--look raw|led] [--gif --frames N] [--seed N] [--floor L --boost B --spread S] [--tone-f F --gamma G] --out x.png\n  lw-sim sheet [--diff] [--zoom 3] --out sheet.png\n  lw-sim bench [--scene <label>] [--frames 3000]\n  lw-sim bench --world <id|all> [--tod day|dusk|night] [--wx clear|cloudy|rain|snow|storm] [--sky clear|partly|windy|cloudy|fog|rain|downpour|hail|sleet|snow|lightning|storm] [--future] [--frames 3000]";
+const USAGE: &str = "usage:\n  lw-sim render --scene <id> [--world skyline] [--state s.json] [--t 5] [--zoom 8] [--sky S] [--look raw|led] [--gif --frames N] [--seed N] [--floor L --boost B --spread S] [--tone-f F --gamma G] --out x.png\n  lw-sim thumbs [--out assets/thumbs]\n  lw-sim sheet [--diff] [--zoom 3] --out sheet.png\n  lw-sim bench [--scene <label>] [--frames 3000]\n  lw-sim bench --world <id|all> [--tod day|dusk|night] [--wx clear|cloudy|rain|snow|storm] [--sky clear|partly|windy|cloudy|fog|rain|downpour|hail|sleet|snow|lightning|storm] [--future] [--frames 3000]";
 
 struct Args(Vec<String>);
 
@@ -83,6 +83,13 @@ fn run() -> Result<(), String> {
             }
         }
         return Ok(());
+    }
+    if cmd == "thumbs" {
+        let dir = a.val("--out").map_or_else(
+            || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/thumbs"),
+            PathBuf::from,
+        );
+        return pi_matrix::lw::sim_look::write_thumbs(&dir);
     }
     let out = PathBuf::from(a.val("--out").ok_or("--out required")?);
     match cmd.as_str() {

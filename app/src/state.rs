@@ -12,6 +12,7 @@ use crate::lw::data::{LwData, LwSnapshot};
 use crate::lw::image::{Pipeline, Slot};
 use crate::lw::mosaic::{Mosaic, MosaicCfg, Opts as MosaicOpts, Status as MosaicStatus};
 use crate::lw::time::TimePoller;
+use crate::lw::world::{Sky, Tod};
 use crate::lw::{LwControl, LwInputs, LwMode, LwPlaylist, LwStatus, TimeStatus};
 use crate::media::{MediaError, MediaInfo, MediaStore, Prepared};
 use crate::models::{
@@ -160,6 +161,62 @@ pub struct StepAck {
 #[derive(Debug, PartialEq)]
 pub struct StepError;
 
+/// One of the twelve weathers a preview can ask for.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum LwSky {
+    Clear,
+    Partly,
+    Windy,
+    Cloudy,
+    Fog,
+    Rain,
+    Downpour,
+    Hail,
+    Sleet,
+    Snow,
+    Lightning,
+    Storm,
+}
+
+impl From<LwSky> for Sky {
+    fn from(s: LwSky) -> Sky {
+        match s {
+            LwSky::Clear => Sky::Clear,
+            LwSky::Partly => Sky::Partly,
+            LwSky::Windy => Sky::Windy,
+            LwSky::Cloudy => Sky::Cloudy,
+            LwSky::Fog => Sky::Fog,
+            LwSky::Rain => Sky::Rain,
+            LwSky::Downpour => Sky::Downpour,
+            LwSky::Hail => Sky::Hail,
+            LwSky::Sleet => Sky::Sleet,
+            LwSky::Snow => Sky::Snow,
+            LwSky::Lightning => Sky::Lightning,
+            LwSky::Storm => Sky::Storm,
+        }
+    }
+}
+
+/// Time of day a preview can ask for.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum LwTod {
+    Day,
+    Dusk,
+    Night,
+}
+
+impl From<LwTod> for Tod {
+    fn from(t: LwTod) -> Tod {
+        match t {
+            LwTod::Day => Tod::Day,
+            LwTod::Dusk => Tod::Dusk,
+            LwTod::Night => Tod::Night,
+        }
+    }
+}
+
 /// One-shot Living Window control.
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -179,6 +236,12 @@ pub enum LwControlReq {
         /// Also switch to this world (weather and almanac scenes).
         #[serde(default)]
         world: Option<String>,
+        /// Draw this weather for the hold only (scene `weather`); settings and data are untouched.
+        #[serde(default)]
+        sky: Option<LwSky>,
+        /// Draw this time of day for the hold only (scene `weather`).
+        #[serde(default)]
+        tod: Option<LwTod>,
     },
     /// Fire an event now: a random one, or `id` (an event id of any world).
     TriggerEvent {
@@ -1485,6 +1548,8 @@ impl AppState {
                 scene,
                 hold_s,
                 world,
+                sky,
+                tod,
             } => {
                 if !LW_SCENES.contains(&scene.as_str()) {
                     return Err(unknown("scene", "unknown scene"));
@@ -1495,12 +1560,19 @@ impl AppState {
                 {
                     return Err(unknown("world", "unknown world"));
                 }
+                for (f, set) in [("sky", sky.is_some()), ("tod", tod.is_some())] {
+                    if set && scene != "weather" {
+                        return Err(unknown(f, "only for the weather scene"));
+                    }
+                }
                 let h = hold(hold_s, 20)?;
                 (
                     Some(LwControl::Show {
                         scene,
                         hold_s: h,
                         world,
+                        sky: sky.map(Sky::from),
+                        tod: tod.map(Tod::from),
                     }),
                     Some(Some(LwOvr {
                         since: now,
@@ -1551,6 +1623,11 @@ impl AppState {
             control: rt.control.clone(),
             paused: held.0,
             paused_until: held.1,
+            show_until: rt
+                .ovr
+                .as_ref()
+                .filter(|o| o.card.is_none())
+                .map(|o| o.until),
         });
         rt.cached = Some(i.clone());
         rt.cached_srev = srev;

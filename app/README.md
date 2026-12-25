@@ -55,3 +55,7 @@ a bearer token. The setup page itself is served without one. This is accepted fo
 ## Web page
 
 Served at `/` (pairing first, then Control, Pages, Playlists, Media, Notify, System). Source is in `web/`; `npm run build` there rewrites the committed `app/assets/web`. Uploads over 4 MiB are rejected in the browser before sending.
+
+The world picker's thumbnails (`assets/thumbs`, one PNG sprite per style) are drawn by the app's renderer. After adding, removing, reordering or redrawing worlds, run in `app/` and commit the result:
+
+    cargo run --release --features sim --bin lw-sim -- thumbs

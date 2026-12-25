@@ -1,6 +1,6 @@
 //! Director: chooses scenes, owns render state, applies night scale and control requests.
 
-use super::data::days_from_civil;
+use super::data::{days_from_civil, now_caption};
 use super::ephem;
 use super::gfx::canvas::{Canvas, W};
 use super::gfx::color::{p, FloorMemo, Rgb};
@@ -176,6 +176,8 @@ pub struct Director {
     world: &'static str,
     /// `Show { world }` for the length of the hold.
     over_world: Option<&'static str>,
+    /// `Show { sky, tod }` for the length of the hold.
+    over_look: (Option<Sky>, Option<Tod>),
     /// A Home loop began (or the rotation settings changed) and no pick was made yet.
     new_loop: bool,
     seen_rev: Option<u64>,
@@ -375,6 +377,33 @@ fn scene_inputs(
     (weather, almanac, night)
 }
 
+/// Applies a preview's weather and time of day to what is drawn: the world and the caption.
+fn preview(ctx: &mut WeatherCtx, (sky, tod): (Option<Sky>, Option<Tod>)) {
+    let w = &mut ctx.world;
+    if let Some(t) = tod {
+        w.tod = Some(t);
+        w.lights = None;
+    }
+    let Some(s) = sky else {
+        return;
+    };
+    w.sky = Some(s);
+    w.wx = Some(s.wx());
+    // The worlds that draw five states only tell windy and fog apart by these.
+    w.wind = Some(match s {
+        Sky::Windy => 28.0,
+        Sky::Lightning | Sky::Storm => 30.0,
+        _ => 7.0,
+    });
+    w.haze = (s == Sky::Fog).then_some(0.8);
+    w.future = None;
+    w.future_wind = None;
+    if let Some(ov) = &mut ctx.ov {
+        ov.caption = now_caption(s).into();
+        ov.future = false;
+    }
+}
+
 fn hhmm(s: &str) -> Option<u32> {
     let (h, m) = s.split_once(':')?;
     Some(h.parse::<u32>().ok()? * 60 + m.parse::<u32>().ok()?)
@@ -457,6 +486,7 @@ impl Director {
             rot_world: "skyline",
             world: "skyline",
             over_world: None,
+            over_look: (None, None),
             new_loop: false,
             seen_rev: None,
             force: None,
@@ -479,11 +509,16 @@ impl Director {
 
     fn apply_control(&mut self, inp: &LwInputs, now: Instant, wall: &Wall, alm_ok: bool) -> bool {
         if !self.primed {
-            // A request left over from before this Director existed is not replayed; one that
+            // A request left over from before this Director existed is not replayed, except a
+            // `show` still holding the panel: it is what brought Living Window up. One that
             // arrives after the first frame is.
             self.primed = true;
-            self.seq_seen = inp.control.as_ref().map(|c| c.0);
-            return false;
+            let holding = inp.show_until.is_some_and(|u| now < u)
+                && matches!(inp.control, Some((_, LwControl::Show { .. })));
+            if !holding {
+                self.seq_seen = inp.control.as_ref().map(|c| c.0);
+                return false;
+            }
         }
         let Some((seq, ctl)) = &inp.control else {
             return false;
@@ -510,12 +545,15 @@ impl Director {
                 {
                     self.rot_world = static_world(&w).unwrap_or("skyline");
                     self.over_world = None;
+                    self.over_look = (None, None);
                 }
             }
             LwControl::Show {
                 scene,
                 hold_s,
                 world,
+                sky,
+                tod,
             } => {
                 let avail = |s: &Sel| match s {
                     Sel::Almanac => alm_ok,
@@ -527,12 +565,21 @@ impl Director {
                         .as_deref()
                         .filter(|_| s == Sel::Weather)
                         .and_then(static_world);
-                    self.over = Some((s, now + Duration::from_secs(u64::from(*hold_s))));
+                    self.over_look = if s == Sel::Weather {
+                        (*sky, *tod)
+                    } else {
+                        (None, None)
+                    };
+                    let until = now + Duration::from_secs(u64::from(*hold_s));
+                    // replayed on a first frame, it still ends with the hold it started
+                    let until = inp.show_until.map_or(until, |u| u.min(until));
+                    self.over = Some((s, until));
                 }
             }
             LwControl::Release => {
                 self.over = None;
                 self.over_world = None;
+                self.over_look = (None, None);
             }
             LwControl::TriggerEvent { id } => {
                 match world_events(self.world).into_iter().find(|e| e == id) {
@@ -567,6 +614,7 @@ impl Director {
             }
             self.over = None;
             self.over_world = None;
+            self.over_look = (None, None);
         }
         Sel::from_id(plan.base.scene).unwrap_or(Sel::Weather)
     }
@@ -623,6 +671,9 @@ impl Director {
             self.new_loop = true;
         }
         let mut sel = self.choose(now, mode, &plan);
+        if sel == Sel::Weather {
+            preview(&mut wctx, self.over_look);
+        }
         self.update_world(&sel, inputs, &wall, now);
         sel = self.hand_over(sel, &wctx.world, dt);
         if self.sel.as_ref() != Some(&sel) {
@@ -1059,7 +1110,11 @@ impl Director {
         if sc.strip_palette() != self.strip_palette.as_deref() {
             self.strip_palette = sc.strip_palette().map(std::sync::Arc::from);
         }
-        let tod = tod_of(inp, wall, now);
+        let tod = self
+            .over_look
+            .1
+            .filter(|_| *sel == Sel::Weather)
+            .unwrap_or_else(|| tod_of(inp, wall, now));
         let aw = self
             .lux_smooth
             .step(&inp.settings.floor, inp.data.ambient_lux(now), tod, now);
@@ -1183,6 +1238,7 @@ mod tests {
             control: ctl,
             paused: false,
             paused_until: None,
+            show_until: None,
         }
     }
 
@@ -1450,6 +1506,8 @@ mod tests {
                 scene: "fonts".into(),
                 hold_s: 30,
                 world: None,
+                sky: None,
+                tod: None,
             },
         ));
         run(
@@ -1473,6 +1531,8 @@ mod tests {
                     scene: "fonts".into(),
                     hold_s: 30,
                     world: None,
+                    sky: None,
+                    tod: None,
                 },
             ))
         };
@@ -1513,6 +1573,8 @@ mod tests {
             scene: "fonts".into(),
             hold_s: 5,
             world: None,
+            sky: None,
+            tod: None,
         };
         run(
             &mut d,
@@ -1640,6 +1702,8 @@ mod tests {
             scene: "weather".into(),
             hold_s: 30,
             world: Some("lakeside".into()),
+            sky: None,
+            tod: None,
         };
         let t1 = t0 + Duration::from_secs(1);
         run(&mut d, t1, wall(12, 0), &ctl(2, show), &AUTO);
@@ -1739,6 +1803,77 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_changes_only_what_is_drawn_and_ends_with_the_hold() {
+        let mut d = Director::new();
+        let t0 = Instant::now();
+        let i = inputs(1, true, None);
+        run(&mut d, t0, wall(12, 0), &i, &AUTO);
+        let drawn = |d: &Director| {
+            let c = &d.weather.ctx;
+            let caption = c.ov.as_ref().map(|o| o.caption.clone());
+            (c.world.sky, c.world.tod, caption)
+        };
+        let real = drawn(&d);
+        let show = |seq, hold_s| {
+            ctl(
+                seq,
+                LwControl::Show {
+                    scene: "weather".into(),
+                    hold_s,
+                    world: Some("lakeside".into()),
+                    sky: Some(Sky::Snow),
+                    tod: Some(Tod::Night),
+                },
+            )
+        };
+        let at = |s| t0 + Duration::from_secs(s);
+        let i = show(2, 5);
+        let settings = i.settings.clone();
+        run(&mut d, at(1), wall(12, 0), &i, &AUTO);
+        let snow = (Some(Sky::Snow), Some(Tod::Night), Some("SNOW NOW".into()));
+        assert_eq!(drawn(&d), snow);
+        assert_eq!(d.weather.ctx.world.wx, Some(Sky::Snow.wx()));
+        assert_eq!(i.settings, settings);
+        // the hold runs out
+        run(&mut d, at(7), wall(12, 0), &i, &AUTO);
+        assert_eq!(drawn(&d), real);
+        // Release ends it early
+        run(&mut d, at(8), wall(12, 0), &show(3, 600), &AUTO);
+        assert_eq!(drawn(&d), snow);
+        run(
+            &mut d,
+            at(9),
+            wall(12, 0),
+            &ctl(4, LwControl::Release),
+            &AUTO,
+        );
+        assert_eq!(drawn(&d), real);
+    }
+
+    #[test]
+    fn a_show_that_brought_the_window_up_applies_on_the_first_frame() {
+        let t0 = Instant::now();
+        let mut i = ctl(
+            2,
+            LwControl::Show {
+                scene: "weather".into(),
+                hold_s: 600,
+                world: Some("lakeside".into()),
+                sky: Some(Sky::Hail),
+                tod: None,
+            },
+        );
+        i.show_until = Some(t0 + Duration::from_secs(60));
+        let mut d = Director::new();
+        run(&mut d, t0, wall(23, 0), &i, &AUTO);
+        assert_eq!(d.status().world.as_deref(), Some("lakeside"));
+        assert_eq!(d.weather.ctx.world.sky, Some(Sky::Hail));
+        // it ends with the panel's hold, not 600 s after the first frame
+        run(&mut d, t0 + Duration::from_secs(61), wall(23, 0), &i, &AUTO);
+        assert_eq!(d.status().scene, "night");
+    }
+
+    #[test]
     fn the_scene_on_screen_stays_while_the_next_world_is_built() {
         let mut d = Director::new();
         let t0 = Instant::now();
@@ -1749,6 +1884,8 @@ mod tests {
             scene: scene.into(),
             hold_s: 600,
             world: world.map(String::from),
+            sky: None,
+            tod: None,
         };
         let step = |d: &mut Director, i: &LwInputs, k: u64| {
             run(
@@ -1797,6 +1934,8 @@ mod tests {
                 scene: "weather".into(),
                 hold_s: 600,
                 world: Some("lakeside".into()),
+                sky: None,
+                tod: None,
             },
         ));
         run(&mut d, t0 + Duration::from_secs(1), wall(12, 0), &i, &AUTO);

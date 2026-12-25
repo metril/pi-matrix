@@ -48,6 +48,7 @@ fn the_old_world_stays_until_the_converted_one_is_ready() {
         control: None,
         paused: false,
         paused_until: None,
+        show_until: None,
     };
     let (mut d, mut f) = (Director::new(), Frame::blank());
     let t0 = Instant::now();
@@ -58,6 +59,8 @@ fn the_old_world_stays_until_the_converted_one_is_ready() {
             scene: "weather".into(),
             hold_s: 600,
             world: Some("geyserbasin".into()),
+            sky: None,
+            tod: None,
         },
     ));
     // Past the dissolve in scene time, long before the build can be done in real time.

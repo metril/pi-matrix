@@ -5002,6 +5002,28 @@
               "scene": {
                 "type": "string"
               },
+              "sky": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/LwSky",
+                    "description": "Draw this weather for the hold only (scene `weather`); settings and data are untouched."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "tod": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/LwTod",
+                    "description": "Draw this time of day for the hold only (scene `weather`)."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "world": {
                 "type": [
                   "string",
@@ -6572,6 +6594,24 @@
           }
         }
       },
+      "LwSky": {
+        "type": "string",
+        "description": "One of the twelve weathers a preview can ask for.",
+        "enum": [
+          "clear",
+          "partly",
+          "windy",
+          "cloudy",
+          "fog",
+          "rain",
+          "downpour",
+          "hail",
+          "sleet",
+          "snow",
+          "lightning",
+          "storm"
+        ]
+      },
       "LwSnapshot": {
         "type": "object",
         "description": "Wire snapshot. Other blocks are accepted and ignored.\nPUT: absent blocks are cleared. PATCH: absent blocks are kept, `null` clears.",
@@ -7113,6 +7153,15 @@
             }
           }
         }
+      },
+      "LwTod": {
+        "type": "string",
+        "description": "Time of day a preview can ask for.",
+        "enum": [
+          "day",
+          "dusk",
+          "night"
+        ]
       },
       "LwToday": {
         "type": "object",
