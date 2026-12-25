@@ -56,5 +56,6 @@ export default [['q = S.a || 0;', 'q = S.a ? S.a : NONE;']];
 4. Register it: the dependency in `../Cargo.toml`, one `Style` line and one `<style>_draws_every_sky` test in `../src/world/mod.rs`.
 5. `app/Cargo.toml`: `opt-level = "s"` under `profile.release.package`, `2` under `profile.dev.package`.
 6. `.github/workflows/ci.yml`: add the style to the `worlds` matrix.
-7. Raise the world count and the style list in `app/tests/lw.rs` (the catalog test).
-8. `cargo run --bin openapi > openapi.json` is only needed if the API itself changed (the world list is not part of it).
+7. In `app/`: `cargo run --release --features sim --bin lw-sim -- thumbs`, and commit `assets/thumbs` (the picker's pictures; a test fails without them).
+8. Raise the world count and the style list in `app/tests/lw.rs` (the catalog test).
+9. `cargo run --bin openapi > openapi.json` is only needed if the API itself changed (the world list is not part of it).
