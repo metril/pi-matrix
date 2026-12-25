@@ -1,8 +1,5 @@
-//! Living Window worlds and the drawing code they use. They know only a canvas, time, weather,
-//! wind and random streams.
+//! Living Window worlds. The shared drawing code and the [`world::World`] trait are in
+//! `pi-matrix-worlds-kit`, re-exported here.
 
-pub mod events;
-pub mod gfx;
-pub mod m;
-pub mod rng;
+pub use pi_matrix_worlds_kit::{events, gfx, m, rng};
 pub mod world;

@@ -1,0 +1,4 @@
+worlds/convert
+worlds/mockups
+worlds/**/node_modules
+target

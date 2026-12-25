@@ -1,0 +1,19 @@
+[package]
+name = "pi-matrix-worlds-kit"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../../LICENSE"
+publish = false
+description = "Drawing code, the World trait and the runtime of the converted Living Window worlds"
+
+[features]
+# Deterministic RNG (simulator and tests).
+sim = []
+
+[lib]
+name = "pi_matrix_worlds_kit"
+
+[dependencies]
+getrandom = "0.3"
+libm = "0.2"
+miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }

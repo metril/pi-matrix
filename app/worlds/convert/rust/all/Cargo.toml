@@ -1,0 +1,16 @@
+[package]
+name = "pim-world-bench"
+version = "0.2.0"
+edition = "2021"
+[dependencies]
+pi-matrix-worlds = { path = "../../.." , features = ["sim"] }
+pi-matrix-worlds-kit = { path = "../../../kit" }
+[workspace]
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+[profile.release.package.pi-matrix-worlds-cycled]
+opt-level = "s"

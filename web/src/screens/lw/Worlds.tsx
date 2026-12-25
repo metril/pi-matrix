@@ -83,7 +83,7 @@ export function Worlds({ lw, setLw, worlds, unit }: { lw: LwSettings; setLw: (v:
           </Select>
         )}
         {(rot.mode === 'daily_shuffle' || rot.mode === 'random_loop') && (
-          <WorldList first title="Worlds to rotate through" error={rotErr?.field === 'rotation.pool' ? rotErr.message : undefined} value={rot.pool} defaults={worlds.map((w) => w.id)} worlds={worlds} onSave={(v) => setRot({ pool: v })} />
+          <WorldList first title="Worlds to rotate through" error={rotErr?.field === 'rotation.pool' ? rotErr.message : undefined} value={rot.pool} defaults={worlds.filter((w) => w.style === 'classic').map((w) => w.id)} worlds={worlds} onSave={(v) => setRot({ pool: v })} />
         )}
         {rot.mode === 'season' && (['winter', 'spring', 'summer', 'autumn'] as const).map((n) => (
           <WorldList title={n[0]!.toUpperCase() + n.slice(1)} error={rotErr?.field === `rotation.seasons.${n}` ? rotErr.message : undefined} value={rot.seasons[n] ?? []} defaults={SEASON_DEFAULTS[n]} worlds={worlds} onSave={(v) => setRot({ seasons: { ...rot.seasons, [n]: v } })} />

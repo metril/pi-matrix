@@ -21,7 +21,7 @@ use super::scenes::vacuum::{VacActivity, VacState, VacuumView};
 use super::scenes::washer::WasherView;
 use super::scenes::weather::{Overlay, WeatherCtx};
 use super::scenes::{make, render_frame, FrameCtx, SceneInput};
-use super::world::{make_world, Tod, WorldIn, Wx, WORLD_IDS};
+use super::world::{make_world, Tod, WorldIn, Wx, CLASSIC_IDS};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -57,7 +57,7 @@ fn wx(s: &str) -> Wx {
 /// World id of a scenario; `None` for scenes without one.
 fn world_of(sc: &Value) -> Option<&'static str> {
     let id = sc["world"].as_str()?;
-    WORLD_IDS.iter().copied().find(|w| *w == id)
+    CLASSIC_IDS.iter().copied().find(|w| *w == id)
 }
 
 /// Scenarios of stub worlds are skipped until the world is ported.
@@ -509,7 +509,7 @@ fn seam_guard() {
         }
     }
     // Every world under the overlay with 3-digit temperatures.
-    for world_id in WORLD_IDS {
+    for world_id in CLASSIC_IDS {
         for td in [Tod::Day, Tod::Dusk, Tod::Night] {
             cases.push((
                 "weather",

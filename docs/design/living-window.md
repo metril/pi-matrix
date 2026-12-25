@@ -47,7 +47,7 @@ It renders at 60 fps on the Pi 4 with the 11-bit CIE1931 LUT shipped in v0.1.15.
 
 | Area | File(s) | Change |
 |---|---|---|
-| New renderer | `app/src/lw/` (new): `mod.rs` (Director), `gfx/{canvas,color,font,fonts_data,sprite,dither,prim,particles,tween}.rs`, `world/{mod,shared,<20 worlds>}.rs`, `events.rs`, `rotation.rs`, `scenes/*.rs`, `sched.rs`, `strip.rs`, `ephem.rs`, `data.rs` (contract and derivations), `image.rs`, `rng.rs`, `testcards.rs` | All new. Pure code; the only I/O is the fetch worker in `image.rs`. The worlds, `events.rs`, `rng.rs`, `m.rs` and `gfx/{canvas,color,particles,tween}.rs` live in the `app/worlds/` crate (`pi-matrix-worlds`) and are re-exported under `lw`; the lint, floor and tone passes stay in `app/src/lw/gfx/color.rs`. |
+| New renderer | `app/src/lw/` (new): `mod.rs` (Director), `gfx/{canvas,color,font,fonts_data,sprite,dither,prim,particles,tween}.rs`, `world/{mod,shared,<20 worlds>}.rs`, `events.rs`, `rotation.rs`, `scenes/*.rs`, `sched.rs`, `strip.rs`, `ephem.rs`, `data.rs` (contract and derivations), `image.rs`, `rng.rs`, `testcards.rs` | All new. Pure code; the only I/O is the fetch worker in `image.rs`. The worlds live in the `app/worlds/` crate (`pi-matrix-worlds`); `events.rs`, `rng.rs`, `m.rs` and `gfx/{canvas,color,particles,tween}.rs` in `app/worlds/kit/`. All are re-exported under `lw`; the lint, floor and tone passes stay in `app/src/lw/gfx/color.rs`. |
 | Engine | `engine.rs` | `Buffers` gains `lw: Option<lw::Director>`, owned by the render thread (no locks in the hot path). `render_drawable` gets a `Drawable::Lw(LwMode)` arm that calls `director.render(now, wall_clock, &LwInputs, &mut Frame) -> LwOut { strip: Option<[[u8;3];46]>, brightness_scale: f32 }`. `brightness_scale` (Night 15%, REF's 0.65) multiplies `out.brightness` before the power limiter. Never scale RGB. |
 | Resolver | `display.rs` | `Content::Playlist{id}` with `lw-auto\|lw-home\|lw-laundry\|lw-night\|lw-ride` resolves to `Drawable::Lw`. Notifications still preempt. While Lw is active, a non-urgent text notification renders as a P1 banner, or as a corner icon in Night. |
 | Inputs | `engine.rs` `FrameInputs` | Add `lw: Arc<LwInputs>` (data snapshot, settings, revision). It is cloned per frame as a cheap Arc clone. |
@@ -172,6 +172,19 @@ trait World { fn id(&self)->WorldId; fn init(rng)->State;
 - `random_loop`: a new world at every Home loop, never the same one twice in a row.
 
 The bag lives in RAM only. Worlds change only at the Home loop boundary, with a 500 ms full-frame dissolve.
+
+### 3.x Converted worlds
+
+Besides the 20 `classic` worlds, written in Rust, there are worlds converted from JS mockups. They draw all twelve skies, have no +3 h band, and are listed by the API with their `style`.
+
+- `app/worlds/kit` (`pi-matrix-worlds-kit`): drawing code, the `World` trait and `rt.rs`, the runtime of the converted code.
+- `app/worlds/styles/<style>`: one crate per style, generated. Never edit its `src/`.
+- `app/worlds` (`pi-matrix-worlds`): the registry (`WORLD_IDS`, `WORLD_META`, `make_world`) and the classic worlds.
+- `app/worlds/mockups`, `app/worlds/convert`: the sources and the converter.
+
+The app builds a converted world on a second thread when it is first shown, and draws a plain sky meanwhile. The default rotation pool and the season defaults hold classic worlds only, so a converted world runs only when it is picked. An older app version rejects a saved setting that names a world it does not know.
+
+How to add a style: see "Adding a style" in `app/worlds/convert/README.md`.
 
 ## 4. Scenes and data inputs
 

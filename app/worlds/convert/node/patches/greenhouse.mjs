@@ -1,0 +1,1 @@
+export default [['function room(', 'var BARS = null; function room('], ['var BR = room.bars || (room.bars = (function', 'var BR = BARS || (BARS = (function'], ["q = mix(A2, '#f0e8ff', 0.7); for (y = 24; y < 46; y++) hl(0, y, W, q, fl * 0.22);", "var qf_ = mix(A2, '#f0e8ff', 0.7); for (y = 24; y < 46; y++) hl(0, y, W, qf_, fl * 0.22);"]];

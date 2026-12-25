@@ -2025,7 +2025,7 @@ export interface components {
             /** @default fixed */
             mode: components["schemas"]["LwRotationMode"];
             /**
-             * @description World ids used by `daily_shuffle` and `random_loop` (at least one, default all).
+             * @description World ids used by `daily_shuffle` and `random_loop` (at least one, default the classic ones).
              * @default [
              *       "skyline",
              *       "lakeside",
@@ -2709,6 +2709,8 @@ export interface components {
             how: string;
             id: string;
             name: string;
+            /** @description Art style; `classic` for the first 20 worlds. */
+            style: string;
         };
         MediaInfo: {
             animated: boolean;

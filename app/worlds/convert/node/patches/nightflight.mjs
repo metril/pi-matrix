@@ -1,0 +1,1 @@
+export default [['if (!c.v) c.v = C(c[0]); r = c.v[0]; g = c.v[1]; b = c.v[2];', 'var cv_ = C(c[0]); r = cv_[0]; g = cv_[1]; b = cv_[2];'], ["S['te' + v] = q;", 'if (v === 0) S.te0 = q; else if (v === 1) S.te1 = q; else if (v === 6) S.te6 = q;']];

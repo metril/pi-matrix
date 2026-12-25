@@ -1,5 +1,5 @@
 [workspace]
-members = ["worlds"]
+members = ["worlds", "worlds/kit", "worlds/styles/*"]
 
 [package]
 name = "pi-matrix"
@@ -53,6 +53,17 @@ opt-level = 2
 lto = true
 panic = "abort"
 strip = true
+
+# Converted worlds are large generated code: optimised for size. One entry per style.
+[profile.release.package.pi-matrix-worlds-cycled]
+opt-level = "s"
+
+# Without optimisation the converted worlds are far too slow to test.
+[profile.dev.package.pi-matrix-worlds-kit]
+opt-level = 2
+
+[profile.dev.package.pi-matrix-worlds-cycled]
+opt-level = 2
 
 [dependencies]
 pi-matrix-worlds = { path = "worlds" }

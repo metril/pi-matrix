@@ -1,0 +1,1 @@
+export default [['return lit(C(c), l || [0.9, 0.35, 0.55], 1.4);', "return typeof l === 'number' ? lit(C(c), l, 1.4) : lit(C(c), l || [0.9, 0.35, 0.55], 1.4);"], ['m1(k.s.gt - x / 220, 1)', 'm1(k.icv.gt - x / 220, 1)'], ['k.s = s; sc = state(', 'k.icv = s; sc = state(']];
