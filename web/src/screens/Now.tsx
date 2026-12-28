@@ -109,7 +109,9 @@ export function Now() {
   const paused = !!display.paused;
   const stepable = canStep(display);
   const effects = (caps?.strip_effects ?? ['solid']).map((e) => [e, cap(e)] as [string, string]);
-  const sampling = [REGIONS.find(([v]) => v === strip.sample_region)?.[1], METHODS.find(([v]) => v === strip.sample_method)?.[1], `${Math.round(strip.saturation * 100)}%`, `${strip.smoothing_ms}${TS}ms`].join(' \u00b7 ');
+  const motion = strip.effect === 'motion';
+  const follows = motion || strip.effect === 'scene';
+  const sampling = [REGIONS.find(([v]) => v === strip.sample_region)?.[1], METHODS.find(([v]) => v === strip.sample_method)?.[1], `${Math.round(strip.saturation * 100)}%`, motion ? null : `${strip.smoothing_ms}${TS}ms`].filter(Boolean).join(' \u00b7 ');
   const rpms = fans?.fans.map((f) => `${f.rpm}${TS}rpm`).join(', ');
   const fanMode = fans?.fans[0]?.mode.mode;
   const flag = stats.under_voltage_now ? 'Under-voltage now' : stats.throttled_now ? 'Throttling now' : null;
@@ -153,9 +155,14 @@ export function Now() {
             </Select>
           </div>
           <div class="pad">
-            {strip.effect === 'rainbow' ? <p class="help">Rainbow sets its own colours.</p> : strip.effect === 'scene' ? <p class="help">Scene takes its colours from the display.</p> : <ColourPicker value={strip.color} onChange={(color) => void putStrip(st, { color })} />}
+            {strip.effect === 'rainbow' ? <p class="help">Rainbow sets its own colours.</p> : follows ? <p class="help">{motion ? 'Motion moves with the picture and the weather.' : 'Scene takes its colours from the display.'}</p> : <ColourPicker value={strip.color} onChange={(color) => void putStrip(st, { color })} />}
           </div>
-          {strip.effect === 'scene' && (
+          {motion && (
+            <div class="pad">
+              <Slider label="Intensity" unit="%" min={0} max={100} step={5} value={strip.motion_intensity} onInput={() => {}} onCommit={(motion_intensity) => putStrip(st, { motion_intensity })} />
+            </div>
+          )}
+          {follows && (
             <FoldRow title="Colour sampling" summary={sampling}>
               <p class="help">The strip follows the display (see Region). Living Window alerts and data scenes keep their own patterns.</p>
               <Select label="Region" value={strip.sample_region} onChange={(e) => void putStrip(st, { sample_region: e.currentTarget.value as typeof strip.sample_region })}>
@@ -163,7 +170,7 @@ export function Now() {
               </Select>
               <SegField name="strip-method" label="Colour pick" options={METHODS} value={strip.sample_method} onChange={(v) => void putStrip(st, { sample_method: v as typeof strip.sample_method })} />
               <Slider label="Saturation" unit="%" min={0} max={200} step={5} value={Math.round(strip.saturation * 100)} onInput={() => {}} onCommit={(v) => putStrip(st, { saturation: v / 100 })} />
-              <Slider label="Smoothing" unit="ms" min={0} max={2000} step={50} value={strip.smoothing_ms} onInput={() => {}} onCommit={(smoothing_ms) => putStrip(st, { smoothing_ms })} />
+              {!motion && <Slider label="Smoothing" unit="ms" min={0} max={2000} step={50} value={strip.smoothing_ms} onInput={() => {}} onCommit={(smoothing_ms) => putStrip(st, { smoothing_ms })} />}
             </FoldRow>
           )}
         </Group>

@@ -157,3 +157,12 @@ test('living window chip', () => {
   expect(h).toContain('Living Window</span><span>Night</span>');
   expect(h).toContain('Night mode');
 });
+
+test('motion has an intensity slider and sampling without smoothing', () => {
+  const h = html(full({}, { effect: 'motion', motion_intensity: 75, sample_region: 'auto', sample_method: 'vivid', saturation: 1, smoothing_ms: 200 }));
+  expect(h).toContain('Intensity');
+  expect(h).toContain('Colour sampling');
+  expect(h).not.toContain('Smoothing');
+  expect(h).not.toContain('200 ms');
+  expect(html(full({}, { effect: 'scene', sample_region: 'auto', sample_method: 'vivid', saturation: 1, smoothing_ms: 200 }))).not.toContain('Intensity');
+});

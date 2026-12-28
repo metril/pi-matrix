@@ -8695,6 +8695,7 @@
                 "r": 255
               },
               "effect": "solid",
+              "motion_intensity": 75,
               "on": false,
               "sample_method": "vivid",
               "sample_region": "auto",
@@ -9034,7 +9035,8 @@
           "solid",
           "rainbow",
           "breathe",
-          "scene"
+          "scene",
+          "motion"
         ]
       },
       "StripSettings": {
@@ -9058,6 +9060,13 @@
           "effect": {
             "$ref": "#/components/schemas/StripEffect",
             "default": "solid"
+          },
+          "motion_intensity": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Strength of the movement in effect `motion`, 0-100 (0 = colour only).",
+            "default": 75,
+            "minimum": 0
           },
           "on": {
             "type": "boolean",
