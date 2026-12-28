@@ -100,7 +100,9 @@ time chooses the primary (Ethernet by default; metric 100 against 600).
 The root helper writes the choice as a NetworkManager drop-in to
 `/var/lib/pi-matrix-os/nm-primary.conf` and `/run/NetworkManager/conf.d/`, reloads NetworkManager
 and runs `nmcli device modify` on the connected devices, so neither connection is taken down (IPv6
-addresses are renewed for a few seconds). `os-init` copies the file back to `/run` at boot. An OS
+addresses are renewed for a few seconds). A failed change restores the previous one. At boot
+`os-init` reads only the two values from the persisted file and generates the drop-in; if they are
+invalid it writes none. An OS
 rollback to a release before 0.7.6 ignores it (Ethernet first).
 
 "Switch when there's no internet" (off by default) turns on NetworkManager's connectivity check:

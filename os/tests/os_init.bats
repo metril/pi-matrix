@@ -58,15 +58,48 @@ up() { bash -c '. "$1"; has_uplink' _ "$LIB/lib.sh"; }
   [ "$status" -eq 0 ]
 }
 
-@test "connection_priority_reaches_networkmanager" {
+prio() { # write the persisted file from printf arguments, then run os-init
   conf=$PIM_ROOT/run/NetworkManager/conf.d/50-pi-matrix-primary.conf
+  # shellcheck disable=SC2059
+  printf "$@" >"$PIM_ROOT/var/lib/pi-matrix-os/nm-primary.conf"
+  init
+  [ "$status" -eq 0 ]
+  grep -qx 'hostname pi-matrix-ef12' "$STUB_LOG" # the boot carries on
+}
+
+@test "connection_priority_is_regenerated_from_the_two_values" {
+  for f in "$T"/fixtures/nm-primary/*.conf; do
+    prio '%s\n[main]\nplugins=nonsense\n' "$(head -n1 "$f")"
+    cmp "$conf" "$f"
+    rm "$conf"
+  done
+}
+
+@test "connection_priority_garbage_writes_nothing" {
+  for bad in '\000\001\377 junk' '[main' '# pi-matrix: primary=usb internet_check=false\n' \
+    '# pi-matrix: primary=wifi internet_check=yes\n' \
+    '# pi-matrix: primary=wifi internet_check=true extra\n' \
+    '\n# pi-matrix: primary=wifi internet_check=true\n'; do
+    prio "$bad"
+    [ ! -e "$conf" ]
+    [ -z "$(ls -A "${conf%/*}" 2>/dev/null)" ]
+  done
+}
+
+@test "connection_priority_truncated_writes_nothing" {
+  prio '# pi-matrix: primary=wifi internet_check=tr'
+  [ ! -e "$conf" ]
+  prio '# pi-matrix: primary=wi'
+  [ ! -e "$conf" ]
+}
+
+@test "connection_priority_empty_or_absent_writes_nothing" {
+  prio ''
+  [ ! -e "$conf" ]
+  rm "$PIM_ROOT/var/lib/pi-matrix-os/nm-primary.conf"
   init
   [ "$status" -eq 0 ]
   [ ! -e "$conf" ]
-  printf '# pi-matrix: primary=wifi internet_check=false\n' >"$PIM_ROOT/var/lib/pi-matrix-os/nm-primary.conf"
-  init
-  [ "$status" -eq 0 ]
-  cmp "$conf" "$PIM_ROOT/var/lib/pi-matrix-os/nm-primary.conf"
 }
 
 @test "penalised_routes_are_still_an_uplink" {

@@ -935,6 +935,8 @@ fn output_deadline_kills_overlong_command() {
 /// nmcli answers for a unit with `rows` as `device status`.
 struct Nm {
     rows: &'static str,
+    /// Commands containing this fail.
+    fail: Option<&'static str>,
     calls: std::sync::Mutex<Vec<String>>,
 }
 
@@ -942,6 +944,7 @@ impl Nm {
     fn new(rows: &'static str) -> Self {
         Nm {
             rows,
+            fail: None,
             calls: Default::default(),
         }
     }
@@ -958,6 +961,9 @@ impl SystemOps for Nm {
     fn output(&self, a: &[&str]) -> Result<String, String> {
         let line = a.join(" ");
         self.calls.lock().unwrap().push(line.clone());
+        if self.fail.is_some_and(|f| line.contains(f)) {
+            return Err("nmcli: failed".into());
+        }
         let dev = a.last().copied().unwrap_or("");
         Ok(if line.ends_with("device status") {
             self.rows.into()
@@ -1152,4 +1158,85 @@ fn setup_hotspot_is_left_alone() {
     let m = ops.calls("device modify");
     assert_eq!(m.len(), 1, "{m:?}");
     assert!(m[0].contains("eth0"));
+}
+
+#[test]
+fn drop_in_matches_what_os_init_generates() {
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../os/tests/fixtures/nm-primary");
+    for (primary, name) in [(Primary::Ethernet, "ethernet"), (Primary::Wifi, "wifi")] {
+        for internet_check in [false, true] {
+            let (_d, p) = paths();
+            let n = NetPriority {
+                primary,
+                internet_check,
+            };
+            set_network_priority(&n, &p, &Nm::new(BOTH)).unwrap();
+            let f = fixtures.join(format!("{name}-{internet_check}.conf"));
+            assert_eq!(
+                fs::read_to_string(p.nm_conf.join("50-pi-matrix-primary.conf")).unwrap(),
+                fs::read_to_string(f).unwrap()
+            );
+        }
+    }
+}
+
+const OLD: NetPriority = NetPriority {
+    primary: Primary::Ethernet,
+    internet_check: true,
+};
+const NEWP: NetPriority = NetPriority {
+    primary: Primary::Wifi,
+    internet_check: false,
+};
+
+fn priority_files(p: &OsPaths) -> [Option<String>; 2] {
+    [
+        p.state.join("nm-primary.conf"),
+        p.nm_conf.join("50-pi-matrix-primary.conf"),
+    ]
+    .map(|f| fs::read_to_string(f).ok())
+}
+
+#[test]
+fn failed_reload_restores_the_previous_files() {
+    for saved in [false, true] {
+        let (_d, p) = paths();
+        if saved {
+            set_network_priority(&OLD, &p, &Nm::new(BOTH)).unwrap();
+        }
+        let before = priority_files(&p);
+        assert_eq!(before[0].is_some(), saved);
+        let mut ops = Nm::new(BOTH);
+        ops.fail = Some("general reload");
+        assert!(set_network_priority(&NEWP, &p, &ops).is_err());
+        assert_eq!(priority_files(&p), before, "saved: {saved}");
+        // Reloaded again with the old files.
+        assert_eq!(ops.calls("general reload conf").len(), 2);
+        assert!(ops.calls("device modify").is_empty());
+    }
+}
+
+#[test]
+fn failed_modify_rolls_back_and_can_be_retried() {
+    let (_d, p) = paths();
+    routes(&p, &[("eth0", 100, 3), ("wlan0", 600, 3)]);
+    set_network_priority(&OLD, &p, &Nm::new(BOTH)).unwrap();
+    let before = priority_files(&p);
+    let mut ops = Nm::new(BOTH);
+    ops.fail = Some("modify wlan0 ipv4.route-metric 100");
+    assert!(set_network_priority(&NEWP, &p, &ops).is_err());
+    assert_eq!(priority_files(&p), before);
+    assert_eq!(read_priority(&p), OLD);
+    assert_eq!(ops.calls("general reload conf").len(), 2);
+    let back = ops.calls("device modify");
+    assert_eq!(
+        back[2..],
+        [
+            "nmcli --wait 15 device modify eth0 ipv4.route-metric 100 ipv6.route-metric 100",
+            "nmcli --wait 15 device modify wlan0 ipv4.route-metric 600 ipv6.route-metric 600",
+        ]
+    );
+    set_network_priority(&NEWP, &p, &Nm::new(BOTH)).unwrap();
+    assert_eq!(read_priority(&p), NEWP);
 }

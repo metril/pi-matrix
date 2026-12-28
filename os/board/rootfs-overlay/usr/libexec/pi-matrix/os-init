@@ -17,12 +17,40 @@ if [ -d "$PIM_ROOT/data/app" ]; then
   chmod 0755 "$PIM_ROOT/data/app" 2>/dev/null || true
 fi
 
-# Primary connection and internet check set in the app (the helper writes it): /etc is read-only,
-# so NetworkManager reads it from /run.
+# Primary connection and internet check set in the app. A malformed conf.d file stops
+# NetworkManager at every boot, so only the two values are taken from the persisted file (its first
+# line, matched whole) and the drop-in is generated here, as the helper's priority_conf does.
+# Anything else: no drop-in (Ethernet first).
+nm_primary_conf() { # primary-metric-of-ethernet wifi-metric internet-check
+  for t in "ethernet $1" "wifi $2"; do
+    printf '\n[connection-pim-%s]\nmatch-device=type:%s\nipv4.route-metric=%s\nipv6.route-metric=%s\n' \
+      "${t% *}" "${t% *}" "${t#* }" "${t#* }"
+  done
+  if [ "$3" = true ]; then
+    printf '\n[connectivity]\nenabled=true\nuri=http://nmcheck.gnome.org/check_network_status.txt\nresponse=NetworkManager is online\ninterval=60\n'
+  else
+    printf '\n[connectivity]\nenabled=false\n'
+  fi
+}
 if [ -f "$state/nm-primary.conf" ]; then
+  head=
+  IFS= read -r head <"$state/nm-primary.conf" 2>/dev/null || true
+  case $head in
+    "# pi-matrix: primary=ethernet internet_check=false") set -- 100 600 false ;;
+    "# pi-matrix: primary=ethernet internet_check=true") set -- 100 600 true ;;
+    "# pi-matrix: primary=wifi internet_check=false") set -- 600 100 false ;;
+    "# pi-matrix: primary=wifi internet_check=true") set -- 600 100 true ;;
+    *) set -- ;;
+  esac
   nm=$PIM_ROOT/run/NetworkManager/conf.d
-  mkdir -p "$nm" && cp "$state/nm-primary.conf" "$nm/50-pi-matrix-primary.conf" ||
-    echo "os-init: connection priority not applied" >&2
+  if [ $# -eq 3 ]; then
+    # NetworkManager reads only *.conf, so a partly written file is never loaded.
+    mkdir -p "$nm" && { printf '%s\n' "$head" && nm_primary_conf "$@"; } >"$nm/primary.tmp" &&
+      mv -f "$nm/primary.tmp" "$nm/50-pi-matrix-primary.conf" ||
+      echo "os-init: connection priority not applied" >&2
+  else
+    echo "os-init: ignoring invalid connection priority" >&2
+  fi
 fi
 
 name=

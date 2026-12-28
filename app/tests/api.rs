@@ -701,6 +701,50 @@ async fn network_primary_put() {
     assert!(r.text().await.unwrap().contains("Needs OS 0.7.6"));
 }
 
+/// Records when `general reload conf` runs; a setup's `connection add` is slow.
+struct SlowAdd(std::sync::Arc<pi_matrix::system::FakeOps>);
+impl pi_matrix::system::SystemOps for SlowAdd {
+    fn run(&self, a: &[&str]) -> Result<(), String> {
+        if a.contains(&"add") {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
+        self.0.run(a)
+    }
+}
+
+#[tokio::test]
+async fn network_primary_waits_for_a_running_setup() {
+    let s = common::start_with(|ops| Arc::new(SlowAdd(ops))).await;
+    std::fs::write(&s.os.os_release, "VERSION_ID=0.7.6\n").unwrap();
+    let t = s.token().await;
+    let r = s
+        .http
+        .post(s.url("/setup"))
+        .bearer_auth(&t)
+        .json(&serde_json::json!({ "wifi": { "ssid": "Home", "psk": "secret123" } }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    let r = s
+        .http
+        .put(s.url("/system/network/primary"))
+        .bearer_auth(&t)
+        .json(&serde_json::json!({ "primary": "wifi", "internet_check": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let calls = s.ops.calls.lock().unwrap().clone();
+    let at = |w: &str| calls.iter().position(|c| c.iter().any(|a| a == w));
+    // The setup's last step (the rename) comes before the reload.
+    assert!(
+        at("connection.id").unwrap() < at("reload").unwrap(),
+        "{calls:?}"
+    );
+}
+
 #[tokio::test]
 async fn ssh_status_roundtrip() {
     let s = start().await;

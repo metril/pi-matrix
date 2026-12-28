@@ -773,21 +773,74 @@ pub fn set_network_priority(
 type Cmd<'a> = dyn Fn(&[&str]) -> Result<String, String> + 'a;
 
 /// Root side of the priority verb: persist, reload NetworkManager's config and move the routes
-/// of what is connected. Nothing is ever disconnected.
+/// of what is connected. Nothing is ever disconnected. On failure the previous files and metrics
+/// are put back, so the old choice still shows and the change can be retried.
 pub(crate) fn apply_priority(n: &NetPriority, p: &OsPaths, cmd: &Cmd) -> Result<(), String> {
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let old = read_priority(p);
+    let files = [(&p.state, PRIORITY_STATE), (&p.nm_conf, PRIORITY_DROPIN)];
+    let before = files.map(|(dir, file)| fs::read(dir.join(file)).ok());
+    let mut modified = Vec::new();
+    let result =
+        write_priority(n, &files).and_then(|()| activate_priority(n, p, cmd, &mut modified));
+    if result.is_err() {
+        // Best effort: the first error is the one reported.
+        for ((dir, file), data) in files.iter().zip(before) {
+            let restored = match data {
+                Some(d) => write_atomic(dir, file, &d, 0o644),
+                None => fs::remove_file(dir.join(file)),
+            };
+            if let Err(e) = restored {
+                eprintln!("network priority: restore {file}: {e}");
+            }
+        }
+        let _ = cmd(&["nmcli", "general", "reload", "conf"]);
+        for (dev, i) in modified {
+            let _ = set_metric(&dev, metric(&old, i), cmd);
+        }
+    }
+    result
+}
+
+fn write_priority(n: &NetPriority, files: &[(&PathBuf, &str); 2]) -> Result<(), String> {
     let conf = priority_conf(n);
-    for (dir, file) in [(&p.state, PRIORITY_STATE), (&p.nm_conf, PRIORITY_DROPIN)] {
+    for (dir, file) in files {
         fs::create_dir_all(dir).map_err(|e| io_err(file, e))?;
         write_atomic(dir, file, conf.as_bytes(), 0o644).map_err(|e| io_err(file, e))?;
     }
+    Ok(())
+}
+
+fn set_metric(dev: &str, metric: u32, cmd: &Cmd) -> Result<(), String> {
+    let m = metric.to_string();
+    cmd(&[
+        "nmcli",
+        "--wait",
+        "15",
+        "device",
+        "modify",
+        dev,
+        "ipv4.route-metric",
+        &m,
+        "ipv6.route-metric",
+        &m,
+    ])
+    .map(|_| ())
+}
+
+/// `modified` collects the devices a modify was tried on.
+fn activate_priority(
+    n: &NetPriority,
+    p: &OsPaths,
+    cmd: &Cmd,
+    modified: &mut Vec<(String, NetInterface)>,
+) -> Result<(), String> {
     // Picks up the connectivity check (NM adds or drops its penalty by itself) and the metric
     // defaults for later activations; active devices keep their metric until modified.
     cmd(&["nmcli", "general", "reload", "conf"])?;
     let devices = cmd(&["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device", "status"])?;
     let routes = default_routes(p);
-    let mut result = Ok(());
     for (dev, i) in connected(&devices) {
         let want = metric(n, i);
         if routes
@@ -800,23 +853,10 @@ pub(crate) fn apply_priority(n: &NetPriority, p: &OsPaths, cmd: &Cmd) -> Result<
         if profile.is_ok_and(|c| c.trim() == "setup-ap") {
             continue;
         }
-        let m = want.to_string();
-        if let Err(e) = cmd(&[
-            "nmcli",
-            "--wait",
-            "15",
-            "device",
-            "modify",
-            &dev,
-            "ipv4.route-metric",
-            &m,
-            "ipv6.route-metric",
-            &m,
-        ]) {
-            result = Err(e);
-        }
+        modified.push((dev.clone(), i));
+        set_metric(&dev, want, cmd)?;
     }
-    result
+    Ok(())
 }
 
 /// (interface, metric) of each default route that is up: IPv4, else IPv6.

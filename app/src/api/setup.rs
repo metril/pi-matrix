@@ -341,9 +341,12 @@ pub async fn put_network_primary(
             format!("Needs OS {PRIORITY_OS}"),
         ));
     }
-    match tokio::task::spawn_blocking(move || set_network_priority(&n, &c.cfg.os, &*c.cfg.ops))
-        .await
-    {
+    let res = tokio::task::spawn_blocking(move || {
+        // Not during a setup's nmcli sequence.
+        let _g = lock(&c.apply);
+        set_network_priority(&n, &c.cfg.os, &*c.cfg.ops)
+    });
+    match res.await {
         Ok(Ok(())) => Ok(StatusCode::NO_CONTENT),
         Ok(Err(e)) if e.starts_with(crate::helper::UNAVAILABLE) => Err(helper_down()),
         Ok(Err(e)) => Err(ApiError::Server(e)),
