@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'preact/hooks';
 import { IconCopy, IconDownload, IconPower, IconReboot, IconUpload, IconWarning } from '../icons';
-import { Button, Fold, Group, Row, Select, Textarea, TextField, Toggle } from '../components/controls';
+import { Button, Fold, Group, Row, SegField, Select, Textarea, TextField, Toggle } from '../components/controls';
 import { ConfirmInline } from '../components/ConfirmInline';
 import { Sheet } from '../components/Sheet';
 import { Skeleton } from '../components/misc';
@@ -18,12 +18,12 @@ import { pairedTokens } from '../lib/tls';
 import type { components } from '../schema.d.ts';
 
 type Net = components['schemas']['NetworkStatus'];
+type NetPriority = components['schemas']['NetPriority'];
 type Ssh = components['schemas']['SshStatus'];
 type Tok = components['schemas']['TokenInfo'];
 type Ptp = components['schemas']['PtpStatus'];
 type PtpTransport = components['schemas']['LwPtpTransport'];
 
-export const connText = (n: Net) => (n.interface === 'wifi' ? `Wi-Fi ${n.ssid ?? ''}${n.signal_pct != null ? `, ${n.signal_pct}${TS}%` : ''}`.trim() : n.interface === 'ethernet' ? 'Ethernet' : 'Not connected');
 export const sshText = (s: Ssh) => (s.enabled ? `On, ${s.keys.length} ${s.keys.length === 1 ? 'key' : 'keys'}` : 'Off');
 
 /** One-line PTP status for the time-servers fold. */
@@ -138,25 +138,86 @@ function Updates({ unit, installed }: { unit: string; installed: string }) {
   );
 }
 
+const CONN = { ethernet: 'Ethernet', wifi: 'Wi-Fi' } as const;
+
+function connDetail(c: Net['connections'][number]): string {
+  if (!c.connected) return 'Not connected';
+  const wifi = c.ssid ? `${c.ssid}${c.signal_pct != null ? `, ${c.signal_pct}${TS}%` : ''}` : null;
+  return [c.ipv4 ?? 'No address', wifi].filter(Boolean).join(', ');
+}
+
+/** Why the connection in use is the one it is. */
+function primaryNote(n: Net): string {
+  if (!n.can_choose) return 'Needs OS 0.7.6';
+  const other = n.primary === 'wifi' ? 'ethernet' : 'wifi';
+  const [p, o] = [n.primary, other].map((i) => n.connections.find((c) => c.interface === i));
+  if (o?.in_use && !p?.connected) return `${CONN[n.primary]} is not connected, so ${CONN[other]} is in use.`;
+  if (o?.in_use) return `${CONN[other]} is in use${n.internet_check ? `: ${CONN[n.primary]} has no internet` : ''}.`;
+  if (!o?.connected) return `No fallback: ${CONN[other]} is not connected.`;
+  return `${CONN[other]} takes over if ${CONN[n.primary]} is lost.`;
+}
+
+export function NetworkView({ n, unit, host, busy, onChange }: { n: Net; unit: string; host: string; busy?: boolean; onChange: (p: NetPriority) => void }) {
+  const wifi = n.connections.find((c) => c.interface === 'wifi');
+  const want = { primary: n.primary, internet_check: n.internet_check };
+  return (
+    <>
+      {n.connections.map((c) => c.interface !== 'none' && (
+        <Row key={c.interface} label={CONN[c.interface]} secondary={<span class="num">{connDetail(c)}</span>}>
+          {/* Always laid out, so nothing moves when the other takes over. */}
+          <span class={`chip acc${c.in_use ? '' : ' off'}`} aria-hidden={c.in_use ? undefined : true}>In use</span>
+        </Row>
+      ))}
+      <div class="pad">
+        <SegField label="Primary connection" name="net-primary" options={[['ethernet', 'Ethernet'], ['wifi', 'Wi-Fi']]} value={n.primary} disabled={!n.can_choose || busy} reason="Needs OS 0.7.6" onChange={(primary) => onChange({ ...want, primary })} />
+        <p class="help two" role="status">{primaryNote(n)}</p>
+      </div>
+      <Row label="Switch when there's no internet" secondary={`Also switch when a connection is up but has no internet. ${cap1(unit)} then contacts nmcheck.gnome.org about once a minute.`}>
+        <Toggle label="Switch when there's no internet" checked={n.internet_check} disabled={!n.can_choose || busy} reason="Needs OS 0.7.6" onChange={(internet_check) => onChange({ ...want, internet_check })} />
+      </Row>
+      <div class="pad">
+        {!wifi?.connected && !wifi?.saved_ssid && <p class="help">To add Wi-Fi as a fallback, open Change network settings, turn on Use Wi-Fi and enter your network.</p>}
+        <p class="help">Each connection has its own address. In Home Assistant, use {host}.local rather than an address.</p>
+      </div>
+    </>
+  );
+}
+
 function Network({ unit }: { unit: string }) {
   const st = useContext(AppCtx);
+  const host = useApp((s) => s.health?.hostname) || 'pi-matrix';
   const [n, setN] = useState<Net | null>(null);
   const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [countries] = useState(() => countryOptions(globalThis.navigator?.language ?? 'en'));
-  const load = () => void client.GET('/system/network').then((r) => r.data && setN(r.data)).catch(() => {});
-  useEffect(load, []);
+  const load = () => client.GET('/system/network').then((r) => { if (r.data) setN(r.data); }).catch(() => {});
+  useEffect(() => {
+    void load();
+    // Failover and the internet check happen on their own.
+    const t = setInterval(load, 10_000);
+    return () => clearInterval(t);
+  }, []);
+  const change = async (p: NetPriority) => {
+    setBusy(true);
+    setN((o) => o && { ...o, ...p });
+    try {
+      const r = await client.PUT('/system/network/primary', { body: p });
+      if (!r.response.ok) st.set({ toast: errorText('generic', r.response.status, unit) });
+    } catch { st.set({ toast: errorText('generic', 'network', unit) }); }
+    await load();
+    setBusy(false);
+  };
   const country = n?.country ? (countries.find(([c]) => c === n.country)?.[1] ?? n.country) : 'Not set';
   return (
     <Group title="Network and time">
       {n ? (
         <>
-          <Row label="Connection"><span class="num">{connText(n)}</span></Row>
-          <Row label="Address"><span class="num">{n.ipv4 ?? 'None'}</span></Row>
+          <NetworkView n={n} unit={unit} host={host} busy={busy} onChange={(p) => void change(p)} />
           <Row label="Country"><span class="num">{country}</span></Row>
           <Row label="Time zone"><span class="num">{n.timezone ?? 'Not set'}</span></Row>
           <div class="pad"><Button onClick={() => setOpen(true)}>Change network settings</Button></div>
-          <Sheet open={open} onClose={() => { setOpen(false); load(); }} title={`${cap1(unit)} network`}>
-            <Setup embedded initial={n} onDone={() => { setOpen(false); load(); void client.GET('/health').then((r) => r.data && st.set({ health: r.data })).catch(() => {}); }} />
+          <Sheet open={open} onClose={() => { setOpen(false); void load(); }} title={`${cap1(unit)} network`}>
+            <Setup embedded initial={n} onDone={() => { setOpen(false); void load(); void client.GET('/health').then((r) => r.data && st.set({ health: r.data })).catch(() => {}); }} />
           </Sheet>
         </>
       ) : <div class="pad"><Skeleton rows={3} /></div>}

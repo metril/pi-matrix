@@ -4,7 +4,7 @@ import { errorText } from '../lib/copy';
 import { countryOptions, defaultCountry } from '../lib/country';
 import { href } from '../lib/router';
 import { isFieldError } from '../lib/forms';
-import { fieldFor, hostInput, toRequest, validateSetup, type NetworkStatus, type SetupDraft } from '../lib/setupForm';
+import { fieldFor, hostInput, toRequest, validateSetup, wifiDefaults, type NetworkStatus, type SetupDraft } from '../lib/setupForm';
 import { useApp, useUnitName } from '../lib/store';
 import { Button, Group, Row, Select, TextField } from '../components/controls';
 import { CodeInput } from '../components/CodeInput';
@@ -31,8 +31,7 @@ export function Setup({ embedded = false, initial, onDone }: Props) {
   const name = useUnitName();
   const unitHost = useApp((s) => s.health?.hostname) || 'pi-matrix';
   const [d, setD] = useState<SetupDraft>(() => ({
-    useWifi: initial ? initial.interface !== 'ethernet' : true,
-    ssid: initial?.ssid ?? '',
+    ...wifiDefaults(initial),
     psk: '',
     country: embedded ? (initial?.country ?? '') : defaultCountry(navigator.language),
     timezone: embedded ? (initial?.timezone ?? '') : browserZone(),
@@ -44,6 +43,8 @@ export function Setup({ embedded = false, initial, onDone }: Props) {
   const [noSetup, setNoSetup] = useState(false);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<null | 'ok' | 'net'>(null);
+  // The Wi-Fi being joined, fixed at submit (`initial` reloads afterwards).
+  const [joined, setJoined] = useState('');
   const [reveal, setReveal] = useState(false);
   const [copy, setCopy] = useState('');
   const [countries] = useState(() => countryOptions(navigator.language));
@@ -59,6 +60,8 @@ export function Setup({ embedded = false, initial, onDone }: Props) {
   };
   const addr = `https://${d.hostname || unitHost}.local`;
   const wifiChanged = embedded && !!toRequest(d, initial).wifi;
+  // With a cable connected, joining Wi-Fi does not move the unit off it.
+  const wired = !!initial?.connections?.some((c) => c.interface === 'ethernet' && c.connected);
 
   async function submit(ev: Event) {
     ev.preventDefault();
@@ -68,6 +71,7 @@ export function Setup({ embedded = false, initial, onDone }: Props) {
     setNoSetup(false);
     if (Object.keys(v).length) return;
     setBusy(true);
+    setJoined(toRequest(d, initial).wifi?.ssid ?? '');
     try {
       const r = await client.POST('/setup', { body: toRequest(d, initial) });
       const s = r.response.status;
@@ -100,7 +104,7 @@ export function Setup({ embedded = false, initial, onDone }: Props) {
   }
 
   if (done) {
-    const joining = d.useWifi && d.ssid ? ` is joining “${d.ssid}”.` : ' saved the new settings.';
+    const joining = joined ? ` is joining “${joined}”.` : ' saved the new settings.';
     return (
       <div class="barecol">
         <div class="success" role="status">
@@ -108,7 +112,7 @@ export function Setup({ embedded = false, initial, onDone }: Props) {
           <h1 class="title">{embedded ? 'Saved' : 'Settings saved'}</h1>
           <p>{name}{joining}{done === 'net' && ` ${name} may already be switching networks.`}</p>
           <ol>
-            {d.useWifi && d.ssid && <li>Reconnect this phone to {d.ssid}.</li>}
+            {joined && !wired && <li>Reconnect this phone to {joined}.</li>}
             <li>
               Open <span class="addr">{addr}</span>
               <div class="mt12">
@@ -117,7 +121,7 @@ export function Setup({ embedded = false, initial, onDone }: Props) {
               </div>
             </li>
           </ol>
-          <p class="sec">If {name} can’t join in about a minute, its hotspot comes back.</p>
+          {!wired && <p class="sec">If {name} can’t join in about a minute, its hotspot comes back.</p>}
           <Button class="ghost mt16" onClick={() => setDone(null)}>Back to the form</Button>
         </div>
       </div>
@@ -198,7 +202,7 @@ export function Setup({ embedded = false, initial, onDone }: Props) {
       {wifiChanged && (
         <div class="alert warn mt16">
           <IconWarning />
-          <p>{name} will reconnect. If the new network is wrong, it opens its setup hotspot after a minute.</p>
+          <p>{wired ? `${name} stays on Ethernet while it joins the new Wi-Fi.` : `${name} will reconnect. If the new network is wrong, it opens its setup hotspot after a minute.`}</p>
         </div>
       )}
       {formErr.length > 0 && (

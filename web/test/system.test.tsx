@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import { render } from 'preact-render-to-string';
-import { System, connText, ptpText, sshText } from '../src/screens/System';
+import { NetworkView, System, ptpText, sshText } from '../src/screens/System';
 import { CHECK_ERROR, checkResult } from '../src/lib/system';
 import { errorText } from '../src/lib/copy';
 import { AppCtx, createStore } from '../src/lib/store';
@@ -27,9 +27,6 @@ test('static copy and update state', () => {
 });
 
 test('network and ssh status text', () => {
-  expect(connText({ interface: 'wifi', ssid: 'HomeNet', signal_pct: 72 })).toBe('Wi-Fi HomeNet, 72 %');
-  expect(connText({ interface: 'ethernet' })).toBe('Ethernet');
-  expect(connText({ interface: 'none' })).toBe('Not connected');
   expect(sshText({ enabled: false, keys: [] })).toBe('Off');
   expect(sshText({ enabled: true, keys: [{}, {}] as never })).toBe('On, 2 keys');
   expect(errorText('ssh-load', 503, 'unit')).toContain('SSH status');
@@ -95,4 +92,41 @@ test('updates group has a check button and summarises results', () => {
   expect(checkResult(ch({ error: CHECK_ERROR }, true), '1.4.0')).toBe('Up to date');
   expect(checkResult(ch({ error: 'download failed' }), '1.4.0')).toBe('Up to date');
   expect(checkResult({ auto: true, app: { state: 'idle' }, os: { state: 'idle' } } as never, '1.4.0')).toBe("Couldn't check for updates");
+});
+
+const eth = { interface: 'ethernet', connected: true, in_use: true, ipv4: '192.0.2.10' };
+const wifi = { interface: 'wifi', connected: true, in_use: false, ipv4: '198.51.100.7', ssid: 'HomeNet', signal_pct: 72, saved_ssid: 'HomeNet' };
+function net(o: object = {}) {
+  const n = { interface: 'ethernet', connections: [eth, wifi], primary: 'ethernet', internet_check: false, can_choose: true, ...o } as never;
+  return render(<AppCtx.Provider value={createStore()}><NetworkView n={n} unit="unit" host="wall" onChange={() => {}} /></AppCtx.Provider>);
+}
+const off = { connected: false, in_use: false, ipv4: null, ssid: null, signal_pct: null };
+
+test('each connection has a status line and one is in use', () => {
+  const h = net();
+  for (const t of ['Ethernet', '192.0.2.10', 'Wi-Fi', '198.51.100.7', 'HomeNet, 72', 'Primary connection', 'nmcheck.gnome.org', 'wall.local']) expect(h).toContain(t);
+  // The chip keeps its place on both rows; only one is visible.
+  expect(h.match(/In use/g)?.length).toBe(2);
+  expect(h.match(/class="chip acc off"/g)?.length).toBe(1);
+  expect(h).not.toContain('Needs OS');
+});
+
+test('a primary that is not connected says what is used instead', () => {
+  const h = net({ primary: 'wifi', connections: [eth, { ...wifi, ...off }] });
+  expect(h).toContain('Wi-Fi is not connected, so Ethernet is in use.');
+  expect(h).toContain('Not connected');
+});
+
+test('ethernet alone explains how to add a fallback', () => {
+  const alone = net({ connections: [eth, { ...wifi, ...off }] });
+  expect(alone).toContain('No fallback: Wi-Fi is not connected.');
+  expect(alone).not.toContain('takes over');
+  expect(net({ connections: [eth, { ...wifi, ...off, saved_ssid: null }] })).toContain('add Wi-Fi as a fallback');
+  expect(net()).not.toContain('add Wi-Fi as a fallback');
+});
+
+test('an older OS shows why the choice is locked', () => {
+  const h = net({ can_choose: false });
+  expect(h).toContain('Needs OS 0.7.6');
+  expect(h.match(/<input[^>]*disabled/g)?.length).toBe(3);
 });

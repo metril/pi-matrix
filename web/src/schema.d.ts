@@ -727,6 +727,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/system/network/primary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["put_network_primary"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/system/reboot": {
         parameters: {
             query?: never;
@@ -2770,8 +2786,25 @@ export interface components {
             /** Format: int32 */
             items: number;
         };
+        NetConnection: {
+            connected: boolean;
+            /** @description Carries the lowest-metric default route. */
+            in_use: boolean;
+            interface: components["schemas"]["NetInterface"];
+            ipv4?: string | null;
+            /** @description Wi-Fi only: the saved network's name, connected or not. Needs OS 0.7.6. */
+            saved_ssid?: string | null;
+            /** Format: int32 */
+            signal_pct?: number | null;
+            ssid?: string | null;
+        };
         /** @enum {string} */
         NetInterface: "ethernet" | "wifi" | "none";
+        NetPriority: {
+            /** @description Also switch away from a connection that is up but has no internet. */
+            internet_check: boolean;
+            primary: components["schemas"]["Primary"];
+        };
         /** @description Network access to the unit's own API. */
         NetworkSettings: {
             /**
@@ -2783,9 +2816,16 @@ export interface components {
             allowed_hosts: string[];
         };
         NetworkStatus: {
+            /** @description Whether this OS can change `primary` and `internet_check`. */
+            can_choose: boolean;
+            /** @description Ethernet, then Wi-Fi. */
+            connections: components["schemas"]["NetConnection"][];
             country?: string | null;
+            /** @description `interface`, `ssid`, `signal_pct` and `ipv4` describe the connection in use. */
             interface: components["schemas"]["NetInterface"];
+            internet_check: boolean;
             ipv4?: string | null;
+            primary: components["schemas"]["Primary"];
             /** Format: int32 */
             signal_pct?: number | null;
             ssid?: string | null;
@@ -3095,6 +3135,11 @@ export interface components {
             /** Format: float */
             scale: number;
         };
+        /**
+         * @description The connection that carries traffic when both are up.
+         * @enum {string}
+         */
+        Primary: "ethernet" | "wifi";
         /** @enum {string} */
         PtpState: "off" | "unavailable" | "wifi" | "no_master" | "acquiring" | "locking" | "ptp" | "fallback";
         PtpStatus: {
@@ -5795,6 +5840,61 @@ export interface operations {
                 };
             };
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    put_network_primary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NetPriority"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description OS too old */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FieldError"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description helper unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
