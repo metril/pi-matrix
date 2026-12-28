@@ -1,6 +1,6 @@
 //! Strip effect `motion`: the picture's colours on the bar, plus movement. Layers: colour,
-//! flow (highlights carried along at the speed things cross the picture), arrivals (bright
-//! things appearing low down) and weather. All of it is composed on the LED values, which the
+//! flow (highlights carried along at the speed things cross the picture), pouring (pulses
+//! landing under whatever falls), arrivals (bright things appearing low down) and weather. All of it is composed on the LED values, which the
 //! strip driver emits linearly. No allocation per frame.
 
 use crate::lw::world::{Sky, Tod};
@@ -16,7 +16,11 @@ const SAMPLE_S: f32 = 0.08;
 const HIST: usize = 4;
 /// Largest sideways shift searched, pixels.
 const MAX_SHIFT: i32 = 12;
-const DROPS: usize = 32;
+const DROPS: usize = 64;
+/// Largest downward (or upward) movement searched between two samples, rows.
+const MAX_FALL: usize = 6;
+/// Samples between the two pictures compared for falling movement.
+const FALL_LAG: usize = 2;
 const COLOUR_TAU_MS: u32 = 150;
 /// The flow pattern repeats every this many LEDs (both periods of `crest` divide it).
 const CREST_LEN: f32 = 48.0;
@@ -35,6 +39,7 @@ enum Kind {
     Flake,
     Gust,
     Twinkle,
+    Pour,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -167,8 +172,15 @@ pub struct StripMotion {
     t: f32,
     colour: Smoother,
     rng: Prng,
-    /// Brightness of the watched rows, `HIST` frames.
+    /// Brightness of the watched rows and `MAX_FALL` either side, `HIST` frames.
     hist: Vec<u8>,
+    top: usize,
+    bottom: usize,
+    /// Per LED: running share of samples that moved down, the strength it earns, and that
+    /// strength eased.
+    falling: [f32; STRIP_LEDS],
+    pour_to: [f32; STRIP_LEDS],
+    pour: [f32; STRIP_LEDS],
     hist_t: [f32; HIST],
     /// Frames held, newest at `head`.
     held: usize,
@@ -195,7 +207,7 @@ pub struct StripMotion {
     w: Weights,
     alive: f32,
     /// Per kind of drop: how much "rate x time" is left until the next birth.
-    due: [f32; 4],
+    due: [f32; 5],
     drops: [Drop; DROPS],
     drop_n: usize,
     slow_mean: f32,
@@ -217,6 +229,11 @@ impl StripMotion {
             colour: Smoother::default(),
             rng: Prng::default(),
             hist,
+            top: 0,
+            bottom: 0,
+            falling: [0.0; STRIP_LEDS],
+            pour_to: [0.0; STRIP_LEDS],
+            pour: [0.0; STRIP_LEDS],
             hist_t: [0.0; HIST],
             held: 0,
             head: 0,
@@ -235,7 +252,7 @@ impl StripMotion {
             sun_at: STRIP_LEDS as f32 / 2.0,
             w: Weights::default(),
             alive: 0.0,
-            due: [0.0; 4],
+            due: [0.0; 5],
             drops: [Drop::default(); DROPS],
             drop_n: 0,
             slow_mean: -1.0,
@@ -255,6 +272,22 @@ fn ease(dt: f32, tau: f32) -> f32 {
 
 fn gauss(d: f32) -> f32 {
     (-d * d).exp()
+}
+
+/// Smooth value noise in [0, 1].
+fn noise(x: f32, y: f32) -> f32 {
+    let (xi, yi) = (x.floor(), y.floor());
+    let at = |dx: i32, dy: i32| {
+        let mut h = (xi as i32 + dx).wrapping_mul(374_761_393) as u32
+            ^ (yi as i32 + dy).wrapping_mul(668_265_263) as u32;
+        h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+        (h >> 16) as f32 / 65535.0
+    };
+    let ease = |v: f32| v * v * (3.0 - 2.0 * v);
+    let (u, v) = (ease(x - xi), ease(y - yi));
+    let lo = at(0, 0) + (at(1, 0) - at(0, 0)) * u;
+    let hi = at(0, 1) + (at(1, 1) - at(0, 1)) * u;
+    lo + (hi - lo) * v
 }
 
 fn mix(c: &mut [f32; 3], to: [f32; 3], w: f32) {
@@ -283,6 +316,11 @@ impl StripMotion {
     /// Current flow, LEDs per second (positive = towards the right).
     pub fn flow(&self) -> f32 {
         self.vel * self.conf
+    }
+
+    /// Per LED, how surely water (or anything) is falling above it, 0..1.
+    pub fn pouring(&self) -> &[f32; STRIP_LEDS] {
+        &self.pour
     }
 
     /// Animates `bar` (the colours sampled from rows `rows` of `px`) in place.
@@ -337,6 +375,12 @@ impl StripMotion {
         }
         self.phase = (self.phase + self.vel * dt).rem_euclid(CREST_LEN);
         self.drift += self.dir * 4.0 * dt;
+        for (p, to) in self.pour.iter_mut().zip(&self.pour_to) {
+            *p += (to * alive - *p) * a;
+            if *p < 0.02 && *to * alive == 0.0 {
+                *p = 0.0;
+            }
+        }
         for v in &mut self.arrive {
             *v *= (-dt / 0.35).exp();
             if *v < 0.01 {
@@ -368,20 +412,30 @@ impl StripMotion {
     /// Takes a new picture sample and reads movement, arrivals and tints off it.
     fn look(&mut self, px: &[[u8; 3]]) {
         let (y0, y1) = self.rows;
+        (self.top, self.bottom) = (
+            y0.saturating_sub(MAX_FALL),
+            (y1 + MAX_FALL).min(PANEL_H - 1),
+        );
         let n = (y1 - y0 + 1) * PANEL_W;
+        let band = (y0 - self.top) * PANEL_W;
         let prev = self.head;
         self.head = (self.head + 1) % HIST;
         let cur = self.head * PANEL_W * PANEL_H;
-        for (d, p) in self.hist[cur..cur + n].iter_mut().zip(&px[y0 * PANEL_W..]) {
+        let all = (self.bottom - self.top + 1) * PANEL_W;
+        for (d, p) in self.hist[cur..cur + all]
+            .iter_mut()
+            .zip(&px[self.top * PANEL_W..])
+        {
             *d = luma(*p);
         }
+        let cur = cur + band;
         self.hist_t[self.head] = self.t;
         self.tints(px);
         if self.held == 0 {
             (self.held, self.changed_t) = (1, self.t);
             return;
         }
-        let prev = prev * PANEL_W * PANEL_H;
+        let prev = prev * PANEL_W * PANEL_H + band;
         let (mut touched, mut jumped) = (0usize, 0usize);
         for i in 0..n {
             let d = self.hist[cur + i].abs_diff(self.hist[prev + i]);
@@ -395,6 +449,8 @@ impl StripMotion {
         if jumped * 5 > n * 2 {
             (self.held, self.vel_to, self.conf_to) = (1, 0.0, 0.0);
             self.seen = [0.0; 3];
+            self.falling = [0.0; STRIP_LEDS];
+            self.pour_to = [0.0; STRIP_LEDS];
             self.arrive = [0.0; STRIP_LEDS];
             return;
         }
@@ -415,6 +471,7 @@ impl StripMotion {
                 self.arrive[led] = self.arrive[led].max(f32::from(rise) / 255.0);
             }
         }
+        self.watch_fall();
         let (v, q) = self.measure(n);
         for (m, x) in self.seen.iter_mut().zip([v * q, v.abs() * q, q]) {
             *m += (x - *m) * 0.12;
@@ -438,8 +495,8 @@ impl StripMotion {
         let old = (self.head + HIST - span) % HIST;
         let dt = self.t - self.hist_t[old];
         let (cur, old) = (
-            &self.hist[self.head * PANEL_W * PANEL_H..][..n],
-            &self.hist[old * PANEL_W * PANEL_H..][..n],
+            &self.hist[self.head * PANEL_W * PANEL_H + (self.rows.0 - self.top) * PANEL_W..][..n],
+            &self.hist[old * PANEL_W * PANEL_H + (self.rows.0 - self.top) * PANEL_W..][..n],
         );
         let m = MAX_SHIFT as usize;
         let mut err = [0u32; 2 * MAX_SHIFT as usize + 1];
@@ -480,6 +537,80 @@ impl StripMotion {
         // Panel pixels to LEDs, doubled so slow water still visibly streams.
         let v = shift / dt * (STRIP_LEDS as f32 / PANEL_W as f32) * 2.0;
         (v, ((gain - 0.08) * 3.0).clamp(0.0, 1.0))
+    }
+
+    /// Finds where things are falling: per LED, whether the few columns above it match an
+    /// older picture moved down better than left where it was.
+    fn watch_fall(&mut self) {
+        if self.held <= FALL_LAG {
+            return;
+        }
+        const N: usize = 2 * MAX_FALL + 1;
+        let old = (self.head + HIST - FALL_LAG) % HIST;
+        let cur = &self.hist[self.head * PANEL_W * PANEL_H..];
+        let old = &self.hist[old * PANEL_W * PANEL_H..];
+        // Rows with the whole search range inside what was kept.
+        let y0 = self.rows.0.max(self.top + MAX_FALL);
+        let y1 = self.rows.1.min(self.bottom.saturating_sub(MAX_FALL));
+        if y1 < y0 {
+            return;
+        }
+        let mut err = [[0u16; N]; PANEL_W];
+        let mut moving = [0u8; PANEL_W];
+        // The same for sideways moves: a slanted pattern sliding across also "falls".
+        let mut side = [[0u16; N]; PANEL_W];
+        for y in y0 - self.top..=y1 - self.top {
+            for x in 0..PANEL_W {
+                let v = cur[y * PANEL_W + x];
+                if v.abs_diff(old[y * PANEL_W + x]) <= 8 {
+                    continue;
+                }
+                moving[x] += 1;
+                // err[x][j]: the old picture moved down by j - MAX_FALL rows.
+                for (j, e) in err[x].iter_mut().enumerate() {
+                    *e += u16::from(v.abs_diff(old[(y + MAX_FALL - j) * PANEL_W + x]));
+                }
+                for (j, e) in side[x].iter_mut().enumerate() {
+                    let from = (x + MAX_FALL).saturating_sub(j).min(PANEL_W - 1);
+                    *e += u16::from(v.abs_diff(old[y * PANEL_W + from]));
+                }
+            }
+        }
+        // An eighth of a 7-column window must be moving: a few flakes are not a fall.
+        let enough = ((y1 - y0 + 1) * 7 / 8).max(6) as u32;
+        for i in 0..STRIP_LEDS {
+            let mid = (i * 2 + 1) * PANEL_W / (STRIP_LEDS * 2);
+            let (xa, xb) = (mid.saturating_sub(3), (mid + 4).min(PANEL_W));
+            let mut sum = [0u32; N];
+            let mut across = [0u32; N];
+            let mut m = 0u32;
+            for x in xa..xb {
+                m += u32::from(moving[x]);
+                for (s, e) in sum.iter_mut().zip(&err[x]) {
+                    *s += u32::from(*e);
+                }
+                for (s, e) in across.iter_mut().zip(&side[x]) {
+                    *s += u32::from(*e);
+                }
+            }
+            let mut vote = 0.0;
+            if m >= enough {
+                let (mut best, mut e) = (MAX_FALL, sum[MAX_FALL]);
+                for (j, v) in sum.iter().enumerate() {
+                    if *v < e {
+                        (best, e) = (j, *v);
+                    }
+                }
+                let gain = 1.0 - e as f32 / sum[MAX_FALL].max(1) as f32;
+                across[MAX_FALL] = u32::MAX;
+                let sideways = across.iter().min().copied().unwrap_or(0);
+                if gain > 0.2 && best != MAX_FALL && e * 10 < sideways.saturating_mul(9) {
+                    vote = if best > MAX_FALL { 1.0 } else { -1.0 };
+                }
+            }
+            self.falling[i] += (vote - self.falling[i]) * 0.1;
+            self.pour_to[i] = ((self.falling[i] - 0.2) / 0.35).clamp(0.0, 1.0);
+        }
     }
 
     /// Per LED, the brightest colour in the rows; and where the sky is brightest.
@@ -537,10 +668,24 @@ impl StripMotion {
         if self.slow_mean < 0.0 {
             self.slow_mean = mean;
         }
-        if mean > self.slow_mean + 0.05 {
-            self.flash = 1.0;
+        // Real lightning against a day sky lifts the whole picture by 2-4 %.
+        let rise = mean - self.slow_mean;
+        if rise > 0.012 {
+            self.flash = self.flash.max((rise / 0.03).clamp(0.6, 1.0));
         }
         self.slow_mean += (mean - self.slow_mean) * ease(dt, 0.3);
+    }
+
+    /// An LED picked in proportion to how much is falling on it.
+    fn under_fall(&mut self, total: f32) -> f32 {
+        let mut left = self.rng.f() * total;
+        for (i, p) in self.pour.iter().enumerate() {
+            left -= p;
+            if left <= 0.0 {
+                return i as f32 + 0.2 + 0.6 * self.rng.f();
+            }
+        }
+        STRIP_LEDS as f32 / 2.0
     }
 
     /// Births due by now, at random intervals of mean `1 / rate` (independent of frame rate).
@@ -548,11 +693,13 @@ impl StripMotion {
         let pace = 0.35 + 0.85 * k;
         let n = STRIP_LEDS as f32;
         let speed = 14.0 + 1.1 * wind;
+        let fall: f32 = self.pour.iter().sum();
         for (i, (kind, w, rate)) in [
             (Kind::Splash, self.w.rain, 11.0),
             (Kind::Flake, self.w.snow, 3.6),
             (Kind::Gust, self.w.wind, 1.1 + wind / 25.0),
             (Kind::Twinkle, self.w.night, 1.6),
+            (Kind::Pour, fall.min(1.0), 1.6 * fall),
         ]
         .into_iter()
         .enumerate()
@@ -573,6 +720,7 @@ impl StripMotion {
                             n + 1.0
                         }
                     }
+                    Kind::Pour => self.under_fall(fall),
                     _ => self.rng.f() * n,
                 };
                 self.drops[self.drop_n % DROPS] = Drop {
@@ -595,11 +743,30 @@ impl StripMotion {
         let wet = w.rain.max(w.snow).min(1.0);
         let calm = (1.0 - 0.9 * w.fog).min(1.0 - 0.15 * w.sun);
         let flow = self.conf * k.sqrt() * (1.0 - wet) * calm;
-        let lively = (flow + w.rain + w.snow + w.sun + w.night + w.fog + w.wind).min(1.0);
+        let most = self.pour.iter().fold(0.0f32, |a, b| a.max(*b));
+        let lively = (flow
+            + most * (1.0 - 0.9 * w.wind)
+            + w.rain
+            + w.snow
+            + 0.5 * w.sun
+            + w.night
+            + w.fog
+            + w.wind)
+            .min(1.0);
         // The picture's colour, dimmed where there is something to stand out from it.
         let base = 1.0 - k * (0.12 + 0.2 * lively + 0.25 * wet);
         let deep = 1.0 + 0.9 * k;
         let mut out: Lin = [[0.0; 3]; STRIP_LEDS];
+        // Falling water shows less while rain or snow has the bar, and hardly in wind, when
+        // swaying things pass for it.
+        let dry = (1.0 - 0.7 * wet) * (1.0 - 0.9 * w.wind);
+        // Each LED's own colour at full brightness, whitened like foam.
+        let foam: Lin = std::array::from_fn(|i| {
+            let top = f32::from(bar[i].into_iter().max().unwrap_or(0).max(1));
+            let mut c = bar[i].map(|v| (f32::from(v) / top).powf(deep));
+            mix(&mut c, [1.0; 3], 0.4);
+            c
+        });
         for (i, c) in out.iter_mut().enumerate() {
             let x = i as f32;
             // Deepened towards what the panel shows: the LEDs themselves have no gamma.
@@ -620,18 +787,33 @@ impl StripMotion {
                 *c = c.map(|v| v * shade);
                 mix(c, [0.7, 0.76, 0.85], 0.8 * k * w.fog * band * band);
             }
+            let pour = self.pour[i] * dry;
             if w.sun > 0.0 {
-                // Two opposite waves: patches swell and fade in place, so nothing reads as flow.
-                let s = (0.5 + 0.5 * (t * 4.1 + x * 0.55).sin())
-                    * (0.5 + 0.5 * (t * 3.3 - x * 0.55).sin());
-                let near = gauss((x - self.sun_at) / 13.0);
-                // Running water and the like come first.
-                let sun = k * w.sun * (1.0 - 0.6 * flow);
-                let shade = 1.0 - 0.3 * sun * (1.0 - s);
-                *c = c.map(|v| v * shade);
-                mix(c, [1.0, 0.42, 0.04], sun * (0.15 + 0.5 * near));
-                mix(c, [1.0, 0.8, 0.25], sun * (0.35 + 1.1 * near) * s);
+                // Smooth noise that wanders: no two patches alike, nothing repeats.
+                let a = noise(x * 0.23 + 0.6 * (t * 0.31).sin(), t * 0.8);
+                let b = noise(x * 0.47 - t * 0.5, t * 1.4 + 9.0);
+                let s = ((0.65 * a + 0.35 * b - 0.3) * 2.4).clamp(0.0, 1.0);
+                // Under the sun; elsewhere the picture keeps its own colours.
+                let near = 0.05 + 0.95 * gauss((x - self.sun_at) / 10.0);
+                let sun = k * w.sun * near * (1.0 - flow) * (1.0 - pour);
+                // Mostly the picture's own colour brightening, so water stays blue and grass
+                // green; blue gets no warm tint at all.
+                let top = c[0].max(c[1]).max(c[2]).max(0.01);
+                let warm = sun * (1.0 - 2.0 * (c[2] - c[0]) / top).clamp(0.0, 1.0);
+                // Never past full on the strongest channel, which would shift the hue.
+                let lift = (1.0 + 0.9 * sun * s).min(1.0 / top);
+                *c = c.map(|v| v * lift);
+                mix(c, [1.0, 0.42, 0.04], 0.2 * warm);
+                mix(c, [1.0, 0.8, 0.25], 0.7 * warm * s);
             }
+            if pour > 0.0 {
+                // A restless froth under the pulses, so it never just blinks.
+                let n = noise(x * 0.7, t * 5.0);
+                let shade = 1.0 - 0.3 * k * pour * (1.0 - n);
+                *c = c.map(|v| v * shade);
+                mix(c, foam[i], 0.55 * k * pour * n * n);
+            }
+            let flow = flow * (1.0 - pour);
             if flow > 0.0 {
                 let h = crest(x - self.phase);
                 let dip = 1.0 - 0.4 * flow * (1.0 - h);
@@ -643,7 +825,7 @@ impl StripMotion {
             if self.arrive[i] > 0.0 && wet < 0.5 {
                 let mut col = self.tint[i];
                 mix(&mut col, [1.0; 3], 0.25);
-                mix(c, col, 0.8 * k * self.arrive[i] * self.alive);
+                mix(c, col, 0.8 * k * self.arrive[i] * self.alive * (1.0 - pour));
             }
         }
         for d in &mut self.drops {
@@ -657,6 +839,7 @@ impl StripMotion {
                     [0.8, 0.95, 0.9],
                 ),
                 Kind::Twinkle => (0.9, [0.7, 0.8, 1.0]),
+                Kind::Pour => (0.9, foam[(d.pos.max(0.0) as usize).min(STRIP_LEDS - 1)]),
             };
             if age >= life || age < 0.0 {
                 d.kind = Kind::None;
@@ -684,9 +867,16 @@ impl StripMotion {
                             (-back.max(0.0) / (3.0 + wind / 10.0)).exp() * (1.0 + back.min(0.0))
                         }
                     }
+                    // Lands, then runs out to both sides and dies.
+                    Kind::Pour => {
+                        let run = x.abs() - 8.0 * age;
+                        (-age / 0.22).exp() * gauss(x / 0.9)
+                            + 0.8 * (-age / 0.35).exp() * gauss(run / 1.2)
+                    }
                     _ => (age / life * std::f32::consts::PI).sin() * gauss(x / 0.6),
                 };
-                mix(c, col, k.sqrt() * d.amp * v * self.alive);
+                let dry = if d.kind == Kind::Pour { dry } else { 1.0 };
+                mix(c, col, k.sqrt() * d.amp * v * self.alive * dry);
             }
         }
         if self.flash > 0.0 {
@@ -889,6 +1079,31 @@ mod tests {
         }
     }
 
+    /// Lightning in a bright storm sky lifts the mean of the picture by only a few percent.
+    #[test]
+    fn a_faint_flash_lights_the_bar() {
+        let pic = |t: f32| {
+            let v = if (2.0..2.15).contains(&t) { 175 } else { 165 };
+            let mut f = frame(|_, _| [v, v, v]);
+            f[45 * PANEL_W + 3 + (t * 10.0) as usize % 5] = [100, 100, 100];
+            f
+        };
+        let go = |sky| {
+            let out = run(
+                &mut StripMotion::default(),
+                2.3,
+                60,
+                75,
+                Some(hint(sky)),
+                pic,
+            );
+            let peak = out[120..132].iter().map(luma).fold(0.0, f32::max);
+            peak - luma(&out[118])
+        };
+        assert!(go(Sky::Lightning) > 60.0, "{}", go(Sky::Lightning));
+        assert!(go(Sky::Cloudy) < 20.0, "{}", go(Sky::Cloudy));
+    }
+
     #[test]
     fn intensity_zero_is_the_plain_colour() {
         let f = stripes(0.0);
@@ -943,6 +1158,123 @@ mod tests {
             m.step(t0 + Duration::from_secs(s), &f, ROWS, None, 75, &mut bar);
         }
         assert!(m.t < 2000.0, "{}", m.t);
+    }
+
+    /// Teal water; inside `x` 60..90 a speckled texture moving `rows` pixels per second (down
+    /// if positive).
+    fn fall(t: f32, rows: f32) -> Vec<[u8; 3]> {
+        let off = (t * rows).floor() as i32;
+        frame(|x, y| {
+            if (60..90).contains(&x) && noise(x as f32, (y as i32 - off) as f32) > 0.6 {
+                [220, 245, 250]
+            } else {
+                [20, 130, 140]
+            }
+        })
+    }
+
+    #[test]
+    fn falling_water_pours_on_the_leds_below_it() {
+        let mut m = StripMotion::default();
+        let out = run(&mut m, 4.0, 60, 75, None, |t| fall(t, 20.0));
+        let p = m.pouring();
+        assert!(p[23..31].iter().all(|v| *v > 0.6), "{p:?}");
+        assert!(p[..18].iter().chain(&p[36..]).all(|v| *v < 0.1), "{p:?}");
+        // Under the water the bar keeps moving, and never goes dark between pulses.
+        let under: Vec<u8> = out[120..].iter().map(|b| b[27][1]).collect();
+        let (lo, hi) = (under.iter().min().unwrap(), under.iter().max().unwrap());
+        assert!(hi - lo > 60 && *lo > 30, "{lo} {hi}");
+        // Away from it the bar stays the water's own colour.
+        let far = out[out.len() - 1][5];
+        assert!(far[1] > far[0] && far[2] > far[0], "{far:?}");
+    }
+
+    #[test]
+    fn sideways_rising_and_sparse_movement_do_not_pour() {
+        let dry = |pic: &dyn Fn(f32) -> Vec<[u8; 3]>| {
+            let mut m = StripMotion::default();
+            run(&mut m, 3.0, 60, 75, None, pic);
+            m.pouring().iter().all(|v| *v < 0.1)
+        };
+        assert!(dry(&|t| stripes(100.0 + 20.0 * t)), "sideways");
+        assert!(dry(&|t| fall(t, -20.0)), "rising");
+        let flakes = |t: f32| {
+            let off = (t * 12.0) as i32;
+            frame(|x, y| {
+                let v = (y as i32 - off).rem_euclid(64);
+                if x % 23 == 5 && v % 31 < 2 {
+                    [240, 240, 250]
+                } else {
+                    [20, 30, 60]
+                }
+            })
+        };
+        assert!(dry(&flakes), "snow");
+    }
+
+    #[test]
+    fn sun_warms_under_itself_and_leaves_the_rest_its_colour() {
+        // A sun high in the middle of the sky over a green field with a swaying speck.
+        let pic = |t: f32| {
+            let mut f = frame(|x, y| {
+                if y < 34 && x.abs_diff(70) < 4 && y.abs_diff(10) < 4 {
+                    [255, 240, 120]
+                } else if y < 34 {
+                    [60, 110, 200]
+                } else {
+                    [40, 160, 70]
+                }
+            });
+            f[45 * PANEL_W + 3 + (t * 10.0) as usize % 5] = [60, 180, 90];
+            f
+        };
+        let out = run(
+            &mut StripMotion::default(),
+            8.0,
+            60,
+            75,
+            Some(hint(Sky::Clear)),
+            pic,
+        );
+        for b in &out[120..] {
+            for i in (0..10).chain(40..STRIP_LEDS) {
+                assert!(b[i][1] > b[i][0], "{i} {:?}", b[i]);
+            }
+        }
+        let red = |i: usize| {
+            let v = out[120..].iter().map(|b| b[i][0]);
+            (v.clone().min().unwrap(), v.max().unwrap())
+        };
+        assert!(red(25).1 > red(3).1 + 60, "{:?} {:?}", red(25), red(3));
+        assert!(red(25).1 - red(25).0 > 40, "{:?}", red(25));
+    }
+
+    #[test]
+    fn water_under_the_sun_stays_blue() {
+        let pic = |t: f32| {
+            let mut f = frame(|_, y| {
+                if y < 34 {
+                    [200, 220, 240]
+                } else {
+                    [30, 110, 200]
+                }
+            });
+            f[45 * PANEL_W + 3 + (t * 10.0) as usize % 5] = [50, 130, 220];
+            f
+        };
+        let out = run(
+            &mut StripMotion::default(),
+            8.0,
+            60,
+            75,
+            Some(hint(Sky::Clear)),
+            pic,
+        );
+        for b in &out[120..] {
+            for (i, p) in b.iter().enumerate() {
+                assert!(p[2] > p[0], "{i} {p:?}");
+            }
+        }
     }
 
     #[test]
