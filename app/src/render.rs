@@ -179,7 +179,8 @@ pub fn strip_pixels(s: &StripSettings, t_ms: u64, out: &mut [[u8; 3]; STRIP_LEDS
     }
     let c = [s.color.r, s.color.g, s.color.b];
     match s.effect {
-        StripEffect::Solid | StripEffect::Scene => out.fill(c),
+        // `scene` and `motion` are drawn by the engine from the frame.
+        StripEffect::Solid | StripEffect::Scene | StripEffect::Motion => out.fill(c),
         StripEffect::Rainbow => {
             let t = ((t_ms / 16) % 256) as u32;
             for (i, px) in out.iter_mut().enumerate() {

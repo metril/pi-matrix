@@ -21,6 +21,7 @@ pub mod render;
 pub mod settings;
 pub mod state;
 pub mod stats;
+pub mod strip_motion;
 pub mod strip_sample;
 pub mod system;
 pub mod tls;

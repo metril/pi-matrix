@@ -9,6 +9,7 @@ use crate::models::{PanelSettings, PowerSettings, SampleRegion, StripEffect, Str
 use crate::pages::{draw_media, render_page, LocalTime, MediaSource, RenderCtx};
 use crate::power::{assess_out, PowerStatus};
 use crate::render::{render_content, strip_pixels, Frame, PANEL_H, PANEL_W, STRIP_LEDS};
+use crate::strip_motion::StripMotion;
 use crate::strip_sample::Smoother;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
@@ -97,8 +98,112 @@ struct Buffers {
     strip: [[u8; 3]; STRIP_LEDS],
     /// Living Window renderer; exists only while an lw drawable is shown.
     lw: Option<Director>,
-    /// Smooths the strip while it copies the display; reset otherwise.
+    fx: StripFx,
+}
+
+/// Strip effect state: each is reset while it is not in use.
+#[derive(Default)]
+struct StripFx {
+    /// `scene`, while it copies the display.
     smoother: Smoother,
+    /// `motion`, same.
+    motion: StripMotion,
+}
+
+/// Rows effect `motion` watches behind a weather world (clear of the caption).
+const MOTION_WEATHER_ROWS: (usize, usize) = (38, 54);
+/// Rows it samples outside Living Window with region `auto`: the bottom 8 rows are too few to
+/// see anything move.
+const MOTION_AUTO_ROWS: (usize, usize) = (PANEL_H - 32, PANEL_H - 1);
+
+/// Fills `spx` for this frame and returns the strip brightness before the limiter.
+///
+/// `scene` and `motion`: Living Window designed strips (data scenes, night, alerts) pass
+/// through; copies of the display (LW sampled scenes and all other content) are sampled, then
+/// smoothed or animated.
+#[allow(clippy::too_many_arguments)]
+fn strip_layer(
+    ss: &StripSettings,
+    panel_on: bool,
+    lw_out: Option<&LwOut>,
+    frame: &Frame,
+    now: Instant,
+    start: Instant,
+    spx: &mut [[u8; 3]; STRIP_LEDS],
+    fx: &mut StripFx,
+) -> u8 {
+    let moving = ss.on && ss.effect == StripEffect::Motion;
+    let follows = moving || (ss.on && ss.effect == StripEffect::Scene);
+    let mut strip_b = ss.brightness;
+    let lw_k = |o: &LwOut| {
+        (f32::from(ss.brightness) * SCENE_STRIP_K * o.brightness_scale.clamp(0.0, 1.0)).floor()
+            as u8
+    };
+    let sample = |rows: (usize, usize)| {
+        crate::strip_sample::sample(&frame.px, rows, ss.sample_method, ss.saturation)
+    };
+    // Rows of a sampled frame, with the weather hint.
+    let mut sampled = None;
+    match (lw_out, follows) {
+        (Some(o), true) if o.strip_rows.is_some() => {
+            let hint = o.motion.filter(|_| moving);
+            let rows = if hint.is_some() && ss.sample_region == SampleRegion::Auto {
+                MOTION_WEATHER_ROWS
+            } else {
+                region_rows(ss.sample_region, o.strip_rows)
+            };
+            *spx = sample(rows);
+            if let Some(pal) = &o.strip_palette {
+                crate::strip_sample::snap(spx, pal);
+            }
+            strip_b = lw_k(o);
+            sampled = Some((rows, hint));
+        }
+        (Some(o), true) if o.strip.is_some() => {
+            *spx = o.strip.unwrap_or([[0; 3]; STRIP_LEDS]);
+            strip_b = lw_k(o);
+        }
+        // Panel off: nothing to follow, so the strip is dark.
+        (None, true) if !panel_on => spx.fill([0; 3]),
+        (None, true) => {
+            let rows = if moving && ss.sample_region == SampleRegion::Auto {
+                MOTION_AUTO_ROWS
+            } else {
+                region_rows(ss.sample_region, None)
+            };
+            *spx = sample(rows);
+            strip_b = (f32::from(ss.brightness) * SCENE_STRIP_K).floor() as u8;
+            sampled = Some((rows, None));
+        }
+        _ if ss.on => strip_pixels(
+            ss,
+            now.saturating_duration_since(start).as_millis() as u64,
+            spx,
+        ),
+        _ => spx.fill([0; 3]),
+    }
+    match sampled {
+        Some((rows, hint)) if moving => {
+            fx.motion.step(
+                now,
+                &frame.px,
+                rows,
+                hint.as_ref(),
+                ss.motion_intensity,
+                spx,
+            );
+            fx.smoother.reset();
+        }
+        Some(_) => {
+            fx.smoother.step(now, ss.smoothing_ms, spx);
+            fx.motion.reset();
+        }
+        None => {
+            fx.smoother.reset();
+            fx.motion.reset();
+        }
+    }
+    strip_b
 }
 
 /// Rows the `scene` strip samples; `auto` is the scene's own band, else the bottom 8 rows.
@@ -136,7 +241,7 @@ fn tick(
         frame,
         strip: spx,
         lw,
-        smoother,
+        fx,
     } = bufs;
     let (ps, ss, pw) = (&fi.panel, &fi.strip, &fi.power);
     let t_ms = now.saturating_duration_since(fi.t0).as_millis() as u64;
@@ -172,50 +277,7 @@ fn tick(
         frame.px.fill([0; 3]);
     }
     let preview = want_preview.then(|| frame.clone());
-    // Strip effect `scene`: Living Window designed strips (data-driven patterns) pass through;
-    // copies of the display (LW sampled scenes and all other content) are sampled and smoothed.
-    let scene = ss.on && ss.effect == StripEffect::Scene;
-    let mut strip_b = ss.brightness;
-    let lw_k = |o: &LwOut| {
-        (f32::from(ss.brightness) * SCENE_STRIP_K * o.brightness_scale.clamp(0.0, 1.0)).floor()
-            as u8
-    };
-    let sample = |rows: (usize, usize), frame: &Frame| {
-        crate::strip_sample::sample(&frame.px, rows, ss.sample_method, ss.saturation)
-    };
-    let mut sampled = false;
-    match (&lw_out, scene) {
-        (Some(o), true) if o.strip_rows.is_some() => {
-            *spx = sample(region_rows(ss.sample_region, o.strip_rows), frame);
-            if let Some(pal) = &o.strip_palette {
-                crate::strip_sample::snap(spx, pal);
-            }
-            strip_b = lw_k(o);
-            sampled = true;
-        }
-        (Some(o), true) if o.strip.is_some() => {
-            *spx = o.strip.unwrap_or([[0; 3]; STRIP_LEDS]);
-            strip_b = lw_k(o);
-        }
-        // Panel off: nothing to follow, so the strip is dark.
-        (None, true) if !ps.on => spx.fill([0; 3]),
-        (None, true) => {
-            *spx = sample(region_rows(ss.sample_region, None), frame);
-            strip_b = (f32::from(ss.brightness) * SCENE_STRIP_K).floor() as u8;
-            sampled = true;
-        }
-        _ if ss.on => strip_pixels(
-            ss,
-            now.saturating_duration_since(start).as_millis() as u64,
-            spx,
-        ),
-        _ => spx.fill([0; 3]),
-    }
-    if sampled {
-        smoother.step(now, ss.smoothing_ms, spx);
-    } else {
-        smoother.reset();
-    }
+    let strip_b = strip_layer(ss, ps.on, lw_out.as_ref(), frame, now, start, spx, fx);
     // White balance is folded into the panel's output table, so `frame` stays unbalanced.
     let mut out = PanelOutput {
         // The Living Window scale only dims, and is applied before the limiter.
@@ -290,7 +352,7 @@ impl Engine {
                 frame: Frame::blank(),
                 strip: [[0; 3]; STRIP_LEDS],
                 lw: None,
-                smoother: Smoother::default(),
+                fx: StripFx::default(),
             };
             let mut last_lw_pub: Option<Instant> = None;
             let mut next_reinit = start;
@@ -365,6 +427,10 @@ impl Drop for EngineHandle {
         self.stop();
     }
 }
+
+#[cfg(test)]
+#[path = "engine_render.rs"]
+mod render_tool;
 
 #[cfg(test)]
 mod tests {
@@ -471,6 +537,39 @@ mod tests {
                 b: 255,
             },
         }
+    }
+
+    #[test]
+    fn motion_passes_designed_strips_and_goes_dark_with_the_panel() {
+        let ss = StripSettings {
+            on: true,
+            effect: StripEffect::Motion,
+            ..StripSettings::default()
+        };
+        let mut frame = Frame::blank();
+        frame.px.fill([0, 90, 200]);
+        let mut spx = [[0; 3]; STRIP_LEDS];
+        let mut fx = StripFx::default();
+        let t = Instant::now();
+        let mut pattern = [[0; 3]; STRIP_LEDS];
+        pattern[3] = [255, 0, 0];
+        // Night, alerts and data scenes: a designed strip, no sampling rows.
+        let lw = LwOut {
+            strip: Some(pattern),
+            brightness_scale: 1.0,
+            strip_rows: None,
+            strip_palette: None,
+            motion: None,
+        };
+        let b = strip_layer(&ss, true, Some(&lw), &frame, t, t, &mut spx, &mut fx);
+        assert_eq!(spx, pattern);
+        assert_eq!(b, 76);
+        strip_layer(&ss, false, None, &frame, t, t, &mut spx, &mut fx);
+        assert_eq!(spx, [[0; 3]; STRIP_LEDS]);
+        // Content is sampled, with the same brightness factor as `scene`.
+        let b = strip_layer(&ss, true, None, &frame, t, t, &mut spx, &mut fx);
+        assert_eq!(b, 76);
+        assert!(spx.iter().all(|p| p[2] > p[0]), "{spx:?}");
     }
 
     fn run(inp: &Arc<Inputs>) -> (EngineHandle, FakePanel, FakeStrip) {
@@ -771,7 +870,7 @@ mod tests {
                 frame: Frame::blank(),
                 strip: [[0; 3]; STRIP_LEDS],
                 lw: None,
-                smoother: Smoother::default(),
+                fx: StripFx::default(),
             };
             tick(
                 &fi,
@@ -815,7 +914,7 @@ mod tests {
             frame: Frame::blank(),
             strip: [[0; 3]; STRIP_LEDS],
             lw: None,
-            smoother: Smoother::default(),
+            fx: StripFx::default(),
         };
         let now = Instant::now();
         let (st, _) = tick(fi, now, now, &NoMedia, false, &mut bufs, &mut p, &mut s);
@@ -947,7 +1046,7 @@ mod tests {
             frame: Frame::blank(),
             strip: [[0; 3]; STRIP_LEDS],
             lw: None,
-            smoother: Smoother::default(),
+            fx: StripFx::default(),
         };
         let now = Instant::now();
         let white = lw_fi(Drawable::Content(white()), None, ss.clone());

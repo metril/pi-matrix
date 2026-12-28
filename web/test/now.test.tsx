@@ -162,3 +162,12 @@ test('the now playing scene is named in words', () => {
   const d = { source: 'playlist', playlist: 'lw-auto', queued: 0 } as never;
   expect(nowLabel(d, { pages: {}, playlists: {} }, 'nowplaying', undefined, null).name).toBe('Now Playing');
 });
+
+test('motion has an intensity slider and sampling without smoothing', () => {
+  const h = html(full({}, { effect: 'motion', motion_intensity: 75, sample_region: 'auto', sample_method: 'vivid', saturation: 1, smoothing_ms: 200 }));
+  expect(h).toContain('Intensity');
+  expect(h).toContain('Colour sampling');
+  expect(h).not.toContain('Smoothing');
+  expect(h).not.toContain('200 ms');
+  expect(html(full({}, { effect: 'scene', sample_region: 'auto', sample_method: 'vivid', saturation: 1, smoothing_ms: 200 }))).not.toContain('Intensity');
+});

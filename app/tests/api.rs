@@ -343,7 +343,7 @@ async fn capabilities_lists_content_types() {
         v,
         json!({
             "content_types": ["blank", "solid", "text", "test_pattern", "page", "playlist"],
-            "strip_effects": ["solid", "rainbow", "breathe"],
+            "strip_effects": ["solid", "rainbow", "breathe", "motion"],
             "panel": {"width": 128, "height": 64},
             "strip_leds": 46,
             "fans": 2,

@@ -3291,6 +3291,7 @@ export interface components {
              *         "r": 255
              *       },
              *       "effect": "solid",
+             *       "motion_intensity": 75,
              *       "on": false,
              *       "sample_method": "vivid",
              *       "sample_region": "auto",
@@ -3449,7 +3450,7 @@ export interface components {
          */
         StepTarget: "auto" | "page" | "scene" | "world";
         /** @enum {string} */
-        StripEffect: "solid" | "rainbow" | "breathe" | "scene";
+        StripEffect: "solid" | "rainbow" | "breathe" | "scene" | "motion";
         StripSettings: {
             /**
              * Format: int32
@@ -3467,6 +3468,12 @@ export interface components {
             color: components["schemas"]["Rgb"];
             /** @default solid */
             effect: components["schemas"]["StripEffect"];
+            /**
+             * Format: int32
+             * @description Strength of the movement in effect `motion`, 0-100 (0 = colour only).
+             * @default 75
+             */
+            motion_intensity: number;
             /** @default false */
             on: boolean;
             /** @default vivid */
