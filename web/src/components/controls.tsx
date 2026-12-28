@@ -187,13 +187,11 @@ function Field({ label, error, helper, id, children }: FieldBase & { id: string;
 }
 const described = (id: string, error?: string, helper?: string) => [error && `${id}-e`, helper && `${id}-h`].filter(Boolean).join(' ') || undefined;
 
-export function TextField({ label, error, helper, ...rest }: FieldBase & preact.InputHTMLAttributes<HTMLInputElement>) {
+/** `end`: a button inside the box's right edge, such as show/hide. */
+export function TextField({ label, error, helper, end, ...rest }: FieldBase & { end?: ComponentChildren } & preact.InputHTMLAttributes<HTMLInputElement>) {
   const id = useId();
-  return (
-    <Field {...{ label, error, helper, id }}>
-      <input {...rest} id={id} class="inp" aria-invalid={error ? true : undefined} aria-describedby={described(id, error, helper)} />
-    </Field>
-  );
+  const input = <input {...rest} id={id} class="inp" aria-invalid={error ? true : undefined} aria-describedby={described(id, error, helper)} />;
+  return <Field {...{ label, error, helper, id }}>{end ? <div class="inwrap">{input}{end}</div> : input}</Field>;
 }
 export function Select({ label, error, helper, children, disabled, ...rest }: FieldBase & preact.SelectHTMLAttributes<HTMLSelectElement>) {
   const id = useId();
