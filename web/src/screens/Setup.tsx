@@ -139,20 +139,16 @@ export function Setup({ embedded = false, initial, onDone }: Props) {
         {d.useWifi && (
           <div class="row col">
             <TextField label="Wi-Fi name" value={d.ssid} maxLength={32} autocapitalize="none" autocorrect="off" spellcheck={false} error={errs.ssid} onInput={(e) => set({ ssid: e.currentTarget.value })} />
-            <div class="inwrap">
-              <TextField
-                label="Password"
-                type={(reveal ? 'text' : 'password') as 'password'}
-                value={d.psk}
-                maxLength={63}
-                autocomplete="off"
-                error={errs.psk}
-                onInput={(e) => set({ psk: e.currentTarget.value })}
-              />
-              <button type="button" class="iconbtn" aria-pressed={reveal} aria-label={`${reveal ? 'Hide' : 'Show'} password`} title={`${reveal ? 'Hide' : 'Show'} password`} onClick={() => setReveal(!reveal)}>
-                {reveal ? <IconEyeoff /> : <IconEye />}
-              </button>
-            </div>
+            <TextField
+              label="Password"
+              type={(reveal ? 'text' : 'password') as 'password'}
+              value={d.psk}
+              maxLength={63}
+              autocomplete="off"
+              error={errs.psk}
+              onInput={(e) => set({ psk: e.currentTarget.value })}
+              end={<button type="button" class="iconbtn" aria-pressed={reveal} aria-label={`${reveal ? 'Hide' : 'Show'} password`} title={`${reveal ? 'Hide' : 'Show'} password`} onClick={() => setReveal(!reveal)}>{reveal ? <IconEyeoff /> : <IconEye />}</button>}
+            />
             <Select label="Country" value={d.country} helper="Sets the legal Wi-Fi channels." error={errs.country} onChange={(e) => set({ country: e.currentTarget.value })}>
               <option value="">Choose a country</option>
               {countries.map(([c, n]) => <option key={c} value={c}>{n}</option>)}

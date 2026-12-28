@@ -11,7 +11,9 @@ use utoipa::ToSchema;
 #[derive(Serialize, Deserialize, ToSchema, Clone, Copy, Debug)]
 pub struct StepReq {
     pub direction: StepDir,
-    /// Default `auto`: a showing notification (next dismisses it), else the playlist page, else the Living Window scene.
+    /// Default `auto`: a showing notification (next dismisses it), else the playlist page, else
+    /// the Living Window: the world while the Weather scene shows one, otherwise the scene.
+    /// Nothing moves (409) while an alert takes over.
     #[serde(default)]
     pub target: StepTarget,
 }

@@ -187,13 +187,11 @@ function Field({ label, error, helper, id, children }: FieldBase & { id: string;
 }
 const described = (id: string, error?: string, helper?: string) => [error && `${id}-e`, helper && `${id}-h`].filter(Boolean).join(' ') || undefined;
 
-export function TextField({ label, error, helper, ...rest }: FieldBase & preact.InputHTMLAttributes<HTMLInputElement>) {
+/** `end`: a button inside the box's right edge, such as show/hide. */
+export function TextField({ label, error, helper, end, ...rest }: FieldBase & { end?: ComponentChildren } & preact.InputHTMLAttributes<HTMLInputElement>) {
   const id = useId();
-  return (
-    <Field {...{ label, error, helper, id }}>
-      <input {...rest} id={id} class="inp" aria-invalid={error ? true : undefined} aria-describedby={described(id, error, helper)} />
-    </Field>
-  );
+  const input = <input {...rest} id={id} class="inp" aria-invalid={error ? true : undefined} aria-describedby={described(id, error, helper)} />;
+  return <Field {...{ label, error, helper, id }}>{end ? <div class="inwrap">{input}{end}</div> : input}</Field>;
 }
 export function Select({ label, error, helper, children, disabled, ...rest }: FieldBase & preact.SelectHTMLAttributes<HTMLSelectElement>) {
   const id = useId();
@@ -253,13 +251,13 @@ export function FoldRow({ title, summary, open, onReset, children }: { title: st
 }
 
 /** A compact -/+ stepper (no free typing); the buttons lock at the ends. */
-export function Stepper({ value, min, max, step, unit, label, onChange }: { value: number; min: number; max: number; step: number; unit: string; label: string; onChange: (v: number) => void }) {
+export function Stepper({ value, min, max, step, unit, label, verbs = ['Shorter', 'Longer'], onChange }: { value: number; min: number; max: number; step: number; unit: string; label: string; verbs?: [string, string]; onChange: (v: number) => void }) {
   const { dis } = useLock();
   return (
     <span class="step" role="group" aria-label={label}>
-      <button type="button" aria-label={`Shorter ${label}`} disabled={dis || value <= min} onClick={() => onChange(Math.max(min, value - step))}>{'\u2212'}</button>
-      <output aria-live="polite">{value}{TS}{unit}</output>
-      <button type="button" aria-label={`Longer ${label}`} disabled={dis || value >= max} onClick={() => onChange(Math.min(max, value + step))}>+</button>
+      <button type="button" aria-label={`${verbs[0]} ${label}`} disabled={dis || value <= min} onClick={() => onChange(Math.max(min, value - step))}>{'\u2212'}</button>
+      <output aria-live="polite">{value}{unit && `${TS}${unit}`}</output>
+      <button type="button" aria-label={`${verbs[1]} ${label}`} disabled={dis || value >= max} onClick={() => onChange(Math.min(max, value + step))}>+</button>
     </span>
   );
 }

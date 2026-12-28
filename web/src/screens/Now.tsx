@@ -12,6 +12,7 @@ import { nameMaps, useLibrary } from '../lib/library';
 import { putPanel, putStrip } from '../lib/panel';
 import { href } from '../lib/router';
 import { AppCtx, useApp, useUnitName } from '../lib/store';
+import type { Worlds } from '../lib/lw';
 import { client } from '../lib/api';
 import { errorText } from '../lib/copy';
 import type { components } from '../schema.d.ts';
@@ -25,13 +26,13 @@ export const adjustBody = (delta_minutes: number) => ({ on: true, delta_minutes 
 export const pauseBody = (on: boolean, minutes: number) => (on && minutes ? { on, minutes } : { on });
 
 type Disp = components['schemas']['DisplayStatus'];
-/** `POST /display/step` body: under a Living Window mode Previous/Next move the scene. */
-export const stepBody = (direction: 'prev' | 'next', d: Disp) => ({ direction, ...(isLw(d) ? { target: 'scene' as const } : {}) });
+/** `POST /display/step` body: under a Living Window mode the unit picks what Previous/Next move (the world while one shows, else the scene). */
+export const stepBody = (direction: 'prev' | 'next', d: Disp) => ({ direction, ...(isLw(d) ? { target: 'auto' as const } : {}) });
 export const isLw = (d: Disp) => d.source === 'playlist' && !!d.playlist?.startsWith('lw-');
 const KIND: Record<string, string> = { solid: 'Colour', text: 'Text', test_pattern: 'Test pattern', blank: 'Blank' };
 
-/** Two-line label of what the panels show. `left`: whole seconds left of the playlist item. */
-export function nowLabel(d: Disp, names: { pages: Record<string, string>; playlists: Record<string, string> }, scene: string | undefined, kind: string | undefined, left: number | null): { name: string; sub: string } {
+/** Two-line label of what the panels show. `left`: whole seconds left of the playlist item; `world`: name of the world on show. */
+export function nowLabel(d: Disp, names: { pages: Record<string, string>; playlists: Record<string, string> }, scene: string | undefined, kind: string | undefined, left: number | null, world?: string): { name: string; sub: string } {
   switch (d.source) {
     case 'notification': return { name: 'Message', sub: d.queued > 0 ? `${d.queued} more waiting` : 'Showing now' };
     case 'override': return { name: 'Override', sub: 'Temporary display' };
@@ -39,7 +40,7 @@ export function nowLabel(d: Disp, names: { pages: Record<string, string>; playli
     case 'content': return { name: 'Custom content', sub: KIND[kind ?? ''] ?? 'Fixed content' };
     case 'playlist': {
       const mode = lwMode(d.playlist);
-      if (mode) return { name: scene ? nice(scene) : 'Living Window', sub: `${lwModeName(mode)} mode` };
+      if (mode) return { name: scene ? nice(scene) : 'Living Window', sub: `${scene === 'weather' && world ? `${world} \u00b7 ` : ''}${lwModeName(mode)} mode` };
       const page = d.page ? names.pages[d.page] ?? d.page : null;
       const parts = [page, d.page_count ? `${(d.page_index ?? 0) + 1} of ${d.page_count}` : null, left != null ? `${left}${TS}s left` : null].filter(Boolean);
       return { name: names.playlists[d.playlist ?? ''] ?? d.playlist ?? 'Playlist', sub: parts.length ? parts.join(' \u00b7 ') : 'Nothing to show' };
@@ -67,6 +68,16 @@ export const canStep = (d: Disp) => d.source === 'notification' || (d.source !==
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
+/** The catalog's name for `id`; the list is fetched once, when first needed. */
+function useWorldName(id: string | null | undefined): string | undefined {
+  const [worlds, setWorlds] = useState<Worlds>([]);
+  const need = !!id && !worlds.length;
+  useEffect(() => {
+    if (need) void client.GET('/lw/catalog').then((r) => r.data && setWorlds(r.data.worlds)).catch(() => {});
+  }, [need]);
+  return worlds.find((w) => w.id === id)?.name;
+}
+
 function useBusy(): [string | null, (k: string, f: () => Promise<unknown>) => void] {
   const [k, set] = useState<string | null>(null);
   return [k, (key, f) => { set(key); void f().finally(() => set(null)); }];
@@ -83,6 +94,8 @@ export function Now() {
   const [msg, setMsg] = useState('');
   useLibrary(['pages', 'playlists']);
   const left = useItemLeft(full?.display);
+  const onWorld = !!full && isLw(full.display) && full.lw?.scene === 'weather';
+  const worldName = useWorldName(onWorld ? full.lw?.world : null);
 
   if (!full) {
     if (conn === 'down') {
@@ -100,14 +113,18 @@ export function Now() {
   const { panel, strip, display, power, power_settings: ps, stats, fans } = full;
   const names = nameMaps();
   const draw = power.estimate.panel_a.reduce((a, b) => a + b, 0) + power.estimate.strip_a + ps.pi_reserve_a;
-  const label = nowLabel(display, names, full.lw?.scene, panel.content.type, left);
+  const label = nowLabel(display, names, full.lw?.scene, panel.content.type, left, worldName);
   const send = async (go: () => Promise<{ data?: unknown; response: Response }>) => {
     setMsg('');
     try { const r = await go(); if (!r.data) setMsg(r.response.status === 409 ? 'Nothing to step.' : errorText('generic', r.response.status, name)); } catch { setMsg(errorText('generic', 'network', name)); }
   };
   const step = (direction: 'prev' | 'next') => run(direction, () => send(() => client.POST('/display/step', { body: stepBody(direction, display) })));
+  const skip = () => run('skip', () => send(() => client.POST('/display/step', { body: { direction: 'next', target: 'scene' } })));
   const paused = !!display.paused;
   const stepable = canStep(display);
+  // A message over the Living Window keeps the control in place, so nothing jumps.
+  const covered = display.source === 'notification' && panel.content.type === 'playlist' && panel.content.id.startsWith('lw-');
+  const skipWhy = covered ? 'A message is showing' : full.lw?.loop_len === 1 ? 'Only one scene is on' : undefined;
   const effects = (caps?.strip_effects ?? ['solid']).map((e) => [e, cap(e)] as [string, string]);
   const motion = strip.effect === 'motion';
   const follows = motion || strip.effect === 'scene';
@@ -128,7 +145,7 @@ export function Now() {
             </span>
             <span class="trw tr-c" aria-hidden="true"><IconChevr size={22} /></span>
           </button>
-          <Transport paused={paused} until={display.paused_until} stepable={stepable} busy={busy} onStep={step}
+          <Transport paused={paused} until={display.paused_until} stepable={stepable} busy={busy} onStep={step} world={onWorld} onSkip={isLw(display) || covered ? skip : undefined} skipWhy={skipWhy}
             onAdjust={(d, key) => run(key, () => send(() => client.POST('/display/pause', { body: adjustBody(d) })))}
             onPause={(on, minutes, key) => run(key, () => send(() => client.POST('/display/pause', { body: pauseBody(on, minutes) })))} />
           {msg && <p class="help pad" role="alert">{msg}</p>}

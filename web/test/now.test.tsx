@@ -145,11 +145,23 @@ test('two-line labels per state', () => {
   expect(l({ source: 'content' }, undefined, 'text')).toEqual({ name: 'Custom content', sub: 'Text' });
 });
 
-test('step under Living Window targets the scene', () => {
+test('step under Living Window lets the unit choose world or scene', () => {
   const lw = { source: 'playlist', playlist: 'lw-home', queued: 0 } as never;
   expect(isLw(lw)).toBe(true);
-  expect(stepBody('next', lw)).toEqual({ direction: 'next', target: 'scene' });
+  expect(stepBody('next', lw)).toEqual({ direction: 'next', target: 'auto' });
   expect(stepBody('prev', { source: 'playlist', playlist: 'pl', queued: 0 } as never)).toEqual({ direction: 'prev' });
+});
+
+test('a showing world is named and the buttons say what they step', () => {
+  const d = { source: 'playlist', playlist: 'lw-home', queued: 0 } as never;
+  expect(nowLabel(d, { pages: {}, playlists: {} }, 'weather', undefined, null, 'Coast')).toEqual({ name: 'Weather', sub: 'Coast \u00b7 Home mode' });
+  const lw = (scene: string) => html(full({ display: d, lw: { scene, world: 'coast' } }));
+  for (const s of ['aria-label="Previous world"', 'aria-label="Next world"', 'title="Next world"', 'Skip scene']) expect(lw('weather')).toContain(s);
+  const other = lw('calendar');
+  expect(other).toContain('aria-label="Next"');
+  expect(other).not.toContain('Next world');
+  expect(other).toContain('Skip scene');
+  expect(html(disp({}))).not.toContain('Skip scene');
 });
 
 test('living window chip', () => {
@@ -170,4 +182,18 @@ test('motion has an intensity slider and sampling without smoothing', () => {
   expect(h).not.toContain('Smoothing');
   expect(h).not.toContain('200 ms');
   expect(html(full({}, { effect: 'scene', sample_region: 'auto', sample_method: 'vivid', saturation: 1, smoothing_ms: 200 }))).not.toContain('Intensity');
+});
+
+test('skip scene says why it cannot move and stays through a message', () => {
+  const d = { source: 'playlist', playlist: 'lw-home', queued: 0 };
+  const skip = (o: Record<string, unknown>, panel = {}) => /<button[^>]*class="skip"[^>]*>/.exec(html(full(o, {}, {}, {}, panel)))?.[0];
+  expect(skip({ display: d, lw: { scene: 'weather', loop_len: 3 } })).toContain('aria-disabled="false"');
+  const lone = skip({ display: d, lw: { scene: 'weather', loop_len: 1 } });
+  expect(lone).toContain('aria-disabled="true"');
+  expect(lone).toContain('title="Only one scene is on"');
+  const msg = { source: 'notification', queued: 0 };
+  const held = skip({ display: msg, lw: { scene: 'weather', loop_len: 3 } }, { content: { type: 'playlist', id: 'lw-home' } });
+  expect(held).toContain('aria-disabled="true"');
+  expect(held).toContain('title="A message is showing"');
+  expect(skip({ display: msg }, { content: { type: 'playlist', id: 'pl' } })).toBeUndefined();
 });

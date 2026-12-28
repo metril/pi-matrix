@@ -17,9 +17,15 @@ type Props = {
   /** Move the end of the running pause by this many minutes (the unit clamps it). */
   onAdjust: (deltaMinutes: number, key: string) => void;
   onStep: (dir: 'prev' | 'next') => void;
+  /** A world is showing: Previous/Next change it. */
+  world?: boolean;
+  /** Living Window only: move on to the next scene. */
+  onSkip?: () => void;
+  /** Why Skip scene cannot move now. */
+  skipWhy?: string;
 };
 
-export function Transport({ paused, until, stepable, busy, onPause, onAdjust, onStep }: Props) {
+export function Transport({ paused, until, stepable, busy, onPause, onAdjust, onStep, world, onSkip, skipWhy }: Props) {
   const [usual, setUsual] = useState(loadUsual);
   const [sel, setSel] = useState<number | null>(null);
   const [open, setOpen] = useState<{ x: number; y: number } | null>(null);
@@ -109,11 +115,14 @@ export function Transport({ paused, until, stepable, busy, onPause, onAdjust, on
   const lessOff = noLim || expired || !canLess(left);
   const moreOff = noLim || expired || !canMore(left);
   const checked = noLim ? 0 : sel;
-  const stepBtn = (dir: 'prev' | 'next') => (
-    <button type="button" class="ib" aria-label={dir === 'prev' ? 'Previous' : 'Next'} aria-disabled={!stepable} aria-busy={busy === dir || undefined} title={stepable ? (dir === 'prev' ? 'Previous' : 'Next') : why} onClick={() => stepable && busy !== dir && onStep(dir)}>
-      {dir === 'prev' ? <IconSkipBack /> : <IconSkipForward />}
-    </button>
-  );
+  const stepBtn = (dir: 'prev' | 'next') => {
+    const name = `${dir === 'prev' ? 'Previous' : 'Next'}${world ? ' world' : ''}`;
+    return (
+      <button type="button" class="ib" aria-label={name} aria-disabled={!stepable} aria-busy={busy === dir || undefined} title={stepable ? name : why} onClick={() => stepable && busy !== dir && onStep(dir)}>
+        {dir === 'prev' ? <IconSkipBack /> : <IconSkipForward />}
+      </button>
+    );
+  };
   const ppLabel = paused ? 'Resume' : usual ? `Pause for ${fmtLen(usual)}` : 'Pause until you resume';
 
   return (
@@ -143,6 +152,7 @@ export function Transport({ paused, until, stepable, busy, onPause, onAdjust, on
           <p class="sub" role="status">{paused ? 'Paused' : hint(usual)}</p>
         </div>
       </div>
+      {onSkip && <button type="button" class="skip" aria-busy={busy === 'skip' || undefined} aria-disabled={!!skipWhy} title={skipWhy ?? 'Skip scene'} onClick={() => !skipWhy && busy !== 'skip' && onSkip()}>Skip scene<IconSkipForward size={16} /></button>}
       {open && paused && (
         <div class="menu" ref={menu} role="menu" aria-label="Pause length" style={{ left: open.x, top: open.y }} onKeyDown={menuKey}>
           {PRESETS.map(([m, t]) => (

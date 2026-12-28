@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vitest';
 import { render } from 'preact-render-to-string';
 import { WorldGroup, WorldPicker } from '../src/components/WorldPicker';
+import { ListActs, Worlds } from '../src/screens/lw/Worlds';
 import { PreviewForm } from '../src/screens/lw/Preview';
 import { client } from '../src/lib/api';
 import { putLw } from '../src/lib/lw';
@@ -51,7 +52,7 @@ test('an open group has labelled inputs; a closed one loads nothing', () => {
 });
 
 test('save payload for each target', async () => {
-  const rot = { mode: 'season' as const, fixed_world: 'skyline', pool: ['coast'], seasons: { winter: [], spring: [], summer: [], autumn: [] } };
+  const rot = { mode: 'season' as const, fixed_world: 'skyline', pool: ['coast'], seasons: { winter: [], spring: [], summer: [], autumn: [] }, worlds_in_a_row: 1 };
   expect(withRotation(rot, 'fixed', ['cave']).fixed_world).toBe('cave');
   expect(withRotation(rot, 'pool', ['cave']).pool).toEqual(['cave']);
   expect(withRotation(rot, 'winter', ['cave']).seasons).toEqual({ ...rot.seasons, winter: ['cave'] });
@@ -74,4 +75,17 @@ test('preview form offers twelve weathers and a stop while showing', () => {
   expect(h).toContain('Show on panel');
   expect(h).not.toContain('Stop preview');
   expect(render(<PreviewForm {...p} showing="Skyline" />)).toContain('Stop preview');
+});
+
+test('worlds in a row is offered only with a different world each loop', () => {
+  const lw = (mode: string) => ({ rotation: { mode, fixed_world: 'skyline', pool: ['coast'], seasons: { winter: [], spring: [], summer: [], autumn: [] }, worlds_in_a_row: 3 } }) as never;
+  const h = (mode: string) => render(<Worlds lw={lw(mode)} setLw={noop} worlds={worlds} unit="unit" />);
+  for (const s of ['Worlds in a row', 'How many worlds play before the loop moves on. Each stays for Weather', 'aria-label="More Worlds in a row"', '<output aria-live="polite">3</output>']) expect(h('random_loop')).toContain(s);
+  expect(h('daily_shuffle')).not.toContain('Worlds in a row');
+});
+
+test('unsaved ticks say so next to Save', () => {
+  const acts = (dirty: boolean) => render(<ListActs dirty={dirty} bad={false} isDefault={false} onSave={noop} onReset={noop} />);
+  expect(acts(true)).toContain('Not saved yet');
+  expect(acts(false)).not.toContain('Not saved yet');
 });
