@@ -3451,8 +3451,8 @@ export interface components {
             direction: components["schemas"]["StepDir"];
             /**
              * @description Default `auto`: a showing notification (next dismisses it), else the playlist page, else
-             *     the Living Window: the world while the Weather scene shows one (the scene if the rotation
-             *     has no other world), otherwise the scene.
+             *     the Living Window: the world while the Weather scene shows one, otherwise the scene.
+             *     Nothing moves (409) while an alert takes over.
              */
             target?: components["schemas"]["StepTarget"];
         };

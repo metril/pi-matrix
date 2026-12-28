@@ -95,13 +95,9 @@ impl Rotation {
         !self.history.is_empty()
     }
 
-    /// Whether a step in some direction would show another world.
-    pub fn can_step(&self, cfg: &LwRotation, date: Date, lat: Option<f64>, showing: &str) -> bool {
-        self.can_back()
-            || !self.forward.is_empty()
-            || choices(cfg, date, lat, showing)
-                .iter()
-                .any(|w| w != showing)
+    /// A world has been shown.
+    pub fn picked(&self) -> bool {
+        self.cur.is_some()
     }
 
     /// A settings change: there is nothing to go forward to any more.
@@ -130,8 +126,8 @@ impl Rotation {
     /// Manual world change from the world `showing`. Prev returns through the history, Next goes
     /// forward again to where Prev came from, and either takes another world of the list when it
     /// has nowhere to return to: the next in pool order when fixed, else a fresh draw. Daily and
-    /// seasonal modes keep it for the rest of the day; fixed returns at the next loop (`pick`).
-    /// `None` when the list has no other world.
+    /// seasonal modes keep it for the rest of the day; fixed, and a list with no other world,
+    /// return at the next loop (`pick`).
     pub fn step(
         &mut self,
         cfg: &LwRotation,
@@ -159,6 +155,7 @@ impl Rotation {
             None => {
                 let list = choices(cfg, date, lat, &cur);
                 let others: Vec<&String> = list.iter().filter(|w| **w != cur).collect();
+                // Only if a single world existed at all.
                 if others.is_empty() {
                     return None;
                 }
@@ -279,14 +276,17 @@ impl Rotation {
     }
 }
 
-/// The worlds a step chooses from. Fixed steps through the ticked pool, or through all worlds
-/// when the pool has no other.
+/// The worlds a step chooses from: the mode's list (the pool when fixed), or all worlds when that
+/// has no world other than `cur`. The next `pick` returns to the list.
 fn choices(cfg: &LwRotation, date: Date, lat: Option<f64>, cur: &str) -> Vec<String> {
-    match cfg.mode {
-        LwRotationMode::Fixed if cfg.pool.iter().any(|w| w != cur) => cfg.pool.clone(),
-        LwRotationMode::Fixed => WORLD_IDS.iter().map(|w| w.to_string()).collect(),
-        LwRotationMode::Season => season_list(cfg, season_of(date.1, lat)).clone(),
-        _ => cfg.pool.clone(),
+    let list = match cfg.mode {
+        LwRotationMode::Season => season_list(cfg, season_of(date.1, lat)),
+        _ => &cfg.pool,
+    };
+    if list.iter().any(|w| w != cur) {
+        list.clone()
+    } else {
+        WORLD_IDS.iter().map(|w| w.to_string()).collect()
     }
 }
 
@@ -558,5 +558,22 @@ mod tests {
             .step(&c, Dir::Next, DAY, None, "skyline", &mut rng)
             .unwrap();
         assert_eq!(r.pick(&c, DAY, None, true, &mut rng), w);
+    }
+
+    #[test]
+    fn a_one_world_list_steps_through_all_worlds_and_the_pick_comes_back() {
+        for mode in [LwRotationMode::RandomLoop, LwRotationMode::DailyShuffle] {
+            let mut r = Rotation::new();
+            let mut rng = Seq::new(8);
+            let mut c = cfg(mode);
+            c.pool = vec!["tide".into()];
+            r.pick(&c, DAY, None, true, &mut rng);
+            for dir in [Dir::Next, Dir::Next, Dir::Prev] {
+                let was = r.cur.clone();
+                let w = r.step(&c, dir, DAY, None, "tide", &mut rng);
+                assert!(w.is_some() && w != was, "{mode:?}");
+            }
+            assert_eq!(r.pick(&c, DAY, None, true, &mut rng), "tide", "{mode:?}");
+        }
     }
 }

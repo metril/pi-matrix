@@ -122,6 +122,9 @@ export function Now() {
   const skip = () => run('skip', () => send(() => client.POST('/display/step', { body: { direction: 'next', target: 'scene' } })));
   const paused = !!display.paused;
   const stepable = canStep(display);
+  // A message over the Living Window keeps the control in place, so nothing jumps.
+  const covered = display.source === 'notification' && panel.content.type === 'playlist' && panel.content.id.startsWith('lw-');
+  const skipWhy = covered ? 'A message is showing' : full.lw?.loop_len === 1 ? 'Only one scene is on' : undefined;
   const effects = (caps?.strip_effects ?? ['solid']).map((e) => [e, cap(e)] as [string, string]);
   const motion = strip.effect === 'motion';
   const follows = motion || strip.effect === 'scene';
@@ -142,7 +145,7 @@ export function Now() {
             </span>
             <span class="trw tr-c" aria-hidden="true"><IconChevr size={22} /></span>
           </button>
-          <Transport paused={paused} until={display.paused_until} stepable={stepable} busy={busy} onStep={step} world={onWorld} onSkip={isLw(display) ? skip : undefined}
+          <Transport paused={paused} until={display.paused_until} stepable={stepable} busy={busy} onStep={step} world={onWorld} onSkip={isLw(display) || covered ? skip : undefined} skipWhy={skipWhy}
             onAdjust={(d, key) => run(key, () => send(() => client.POST('/display/pause', { body: adjustBody(d) })))}
             onPause={(on, minutes, key) => run(key, () => send(() => client.POST('/display/pause', { body: pauseBody(on, minutes) })))} />
           {msg && <p class="help pad" role="alert">{msg}</p>}

@@ -183,3 +183,17 @@ test('motion has an intensity slider and sampling without smoothing', () => {
   expect(h).not.toContain('200 ms');
   expect(html(full({}, { effect: 'scene', sample_region: 'auto', sample_method: 'vivid', saturation: 1, smoothing_ms: 200 }))).not.toContain('Intensity');
 });
+
+test('skip scene says why it cannot move and stays through a message', () => {
+  const d = { source: 'playlist', playlist: 'lw-home', queued: 0 };
+  const skip = (o: Record<string, unknown>, panel = {}) => /<button[^>]*class="skip"[^>]*>/.exec(html(full(o, {}, {}, {}, panel)))?.[0];
+  expect(skip({ display: d, lw: { scene: 'weather', loop_len: 3 } })).toContain('aria-disabled="false"');
+  const lone = skip({ display: d, lw: { scene: 'weather', loop_len: 1 } });
+  expect(lone).toContain('aria-disabled="true"');
+  expect(lone).toContain('title="Only one scene is on"');
+  const msg = { source: 'notification', queued: 0 };
+  const held = skip({ display: msg, lw: { scene: 'weather', loop_len: 3 } }, { content: { type: 'playlist', id: 'lw-home' } });
+  expect(held).toContain('aria-disabled="true"');
+  expect(held).toContain('title="A message is showing"');
+  expect(skip({ display: msg }, { content: { type: 'playlist', id: 'pl' } })).toBeUndefined();
+});

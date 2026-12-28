@@ -9066,7 +9066,7 @@
           },
           "target": {
             "$ref": "#/components/schemas/StepTarget",
-            "description": "Default `auto`: a showing notification (next dismisses it), else the playlist page, else\nthe Living Window: the world while the Weather scene shows one (the scene if the rotation\nhas no other world), otherwise the scene."
+            "description": "Default `auto`: a showing notification (next dismisses it), else the playlist page, else\nthe Living Window: the world while the Weather scene shows one, otherwise the scene.\nNothing moves (409) while an alert takes over."
           }
         }
       },

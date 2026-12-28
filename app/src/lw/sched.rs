@@ -496,6 +496,10 @@ pub struct Sched {
     goto: bool,
     /// Weather's duration ran out with worlds left in its turn.
     world_next: bool,
+    /// The display is paused (as of the last tick).
+    paused: bool,
+    /// The Home scene (and worlds finished) a pause holds while something else has the panel.
+    resume: Option<(&'static str, u8)>,
     /// (index, length) of the loop slot showing, set by every pick.
     pos: Option<(u8, u8)>,
     p3: Option<&'static str>,
@@ -607,6 +611,8 @@ impl Sched {
             restart: false,
             goto: false,
             world_next: false,
+            paused: false,
+            resume: None,
             pos: None,
             p3: None,
             gal_rev: None,
@@ -762,6 +768,7 @@ impl Sched {
 
     /// Forgets the loop position (a hold or a card ended it); the next loop starts at its first scene.
     pub fn reset_loop(&mut self) {
+        self.keep_place();
         self.kind = None;
         self.cur = None;
         self.skip = false;
@@ -769,6 +776,14 @@ impl Sched {
         self.restart = false;
         self.goto = false;
         self.pos = None;
+    }
+
+    /// Remembers where a paused Home loop stood before it is dropped.
+    fn keep_place(&mut self) {
+        if self.paused && self.kind == Some(LoopKind::Home) && self.resume.is_none() {
+            let at = self.cur.as_ref().filter(|c| !c.p3);
+            self.resume = at.map(|c| (c.id, c.rep));
+        }
     }
 
     /// Whether `id` can be built from the current data (for `show` and the loops).
@@ -1087,6 +1102,7 @@ impl Sched {
     ) -> (&'static str, bool) {
         let mut started = false;
         if self.kind != Some(kind) {
+            self.keep_place();
             self.kind = Some(kind);
             self.cur = None;
         }
@@ -1098,6 +1114,8 @@ impl Sched {
             let at = self.cur.as_ref().map_or(0, |c| c.ord);
             let there = self.cur.as_ref().is_some_and(|c| c.id == "weather");
             if !there {
+                // An insert inside a row keeps the row's count.
+                let rep = self.cur.as_ref().filter(|c| c.p3).map_or(0, |c| c.rep);
                 let slot = slots.iter().find(|x| x.id == "weather");
                 self.cur = Some(Cur {
                     p3: slot.is_none(),
@@ -1105,13 +1123,34 @@ impl Sched {
                     id: "weather",
                     ord: slot.map_or(at, |x| x.ord),
                     start: now,
-                    rep: 0,
+                    rep,
                 });
                 self.turn_n += 1;
             }
         }
         let Some(mut cur) = self.cur.take() else {
             self.back = false;
+            // Still paused: back to the scene it holds, without a new loop.
+            if kind == LoopKind::Home {
+                let held = self.resume.take().and_then(|(id, rep)| {
+                    let i = slots.iter().position(|x| x.id == id)?;
+                    Some((i, rep))
+                });
+                if let Some((i, rep)) = held {
+                    let x = &slots[i];
+                    self.turn_n += 1;
+                    self.pos = Some((u8::try_from(i).unwrap_or(u8::MAX), len));
+                    self.cur = Some(Cur {
+                        p3: false,
+                        wrapped: false,
+                        id: x.id,
+                        ord: x.ord,
+                        start: now,
+                        rep,
+                    });
+                    return (x.id, false);
+                }
+            }
             self.loop_n += 1;
             self.turn_n += 1;
             self.cur = Some(Cur {
@@ -1165,7 +1204,11 @@ impl Sched {
                 if cur.rep.saturating_add(1) < reps {
                     cur.rep += 1;
                     cur.start += Duration::from_secs(d);
-                    self.world_next = true;
+                    // A waiting insert comes in between two worlds; the row goes on after it.
+                    match self.p3.take() {
+                        Some(id) => (cur.p3, cur.id) = (true, id),
+                        None => self.world_next = true,
+                    }
                     continue;
                 }
             }
@@ -1174,6 +1217,11 @@ impl Sched {
                 _ => now,
             };
             skip = false;
+            if cur.p3 && cur.rep > 0 {
+                (cur.p3, cur.id, cur.start) = (false, "weather", start);
+                self.world_next = true;
+                continue;
+            }
             let p3 = if kind == LoopKind::Home {
                 self.p3.take()
             } else {
@@ -1236,6 +1284,10 @@ impl Sched {
 
     /// One scheduling step. `mode` carries the pin (`LwMode::Playlist`) or a test card.
     pub fn tick(&mut self, now: Instant, wall: &Wall, inp: &LwInputs, mode: &LwMode) -> Plan {
+        self.paused = inp.paused;
+        if !inp.paused {
+            self.resume = None;
+        }
         self.update_washer(now, wall, inp);
         self.update_hist(now, wall, inp);
         self.update_ride(now, wall, inp);
@@ -1488,7 +1540,7 @@ mod tests {
     };
     use crate::lw::image::Slot as ImgSlot;
     use crate::lw::TimeStatus;
-    use crate::models::{LwGalleryRow, LwSettings};
+    use crate::models::{LwGalleryRow, LwRotationMode, LwSettings};
     use crate::pages::LocalTime;
     use std::sync::Arc;
 
@@ -3042,5 +3094,35 @@ mod tests {
         let t2 = at(t0, 10.0);
         s.tick(t2, &w, &inp(&off, t2), &AUTO);
         assert_eq!(s.washer_state(), WasherState::Idle);
+    }
+
+    #[test]
+    fn an_insert_comes_in_between_two_worlds_of_a_row() {
+        let t0 = Instant::now();
+        let mut i = inp(&LwSnapshot::default(), t0);
+        i.settings.rotation.mode = LwRotationMode::RandomLoop;
+        i.settings.rotation.worlds_in_a_row = 3;
+        for e in &mut i.settings.home_loop {
+            e.enabled = e.scene == "weather" || e.scene == "almanac";
+            e.duration_s = 10;
+        }
+        let mut s = Sched::new();
+        s.alm_ok = true;
+        let m = LwMode::Playlist(LwPlaylist::Home);
+        let mut seen = Vec::new();
+        for k in 0..52u64 {
+            if k == 3 {
+                s.insert_next("calendar");
+            }
+            let p = s.tick(at(t0, k as f64), &wall(12), &i, &m);
+            seen.push((p.base.scene, p.world_next));
+        }
+        let scenes: Vec<_> = seen.iter().step_by(10).map(|x| x.0).collect();
+        assert_eq!(
+            scenes,
+            ["weather", "calendar", "weather", "weather", "almanac", "weather"]
+        );
+        let next: Vec<_> = (0..seen.len()).filter(|k| seen[*k].1).collect();
+        assert_eq!(next, [20, 30]);
     }
 }

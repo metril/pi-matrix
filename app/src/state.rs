@@ -1421,9 +1421,10 @@ impl AppState {
         // As last published; before the first frame nothing is known and the step is accepted.
         let weather = lw.as_ref().is_some_and(|s| s.scene == "weather");
         let lone_scene = lw.as_ref().is_some_and(|s| s.loop_len == Some(1));
-        let stuck = lw.as_ref().is_some_and(|s| s.world_stuck);
+        // A takeover hides the loop: a step would move what nobody sees.
+        let alert = lw.as_ref().is_some_and(|s| s.scene == "alert");
         let world = || -> Result<StepAck, StepError> {
-            if stuck {
+            if alert {
                 return Err(StepError);
             }
             lwc(LwControlReq::NextWorld, LwControlReq::PrevWorld)?;
@@ -1434,7 +1435,7 @@ impl AppState {
             })
         };
         let scene = || -> Result<StepAck, StepError> {
-            if lone_scene {
+            if lone_scene || alert {
                 return Err(StepError);
             }
             lwc(LwControlReq::NextScene, LwControlReq::PrevScene)?;
@@ -1481,8 +1482,7 @@ impl AppState {
                             ..StepAck::default()
                         })
                     }
-                    // A showing world changes; with no other one the scene moves instead.
-                    StepResult::Lw if target == StepTarget::Auto && weather && !stuck => world(),
+                    StepResult::Lw if target == StepTarget::Auto && weather => world(),
                     StepResult::Lw if target == StepTarget::Auto => scene(),
                     _ => Err(StepError),
                 }

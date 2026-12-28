@@ -1,9 +1,10 @@
-import { useContext, useEffect, useState } from 'preact/hooks';
+import { useContext, useEffect, useRef, useState } from 'preact/hooks';
 import { Button, FoldRow, Group, Select, Stepper } from '../../components/controls';
 import { WorldPicker } from '../../components/WorldPicker';
 import { client } from '../../lib/api';
 import { errorText } from '../../lib/copy';
 import { putLw, type LwSettings, type Worlds } from '../../lib/lw';
+import { pending } from '../../lib/pending';
 import { AppCtx } from '../../lib/store';
 import { sameSet, withRotation, type ControlReq, type Season, type World } from '../../lib/worlds';
 import { PreviewSheet } from './Preview';
@@ -78,12 +79,26 @@ export function Worlds({ lw, setLw, worlds, unit }: { lw: LwSettings; setLw: (v:
     } catch { setErr(errorText('generic', 'network', unit)); }
   };
   const rot = lw.rotation ?? { mode: 'fixed' as const, fixed_world: 'skyline', pool: [], seasons: { winter: [], spring: [], summer: [], autumn: [] }, worlds_in_a_row: 1 };
-  const save = (target: Parameters<typeof withRotation>[1], ids: string[]) => void put({ rotation: withRotation(rot, target, ids) });
+  // The stepper's taps are collected into one write, made against the rotation as it is then.
+  const rotRef = useRef(rot);
+  rotRef.current = rot;
+  const [, redraw] = useState(0);
+  const putRef = useRef(put);
+  putRef.current = put;
+  const [row] = useState(() => pending<number>((worlds_in_a_row) => putRef.current({ rotation: { ...rotRef.current, worlds_in_a_row } }), () => redraw((n) => n + 1)));
+  useEffect(() => () => row.flush(), [row]);
+  const inRow = row.value() ?? rot.worlds_in_a_row ?? 1;
+  /** A rotation save carries a count still waiting, so neither write undoes the other. */
+  const putRot = (next: typeof rot) => {
+    const waiting = row.take();
+    void put({ rotation: waiting === undefined ? next : { ...next, worlds_in_a_row: waiting } });
+  };
+  const save = (target: Parameters<typeof withRotation>[1], ids: string[]) => putRot(withRotation(rot, target, ids));
   const errOf = (field: string) => (rotErr?.field === `rotation.${field}` ? rotErr.message : undefined);
   return (
     <Group title="Worlds">
       <div class="pad">
-        <Select label="World rotation" value={rot.mode} onChange={(e) => void put({ rotation: { ...rot, mode: e.currentTarget.value as typeof rot.mode } })} helper="Changes at the start of each home loop.">
+        <Select label="World rotation" value={rot.mode} onChange={(e) => putRot({ ...rot, mode: e.currentTarget.value as typeof rot.mode })} helper="Changes at the start of each home loop, or after each world with several in a row.">
           <option value="fixed">One world</option>
           <option value="daily_shuffle">Different each day</option>
           <option value="season">By season</option>
@@ -93,7 +108,7 @@ export function Worlds({ lw, setLw, worlds, unit }: { lw: LwSettings; setLw: (v:
           <>
             <div class="acts wrow">
               <span>Worlds in a row</span>
-              <Stepper label="Worlds in a row" unit="" verbs={['Fewer', 'More']} value={rot.worlds_in_a_row ?? 1} min={1} max={20} step={1} onChange={(worlds_in_a_row) => void put({ rotation: { ...rot, worlds_in_a_row } })} />
+              <Stepper label="Worlds in a row" unit="" verbs={['Fewer', 'More']} value={inRow} min={1} max={20} step={1} onChange={(v) => row.set(v)} />
             </div>
             <p class="help">How many worlds play before the loop moves on. Each stays for Weather's duration in the Home loop.</p>
             {errOf('worlds_in_a_row') && <p class="errmsg" role="alert">{errOf('worlds_in_a_row')}</p>}

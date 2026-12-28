@@ -21,9 +21,11 @@ type Props = {
   world?: boolean;
   /** Living Window only: move on to the next scene. */
   onSkip?: () => void;
+  /** Why Skip scene cannot move now. */
+  skipWhy?: string;
 };
 
-export function Transport({ paused, until, stepable, busy, onPause, onAdjust, onStep, world, onSkip }: Props) {
+export function Transport({ paused, until, stepable, busy, onPause, onAdjust, onStep, world, onSkip, skipWhy }: Props) {
   const [usual, setUsual] = useState(loadUsual);
   const [sel, setSel] = useState<number | null>(null);
   const [open, setOpen] = useState<{ x: number; y: number } | null>(null);
@@ -150,7 +152,7 @@ export function Transport({ paused, until, stepable, busy, onPause, onAdjust, on
           <p class="sub" role="status">{paused ? 'Paused' : hint(usual)}</p>
         </div>
       </div>
-      {onSkip && <button type="button" class="skip" aria-busy={busy === 'skip' || undefined} disabled={!stepable} onClick={() => busy !== 'skip' && onSkip()}>Skip scene<IconSkipForward size={16} /></button>}
+      {onSkip && <button type="button" class="skip" aria-busy={busy === 'skip' || undefined} aria-disabled={!!skipWhy} title={skipWhy ?? 'Skip scene'} onClick={() => !skipWhy && busy !== 'skip' && onSkip()}>Skip scene<IconSkipForward size={16} /></button>}
       {open && paused && (
         <div class="menu" ref={menu} role="menu" aria-label="Pause length" style={{ left: open.x, top: open.y }} onKeyDown={menuKey}>
           {PRESETS.map(([m, t]) => (

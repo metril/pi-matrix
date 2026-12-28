@@ -1187,28 +1187,27 @@ async fn display_step_auto_follows_what_shows() {
     show("almanac", 2);
     let (c, a) = step(json!({"direction": "next", "target": "auto"})).await;
     assert_eq!((c, a["target"].as_str()), (200, Some("scene")));
-    // One world to choose from: the scene moves instead, and with one scene there is nothing.
+    // One world to choose from: the step still changes the world.
     let one = json!({"mode": "random_loop", "pool": ["skyline"]});
     assert_eq!(settings(one).await.0, 200);
-    let lone = |len| {
-        s.state.publish_lw(&LwStatus {
-            scene: "weather".into(),
-            world_stuck: true,
-            loop_len: Some(len),
-            ..LwStatus::default()
-        })
-    };
-    lone(2);
-    let (c, a) = step(json!({"direction": "next"})).await;
-    assert_eq!((c, a["target"].as_str()), (200, Some("scene")));
-    lone(1);
-    assert_eq!(step(json!({"direction": "next"})).await.0, 409);
+    for (len, target) in [(2, "auto"), (1, "auto"), (1, "world")] {
+        show("weather", len);
+        let (c, a) = step(json!({"direction": "next", "target": target})).await;
+        assert_eq!((c, a["target"].as_str()), (200, Some("world")));
+    }
+    // One scene: nothing for a scene step to move to.
     assert_eq!(
-        step(json!({"direction": "next", "target": "world"}))
+        step(json!({"direction": "next", "target": "scene"}))
             .await
             .0,
         409
     );
+    // Under an alert the loop is hidden: nothing moves.
+    show("alert", 2);
+    for target in ["auto", "scene", "world"] {
+        let (c, _) = step(json!({"direction": "next", "target": target})).await;
+        assert_eq!(c, 409, "{target}");
+    }
 }
 
 #[tokio::test]
