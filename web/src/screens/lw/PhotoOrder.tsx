@@ -4,9 +4,9 @@ import { useReorder } from '../../components/Reorder';
 import { IconClose } from '../../icons';
 import { useLibrary } from '../../lib/library';
 import { useLw, type LwSettings } from '../../lib/lw';
+import { removeRow, type Pic } from '../../lib/photoorder';
 
 type P = { lw: LwSettings; setLw: (v: LwSettings) => void; unit: string };
-type Pic = LwSettings['gallery_order'][number];
 const MAX_ROWS = 200;
 
 export function PhotoOrder({ lw, setLw, unit }: P) {
@@ -18,19 +18,21 @@ export function PhotoOrder({ lw, setLw, unit }: P) {
   return (
     <Group title="Photo order" footer="One row shows each turn. Rows with nothing to show are skipped.">
       <div ref={list}>
-        {items.map(({ key, v: x }) => {
+        {items.map(({ key, v: x }, i) => {
           const mosaic = x.kind === 'mosaic';
           const name = mosaic ? 'Mosaic' : media?.find((m) => m.id === x.id)?.name ?? x.id!;
+          // Repeated rows are told apart by their place.
+          const label = items.some((e, j) => j !== i && e.v.kind === x.kind && e.v.id === x.id) ? `${name}, row ${i + 1}` : name;
           return (
             <div key={key} data-key={key} class={`row loopr${x.enabled ? '' : ' off'}${dragging === key ? ' dragging' : ''}`}>
-              {grip(key, name)}
+              {grip(key, label)}
               <span class="pthumb">{mosaic ? <span class="led led-thumb" /> : <Thumb id={x.id!} name={name} />}</span>
               <span class="lbl">
                 <span class="hl">{name}</span>
                 <span class="sec">{mosaic ? 'Newest photo from Mosaic' : 'Device photo'}</span>
               </span>
-              <button type="button" class="iconbtn" aria-label={`Remove ${name}`} title="Remove" disabled={mosaic && items.length === 1} onClick={() => edit(values().filter((v) => v !== x), true)}><IconClose /></button>
-              <Toggle label={name} checked={x.enabled} onChange={(enabled) => edit(values().map((v) => (v === x ? { ...v, enabled } : v)), true)} />
+              <button type="button" class="iconbtn" aria-label={`Remove ${label}`} title="Remove" disabled={mosaic && items.length === 1} onClick={() => edit(removeRow(values(), x), true)}><IconClose /></button>
+              <Toggle label={label} checked={x.enabled} onChange={(enabled) => edit(values().map((v) => (v === x ? { ...v, enabled } : v)), true)} />
             </div>
           );
         })}

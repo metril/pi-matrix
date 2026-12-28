@@ -18,17 +18,20 @@ export function useReorder<T>(server: T[], write: (l: T[]) => Promise<unknown>, 
   const [seen, setSeen] = useState(key);
   const sending = useRef(0);
   const held = useRef(false);
+  const [, redraw] = useState(0);
   const values = () => cur.current.map((e) => e.v);
   const show = (next: Entry<T>[]) => { cur.current = next; setItems(next); };
-  // The server's copy is adopted only when no local edit is waiting, being dragged or in flight.
-  if (seen !== key) {
+  // The server's copy is adopted only when no local edit is waiting, being dragged or in flight;
+  // until then it stays unseen.
+  if (seen !== key && timer.current === undefined && !held.current && sending.current === 0) {
     setSeen(key);
-    if (timer.current === undefined && !held.current && sending.current === 0 && JSON.stringify(values()) !== key) show(rekey(cur.current, server, idOf));
+    if (JSON.stringify(values()) !== key) show(rekey(cur.current, server, idOf));
   }
   const send = () => {
     timer.current = undefined;
     sending.current++;
-    void write(values()).finally(() => { sending.current--; });
+    // A copy that arrived during the write is looked at once it is done.
+    void write(values()).finally(() => { sending.current--; redraw((n) => n + 1); });
   };
   const sendRef = useRef(send);
   sendRef.current = send;

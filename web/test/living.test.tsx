@@ -146,7 +146,7 @@ test('home loop rows, world picker and fold rows render', async () => {
 test('photo order lists rows with grip, switch and remove, before the photo settings', () => {
   const rows = [{ kind: 'mosaic', enabled: true }, { kind: 'media', id: 'abc', enabled: false }, { kind: 'mosaic', enabled: true }];
   const h = r(<Photos {...p(mk({ gallery_order: rows }))} />);
-  has(h, ['>Photo order<', 'Reorder Mosaic', 'Reorder abc', 'Remove Mosaic', 'Remove abc', 'Add photo', 'Add Mosaic']);
+  has(h, ['>Photo order<', 'Reorder Mosaic, row 1', 'Reorder Mosaic, row 3', 'Remove Mosaic, row 3', 'Reorder abc', 'Remove Mosaic', 'Remove abc', 'Add photo', 'Add Mosaic']);
   expect(h.match(/class="grip"/g)?.length).toBe(3);
   expect(h.match(/role="switch"|type="checkbox"/g)?.length).toBeGreaterThanOrEqual(3);
   expect(h.indexOf('>Photo order<')).toBeLessThan(h.indexOf('>Photos<'));

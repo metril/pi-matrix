@@ -499,6 +499,8 @@ pub struct Sched {
     /// Row of `gallery_order` on the Gallery, and where the next turn starts looking.
     gal_at: Option<usize>,
     gal_from: usize,
+    /// The order `gal_from` indexes.
+    gal_order: Vec<LwGalleryRow>,
     /// The printer was printing at the last tick (starting a print raises P3).
     printing: bool,
     ride: RideAcc,
@@ -548,6 +550,19 @@ fn in_loop(inp: &LwInputs, scene: &str) -> bool {
         .any(|e| e.scene == scene && e.enabled)
 }
 
+/// Where the row at `from` of `old` is in `new`: the same photo (the one nearest its old place,
+/// the later one on a tie), else the first row after it that is still there.
+fn refind(old: &[LwGalleryRow], from: usize, new: &[LwGalleryRow]) -> usize {
+    (0..old.len())
+        .map(|k| (from + k) % old.len())
+        .find_map(|i| {
+            (0..new.len())
+                .filter(|j| new[*j].id == old[i].id)
+                .min_by_key(|j| (j.abs_diff(i), *j < i))
+        })
+        .unwrap_or(0)
+}
+
 type SlotKey = (u64, u64, bool, bool, WasherState, bool);
 
 impl Default for Sched {
@@ -586,6 +601,7 @@ impl Sched {
             gal_air: None,
             gal_at: None,
             gal_from: 0,
+            gal_order: Vec::new(),
             printing: false,
             ride: RideAcc::default(),
             summary: None,
@@ -631,6 +647,12 @@ impl Sched {
         let rows = &inp.settings.gallery_order;
         let img = &inp.data.images.0;
         let n = rows.len();
+        if self.gal_order != *rows {
+            if !self.gal_order.is_empty() {
+                self.gal_from = refind(&self.gal_order, self.gal_from, rows);
+            }
+            self.gal_order.clone_from(rows);
+        }
         let kept = keep.then(|| img.shown_row()).flatten().and_then(|cur| {
             let same = |i: &usize| rows[*i].id == cur && row_ready(&rows[*i], img);
             self.gal_at
@@ -2303,6 +2325,49 @@ mod tests {
         work(&i);
         assert_eq!(scene_at(&mut s, t0, &i, 26.0), "gallery");
         assert_ne!(i.data.images.0.shown_row(), Some(Some("a".into())));
+    }
+
+    /// (order, seconds watched: one turn or two, edited order, rows seen next)
+    type Edit = (
+        &'static [&'static str],
+        u32,
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+
+    #[test]
+    fn editing_the_order_between_turns_keeps_the_next_row() {
+        let cases: [Edit; 5] = [
+            // The row just shown is deleted.
+            (&["a", "b", "c"], 45, &["b", "c"], &["b", "c"]),
+            // A row is added above.
+            (&["a", "b", "c"], 45, &["x", "a", "b", "c"], &["b", "c"]),
+            // The next row is removed: the one after it follows.
+            (&["a", "b", "c"], 45, &["a", "c"], &["c", "a"]),
+            // Repeated rows: the one nearest the old place.
+            (
+                &["M", "a", "M", "b"],
+                85,
+                &["x", "M", "a", "M", "b"],
+                &["M", "b"],
+            ),
+            (
+                &["x", "M", "a", "M", "b"],
+                125,
+                &["M", "a", "M", "b"],
+                &["M", "b"],
+            ),
+        ];
+        for (n, (order, secs, edited, want)) in cases.into_iter().enumerate() {
+            let t0 = Instant::now();
+            let mut i = gallery_inp(t0, order, true);
+            let mut s = started(&i);
+            turns(&mut s, t0, &i, 0..secs);
+            i.settings.gallery_order = rows(edited);
+            i.rev += 1;
+            let got = turns(&mut s, t0, &i, secs..secs + 80);
+            assert_eq!(&got[..2], want, "case {n}");
+        }
     }
 
     #[test]

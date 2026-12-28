@@ -996,7 +996,11 @@ impl Director {
                 .as_ref()
                 .filter(|d| d.id == *id && d.t0 >= self.sel_t0);
             let img = inp.data.images.0.version();
-            let recheck = keep.is_none_or(|d| d.rev != inp.rev || d.min != min || d.img != img);
+            // Kept on screen while the next world is built (`hand_over`): its turn is over, so it
+            // stays as it was.
+            let lingering = self.over.is_none() && plan.base.scene != *id && keep.is_some();
+            let recheck =
+                !lingering && keep.is_none_or(|d| d.rev != inp.rev || d.min != min || d.img != img);
             if recheck {
                 let fp = self.data_fp(id, inp, wall, now);
                 if keep.is_some_and(|d| d.fp == fp) {
@@ -1958,6 +1962,54 @@ mod tests {
         }
         assert!(step(&mut d, &i, 17).1);
         assert_eq!(d.status().world.as_deref(), Some("tide"));
+    }
+
+    #[test]
+    fn a_gallery_photo_stays_while_the_next_world_is_built() {
+        use crate::models::LwGalleryRow;
+        let photo = |v: u8| {
+            let img = image::RgbImage::from_pixel(200, 100, image::Rgb([v, 90, 255 - v]));
+            let mut out = Vec::new();
+            img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+                .unwrap();
+            crate::lw::image::process_gallery(&out, Default::default())
+                .unwrap()
+                .unwrap()
+        };
+        let mut i = inputs(1, true, None);
+        i.settings.gallery_order = vec![LwGalleryRow::media("a"), LwGalleryRow::media("b")];
+        for e in &mut i.settings.home_loop {
+            e.enabled = matches!(e.scene.as_str(), "weather" | "gallery");
+            e.duration_s = 5;
+        }
+        let images = i.data.images.0.clone();
+        images.install_device("a", photo(40));
+        let mut d = Director::new();
+        let t0 = Instant::now();
+        let step = |d: &mut Director, i: &LwInputs, ms: u64| {
+            run(d, t0 + Duration::from_millis(ms), wall(12, 0), i, &AUTO).1
+        };
+        step(&mut d, &i, 0);
+        step(&mut d, &i, 5000);
+        assert_eq!(d.status().scene, "gallery");
+        images.install_device("b", photo(220));
+        // The next loop wants another world, which takes a while.
+        i.settings.rotation.fixed_world = "lakeside".into();
+        i.rev = 2;
+        for ms in (5100..9900).step_by(100) {
+            step(&mut d, &i, ms);
+        }
+        let before = step(&mut d, &i, 9900);
+        d.weather.set_next_world_after("lakeside", 3);
+        for ms in [10_000, 10_100] {
+            let f = step(&mut d, &i, ms);
+            assert_eq!(d.status().scene, "gallery", "{ms}");
+            assert_eq!(f, before, "{ms}");
+        }
+        // The turn is over all the same, and the world comes in.
+        assert_eq!(images.shown_row(), Some(Some("b".into())));
+        step(&mut d, &i, 10_200);
+        assert_eq!(d.status().world.as_deref(), Some("lakeside"));
     }
 
     #[test]

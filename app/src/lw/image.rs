@@ -1457,15 +1457,19 @@ impl ImageStore {
                 Ok(p) => self.install_device_at(epoch, id, p),
                 Err(e) => {
                     eprintln!("lw gallery photo {id}: {e}");
-                    let mut g = lock(&self.inner);
-                    if epoch == self.epoch.load(Ordering::Relaxed) {
-                        g.gal.pending.take_if(|p| p == id);
-                        g.gal.failed.insert(id.into());
-                        self.ver.fetch_add(1, Ordering::Relaxed);
-                    }
+                    self.fail_device(epoch, id);
                 }
             }
             return;
+        }
+    }
+
+    fn fail_device(&self, epoch: u64, id: &str) {
+        let mut g = lock(&self.inner);
+        if epoch == self.epoch.load(Ordering::Relaxed) {
+            g.gal.pending.take_if(|p| p == id);
+            g.gal.failed.insert(id.into());
+            self.ver.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -1667,6 +1671,10 @@ impl Pipeline {
                 nice_thread();
                 while let Some(work) = j.pop() {
                     // A panic in a decoder must not end the worker.
+                    let device = match &work {
+                        Work::Device(id) => Some((s.epoch(), id.clone())),
+                        Work::Upload(..) => None,
+                    };
                     let run = std::panic::AssertUnwindSafe(|| match work {
                         Work::Upload(slot, rev, bytes) => {
                             if let Err(e) = s.ingest(slot, rev, &bytes) {
@@ -1680,6 +1688,9 @@ impl Pipeline {
                     });
                     if std::panic::catch_unwind(run).is_err() {
                         eprintln!("lw image: decoder panicked");
+                        if let Some((epoch, id)) = device {
+                            s.fail_device(epoch, &id);
+                        }
                     }
                 }
             });
@@ -1785,6 +1796,20 @@ mod tests {
             }
             assert_eq!(st.device_ready(id), ok);
         }
+    }
+
+    #[test]
+    fn a_panic_preparing_a_photo_marks_it_failed() {
+        let st = Arc::new(ImageStore::default());
+        st.set_device_loader(Arc::new(|_| panic!("boom")));
+        let _pl = Pipeline::start(st.clone());
+        st.want_device("a");
+        let t0 = Instant::now();
+        while !st.device_failed("a") {
+            assert!(t0.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(st.pending_device(), None);
     }
 
     #[test]
