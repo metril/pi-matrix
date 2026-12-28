@@ -664,6 +664,88 @@ async fn ssh_and_network_need_token() {
 }
 
 #[tokio::test]
+async fn network_primary_put() {
+    let s = start().await;
+    std::fs::write(&s.os.os_release, "VERSION_ID=0.7.6\n").unwrap();
+    let url = s.url("/system/network/primary");
+    let body = serde_json::json!({ "primary": "wifi", "internet_check": true });
+    let r = s.http.put(&url).json(&body).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+    let t = s.token().await;
+    let put = |b: serde_json::Value| s.http.put(&url).bearer_auth(&t).json(&b).send();
+    for bad in [
+        serde_json::json!({ "primary": "usb", "internet_check": true }),
+        serde_json::json!({ "primary": "wifi" }),
+        serde_json::json!({ "primary": "wifi", "internet_check": true, "uri": "http://x" }),
+    ] {
+        assert_eq!(put(bad).await.unwrap().status(), 422);
+    }
+    assert_eq!(put(body.clone()).await.unwrap().status(), 204);
+    let v: serde_json::Value = s
+        .http
+        .get(s.url("/system/network"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["primary"], "wifi");
+    assert_eq!(v["internet_check"], true);
+    assert_eq!(v["can_choose"], true);
+    assert_eq!(v["connections"].as_array().unwrap().len(), 2);
+    std::fs::write(&s.os.os_release, "VERSION_ID=0.7.5\n").unwrap();
+    let r = put(body).await.unwrap();
+    assert_eq!(r.status(), 409);
+    assert!(r.text().await.unwrap().contains("Needs OS 0.7.6"));
+}
+
+/// Records when `general reload conf` runs; a setup's `connection add` is slow.
+struct SlowAdd(std::sync::Arc<pi_matrix::system::FakeOps>);
+impl pi_matrix::system::SystemOps for SlowAdd {
+    fn run(&self, a: &[&str]) -> Result<(), String> {
+        if a.contains(&"add") {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
+        self.0.run(a)
+    }
+}
+
+#[tokio::test]
+async fn network_primary_waits_for_a_running_setup() {
+    let s = common::start_with(|ops| Arc::new(SlowAdd(ops))).await;
+    std::fs::write(&s.os.os_release, "VERSION_ID=0.7.6\n").unwrap();
+    let t = s.token().await;
+    let r = s
+        .http
+        .post(s.url("/setup"))
+        .bearer_auth(&t)
+        .json(&serde_json::json!({ "wifi": { "ssid": "Home", "psk": "secret123" } }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 202);
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    let r = s
+        .http
+        .put(s.url("/system/network/primary"))
+        .bearer_auth(&t)
+        .json(&serde_json::json!({ "primary": "wifi", "internet_check": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let calls = s.ops.calls.lock().unwrap().clone();
+    let at = |w: &str| calls.iter().position(|c| c.iter().any(|a| a == w));
+    // The setup's last step (the rename) comes before the reload.
+    assert!(
+        at("connection.id").unwrap() < at("reload").unwrap(),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
 async fn ssh_status_roundtrip() {
     let s = start().await;
     let t = s.token().await;

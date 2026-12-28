@@ -6,8 +6,9 @@ use super::auth::{lock, random_bytes};
 use super::{ApiError, Body, ErrorBody, Shared};
 use crate::models::{Content, FieldError, Rgb};
 use crate::system::{
-    apply_setup, network_status, read_setup_ap, set_ssh_keys, ssh_status, validate_ssh_keys,
-    NetworkStatus, SetupAp, SetupRequest, SshStatus,
+    apply_setup, can_choose, network_status, read_setup_ap, set_network_priority, set_ssh_keys,
+    ssh_status, validate_ssh_keys, NetPriority, NetworkStatus, SetupAp, SetupRequest, SshStatus,
+    PRIORITY_OS,
 };
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Request, State};
@@ -322,4 +323,33 @@ pub async fn get_network(State(c): State<Shared>) -> Result<Json<NetworkStatus>,
         .await
         .map(Json)
         .map_err(|e| ApiError::Server(e.to_string()))
+}
+
+#[utoipa::path(put, path = "/system/network/primary", tag = "system", security(("bearer" = [])),
+    request_body = NetPriority,
+    responses((status = 204), (status = 409, body = ErrorBody, description = "OS too old"),
+        (status = 422, body = FieldError), (status = 500, body = ErrorBody),
+        (status = 503, body = ErrorBody, description = "helper unavailable")))]
+pub async fn put_network_primary(
+    State(c): State<Shared>,
+    Body(n): Body<NetPriority>,
+) -> Result<StatusCode, ApiError> {
+    need_helper(&c)?;
+    if !can_choose(&c.cfg.os) {
+        return Err(ApiError::StatusMsg(
+            StatusCode::CONFLICT,
+            format!("Needs OS {PRIORITY_OS}"),
+        ));
+    }
+    let res = tokio::task::spawn_blocking(move || {
+        // Not during a setup's nmcli sequence.
+        let _g = lock(&c.apply);
+        set_network_priority(&n, &c.cfg.os, &*c.cfg.ops)
+    });
+    match res.await {
+        Ok(Ok(())) => Ok(StatusCode::NO_CONTENT),
+        Ok(Err(e)) if e.starts_with(crate::helper::UNAVAILABLE) => Err(helper_down()),
+        Ok(Err(e)) => Err(ApiError::Server(e)),
+        Err(e) => Err(ApiError::Server(e.to_string())),
+    }
 }

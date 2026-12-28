@@ -6,7 +6,7 @@
     "license": {
       "name": "Proprietary"
     },
-    "version": "0.1.80"
+    "version": "0.1.81"
   },
   "servers": [
     {
@@ -2820,6 +2820,70 @@
             }
           },
           "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/system/network/primary": {
+      "put": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "put_network_primary",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NetPriority"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "409": {
+            "description": "OS too old",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldError"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "helper unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -7655,6 +7719,53 @@
           }
         }
       },
+      "NetConnection": {
+        "type": "object",
+        "required": [
+          "interface",
+          "connected",
+          "in_use"
+        ],
+        "properties": {
+          "connected": {
+            "type": "boolean"
+          },
+          "in_use": {
+            "type": "boolean",
+            "description": "Carries the lowest-metric default route."
+          },
+          "interface": {
+            "$ref": "#/components/schemas/NetInterface"
+          },
+          "ipv4": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "saved_ssid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Wi-Fi only: the saved network's name, connected or not. Needs OS 0.7.6."
+          },
+          "signal_pct": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "ssid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "NetInterface": {
         "type": "string",
         "enum": [
@@ -7662,6 +7773,23 @@
           "wifi",
           "none"
         ]
+      },
+      "NetPriority": {
+        "type": "object",
+        "required": [
+          "primary",
+          "internet_check"
+        ],
+        "properties": {
+          "internet_check": {
+            "type": "boolean",
+            "description": "Also switch away from a connection that is up but has no internet."
+          },
+          "primary": {
+            "$ref": "#/components/schemas/Primary"
+          }
+        },
+        "additionalProperties": false
       },
       "NetworkSettings": {
         "type": "object",
@@ -7680,9 +7808,24 @@
       "NetworkStatus": {
         "type": "object",
         "required": [
-          "interface"
+          "interface",
+          "connections",
+          "primary",
+          "internet_check",
+          "can_choose"
         ],
         "properties": {
+          "can_choose": {
+            "type": "boolean",
+            "description": "Whether this OS can change `primary` and `internet_check`."
+          },
+          "connections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetConnection"
+            },
+            "description": "Ethernet, then Wi-Fi."
+          },
           "country": {
             "type": [
               "string",
@@ -7690,13 +7833,20 @@
             ]
           },
           "interface": {
-            "$ref": "#/components/schemas/NetInterface"
+            "$ref": "#/components/schemas/NetInterface",
+            "description": "`interface`, `ssid`, `signal_pct` and `ipv4` describe the connection in use."
+          },
+          "internet_check": {
+            "type": "boolean"
           },
           "ipv4": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "primary": {
+            "$ref": "#/components/schemas/Primary"
           },
           "signal_pct": {
             "type": [
@@ -8462,6 +8612,14 @@
             "format": "float"
           }
         }
+      },
+      "Primary": {
+        "type": "string",
+        "description": "The connection that carries traffic when both are up.",
+        "enum": [
+          "ethernet",
+          "wifi"
+        ]
       },
       "PtpState": {
         "type": "string",

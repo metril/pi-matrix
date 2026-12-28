@@ -13,6 +13,8 @@ fn paths() -> (tempfile::TempDir, OsPaths) {
         app: d.path().join("app"),
         app_pub: d.path().join("app.pub"),
         staging: d.path().join("staging"),
+        nm_conf: d.path().join("nm-conf.d"),
+        proc_net: d.path().join("proc-net"),
     };
     fs::create_dir_all(p.zoneinfo.join("Europe")).unwrap();
     fs::write(p.zoneinfo.join("Europe/Berlin"), "x").unwrap();
@@ -928,4 +930,313 @@ fn output_deadline_kills_overlong_command() {
     assert!(CommandOps
         .output_deadline(&["false"], Duration::from_secs(5))
         .is_err());
+}
+
+/// nmcli answers for a unit with `rows` as `device status`.
+struct Nm {
+    rows: &'static str,
+    /// Commands containing this fail.
+    fail: Option<&'static str>,
+    calls: std::sync::Mutex<Vec<String>>,
+}
+
+impl Nm {
+    fn new(rows: &'static str) -> Self {
+        Nm {
+            rows,
+            fail: None,
+            calls: Default::default(),
+        }
+    }
+    fn calls(&self, has: &str) -> Vec<String> {
+        let c = self.calls.lock().unwrap();
+        c.iter().filter(|c| c.contains(has)).cloned().collect()
+    }
+}
+
+impl SystemOps for Nm {
+    fn run(&self, a: &[&str]) -> Result<(), String> {
+        self.output(a).map(|_| ())
+    }
+    fn output(&self, a: &[&str]) -> Result<String, String> {
+        let line = a.join(" ");
+        self.calls.lock().unwrap().push(line.clone());
+        if self.fail.is_some_and(|f| line.contains(f)) {
+            return Err("nmcli: failed".into());
+        }
+        let dev = a.last().copied().unwrap_or("");
+        Ok(if line.ends_with("device status") {
+            self.rows.into()
+        } else if line.contains("ACTIVE,SSID,SIGNAL") {
+            "yes:HomeNet:72\n".into()
+        } else if line.contains("IP4.ADDRESS") {
+            match dev {
+                "eth0" => "192.0.2.10/24\n".into(),
+                "ap0" => "10.42.0.1/24\n".into(),
+                _ => "198.51.100.7/24\n".into(),
+            }
+        } else if line.contains("802-11-wireless.ssid") {
+            "Home\\:Net\n".into()
+        } else if line.contains("GENERAL.CONNECTION") {
+            if dev == "ap0" { "setup-ap\n" } else { "x\n" }.into()
+        } else {
+            String::new()
+        })
+    }
+}
+
+const BOTH: &str = "eth0:ethernet:connected\nwlan0:wifi:connected\nlo:loopback:unmanaged\n";
+
+/// `/proc/net/route` with a default route per (iface, metric, flags).
+fn routes(p: &OsPaths, r: &[(&str, u32, u32)]) {
+    let mut s = String::from("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n");
+    for (i, m, f) in r {
+        s += &format!("{i}\t00000000\t010200C0\t{f:04X}\t0\t0\t{m}\t00000000\n");
+    }
+    s += "eth0\t000200C0\t00000000\t0001\t0\t0\t1\t00FFFFFF\n";
+    fs::create_dir_all(&p.proc_net).unwrap();
+    fs::write(p.proc_net.join("route"), s).unwrap();
+}
+
+fn conn(n: &NetworkStatus, i: NetInterface) -> &NetConnection {
+    n.connections.iter().find(|c| c.interface == i).unwrap()
+}
+
+#[test]
+fn network_status_lists_both_and_marks_the_lowest_metric_route() {
+    let (_d, p) = paths();
+    fs::write(&p.os_release, "VERSION_ID=0.7.6\n").unwrap();
+    for (r, used) in [
+        (
+            [("eth0", 100, 3), ("wlan0", 600, 3)],
+            NetInterface::Ethernet,
+        ),
+        // Ethernet without internet: NetworkManager's penalty.
+        ([("eth0", 20100, 3), ("wlan0", 600, 3)], NetInterface::Wifi),
+        // A route that is not up does not count.
+        ([("eth0", 100, 2), ("wlan0", 600, 3)], NetInterface::Wifi),
+    ] {
+        routes(&p, &r);
+        let n = network_status(&p, &Nm::new(BOTH));
+        assert_eq!(n.interface, used, "{r:?}");
+        assert!(n.connections.iter().all(|c| c.connected));
+        assert!(conn(&n, used).in_use, "{r:?}");
+        assert_eq!(n.connections.iter().filter(|c| c.in_use).count(), 1);
+        assert_eq!(n.ipv4, conn(&n, used).ipv4);
+    }
+    let n = network_status(&p, &Nm::new(BOTH));
+    let w = conn(&n, NetInterface::Wifi);
+    assert_eq!(w.ssid.as_deref(), Some("HomeNet"));
+    assert_eq!(w.signal_pct, Some(72));
+    assert_eq!(w.saved_ssid.as_deref(), Some("Home:Net"));
+    assert_eq!(n.ssid.as_deref(), Some("HomeNet"));
+}
+
+#[test]
+fn network_status_one_connection_and_hotspot_is_not_a_connection() {
+    let (_d, p) = paths();
+    let n = network_status(
+        &p,
+        &Nm::new("eth0:ethernet:connected\nap0:wifi:connected\n"),
+    );
+    assert_eq!(n.interface, NetInterface::Ethernet);
+    assert_eq!(n.connections.len(), 2);
+    assert!(!conn(&n, NetInterface::Wifi).connected);
+    // No route table: nothing is claimed to be in use.
+    assert!(n.connections.iter().all(|c| !c.in_use));
+}
+
+#[test]
+fn ipv6_only_default_route_counts() {
+    let (_d, p) = paths();
+    routes(&p, &[]);
+    let z = "0".repeat(32);
+    let line = |m: u32, f: u32, i: &str| {
+        format!("{z} 00 {z} 00 {z} {m:08x} 00000000 00000000 {f:08x} {i}\n")
+    };
+    fs::write(
+        p.proc_net.join("ipv6_route"),
+        line(0xffff_ffff, 0x0020_0200, "lo") + &line(600, 3, "wlan0"),
+    )
+    .unwrap();
+    let n = network_status(&p, &Nm::new(BOTH));
+    assert_eq!(n.interface, NetInterface::Wifi);
+}
+
+#[test]
+fn older_os_cannot_choose() {
+    let (_d, p) = paths();
+    for (v, ok) in [
+        ("0.7.5", false),
+        ("0.7.6", true),
+        ("0.7.6-dev.abc", true),
+        ("0.10.0", true),
+    ] {
+        fs::write(&p.os_release, format!("VERSION_ID={v}\n")).unwrap();
+        let ops = Nm::new(BOTH);
+        let n = network_status(&p, &ops);
+        assert_eq!(n.can_choose, ok, "{v}");
+        // Queries the old helper refuses are not made.
+        assert_eq!(ops.calls("802-11-wireless").is_empty(), !ok, "{v}");
+    }
+}
+
+#[test]
+fn priority_is_saved_and_applied_without_reconnecting() {
+    let (_d, p) = paths();
+    routes(&p, &[("eth0", 100, 3), ("wlan0", 600, 3)]);
+    let n = network_status(&p, &Nm::new(BOTH));
+    assert_eq!((n.primary, n.internet_check), (Primary::Ethernet, false));
+    let ops = Nm::new(BOTH);
+    let want = NetPriority {
+        primary: Primary::Wifi,
+        internet_check: false,
+    };
+    set_network_priority(&want, &p, &ops).unwrap();
+    assert_eq!(read_priority(&p), want);
+    let conf = fs::read_to_string(p.nm_conf.join("50-pi-matrix-primary.conf")).unwrap();
+    assert_eq!(
+        conf,
+        fs::read_to_string(p.state.join("nm-primary.conf")).unwrap()
+    );
+    for s in [
+        "match-device=type:ethernet\nipv4.route-metric=600\nipv6.route-metric=600\n",
+        "match-device=type:wifi\nipv4.route-metric=100\nipv6.route-metric=100\n",
+        "[connectivity]\nenabled=false\n",
+    ] {
+        assert!(conf.contains(s), "{s} in {conf}");
+    }
+    assert!(!conf.contains("uri="));
+    assert_eq!(ops.calls("general reload conf").len(), 1);
+    assert_eq!(
+        ops.calls("device modify"),
+        [
+            "nmcli --wait 15 device modify eth0 ipv4.route-metric 600 ipv6.route-metric 600",
+            "nmcli --wait 15 device modify wlan0 ipv4.route-metric 100 ipv6.route-metric 100",
+        ]
+    );
+    // Never taken down.
+    for bad in [" down ", " up ", "disconnect", "delete"] {
+        assert!(ops.calls(bad).is_empty(), "{bad}");
+    }
+}
+
+#[test]
+fn internet_check_alone_only_reloads() {
+    let (_d, p) = paths();
+    // Already at the chosen metrics (one penalised).
+    routes(&p, &[("eth0", 20100, 3), ("wlan0", 600, 3)]);
+    let ops = Nm::new(BOTH);
+    let want = NetPriority {
+        primary: Primary::Ethernet,
+        internet_check: true,
+    };
+    set_network_priority(&want, &p, &ops).unwrap();
+    assert!(ops.calls("device modify").is_empty());
+    assert_eq!(ops.calls("general reload conf").len(), 1);
+    assert_eq!(read_priority(&p), want);
+    let conf = fs::read_to_string(p.nm_conf.join("50-pi-matrix-primary.conf")).unwrap();
+    for s in [
+        "enabled=true\n",
+        "uri=http://nmcheck.gnome.org/check_network_status.txt\n",
+        "response=NetworkManager is online\n",
+        "interval=60\n",
+    ] {
+        assert!(conf.contains(s), "{s} in {conf}");
+    }
+}
+
+#[test]
+fn setup_hotspot_is_left_alone() {
+    let (_d, p) = paths();
+    let ops = Nm::new("eth0:ethernet:connected\nap0:wifi:connected\n");
+    let want = NetPriority {
+        primary: Primary::Wifi,
+        internet_check: false,
+    };
+    set_network_priority(&want, &p, &ops).unwrap();
+    let m = ops.calls("device modify");
+    assert_eq!(m.len(), 1, "{m:?}");
+    assert!(m[0].contains("eth0"));
+}
+
+#[test]
+fn drop_in_matches_what_os_init_generates() {
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../os/tests/fixtures/nm-primary");
+    for (primary, name) in [(Primary::Ethernet, "ethernet"), (Primary::Wifi, "wifi")] {
+        for internet_check in [false, true] {
+            let (_d, p) = paths();
+            let n = NetPriority {
+                primary,
+                internet_check,
+            };
+            set_network_priority(&n, &p, &Nm::new(BOTH)).unwrap();
+            let f = fixtures.join(format!("{name}-{internet_check}.conf"));
+            assert_eq!(
+                fs::read_to_string(p.nm_conf.join("50-pi-matrix-primary.conf")).unwrap(),
+                fs::read_to_string(f).unwrap()
+            );
+        }
+    }
+}
+
+const OLD: NetPriority = NetPriority {
+    primary: Primary::Ethernet,
+    internet_check: true,
+};
+const NEWP: NetPriority = NetPriority {
+    primary: Primary::Wifi,
+    internet_check: false,
+};
+
+fn priority_files(p: &OsPaths) -> [Option<String>; 2] {
+    [
+        p.state.join("nm-primary.conf"),
+        p.nm_conf.join("50-pi-matrix-primary.conf"),
+    ]
+    .map(|f| fs::read_to_string(f).ok())
+}
+
+#[test]
+fn failed_reload_restores_the_previous_files() {
+    for saved in [false, true] {
+        let (_d, p) = paths();
+        if saved {
+            set_network_priority(&OLD, &p, &Nm::new(BOTH)).unwrap();
+        }
+        let before = priority_files(&p);
+        assert_eq!(before[0].is_some(), saved);
+        let mut ops = Nm::new(BOTH);
+        ops.fail = Some("general reload");
+        assert!(set_network_priority(&NEWP, &p, &ops).is_err());
+        assert_eq!(priority_files(&p), before, "saved: {saved}");
+        // Reloaded again with the old files.
+        assert_eq!(ops.calls("general reload conf").len(), 2);
+        assert!(ops.calls("device modify").is_empty());
+    }
+}
+
+#[test]
+fn failed_modify_rolls_back_and_can_be_retried() {
+    let (_d, p) = paths();
+    routes(&p, &[("eth0", 100, 3), ("wlan0", 600, 3)]);
+    set_network_priority(&OLD, &p, &Nm::new(BOTH)).unwrap();
+    let before = priority_files(&p);
+    let mut ops = Nm::new(BOTH);
+    ops.fail = Some("modify wlan0 ipv4.route-metric 100");
+    assert!(set_network_priority(&NEWP, &p, &ops).is_err());
+    assert_eq!(priority_files(&p), before);
+    assert_eq!(read_priority(&p), OLD);
+    assert_eq!(ops.calls("general reload conf").len(), 2);
+    let back = ops.calls("device modify");
+    assert_eq!(
+        back[2..],
+        [
+            "nmcli --wait 15 device modify eth0 ipv4.route-metric 100 ipv6.route-metric 100",
+            "nmcli --wait 15 device modify wlan0 ipv4.route-metric 600 ipv6.route-metric 600",
+        ]
+    );
+    set_network_priority(&NEWP, &p, &Nm::new(BOTH)).unwrap();
+    assert_eq!(read_priority(&p), NEWP);
 }

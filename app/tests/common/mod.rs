@@ -67,6 +67,8 @@ pub async fn start_full(
         app: dir.path().join("app"),
         app_pub: dir.path().join("app.pub"),
         staging: dir.path().join("staging"),
+        nm_conf: dir.path().join("nm-conf.d"),
+        proc_net: dir.path().join("proc-net"),
     };
     std::fs::create_dir_all(os.zoneinfo.join("Europe")).unwrap();
     std::fs::write(os.zoneinfo.join("Europe/Berlin"), "x").unwrap();
