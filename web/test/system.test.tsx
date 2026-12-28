@@ -96,9 +96,9 @@ test('updates group has a check button and summarises results', () => {
 
 const eth = { interface: 'ethernet', connected: true, in_use: true, ipv4: '192.0.2.10' };
 const wifi = { interface: 'wifi', connected: true, in_use: false, ipv4: '198.51.100.7', ssid: 'HomeNet', signal_pct: 72, saved_ssid: 'HomeNet' };
-function net(o: object = {}) {
+function net(o: object = {}, busy = false) {
   const n = { interface: 'ethernet', connections: [eth, wifi], primary: 'ethernet', internet_check: false, can_choose: true, ...o } as never;
-  return render(<AppCtx.Provider value={createStore()}><NetworkView n={n} unit="unit" host="wall" onChange={() => {}} /></AppCtx.Provider>);
+  return render(<AppCtx.Provider value={createStore()}><NetworkView n={n} unit="unit" host="wall" busy={busy} onChange={() => {}} /></AppCtx.Provider>);
 }
 const off = { connected: false, in_use: false, ipv4: null, ssid: null, signal_pct: null };
 
@@ -129,4 +129,17 @@ test('an older OS shows why the choice is locked', () => {
   const h = net({ can_choose: false });
   expect(h).toContain('Needs OS 0.7.6');
   expect(h.match(/<input[^>]*disabled/g)?.length).toBe(3);
+});
+
+test('another subnet is warned about, with the other address', () => {
+  const warn = 'From another subnet, only the address in use is sure to work.';
+  expect(net()).toContain(`${warn} Wi-Fi: 198.51.100.7.`);
+  expect(net({ connections: [{ ...eth, in_use: false }, { ...wifi, in_use: true }] })).toContain(`${warn} Ethernet: 192.0.2.10.`);
+  expect(net({ connections: [eth, { ...wifi, ...off }] })).toContain(`${warn} Wi-Fi: no address.`);
+});
+
+test('the OS reason is not given for a control locked while saving', () => {
+  const h = net({}, true);
+  expect(h.match(/<input[^>]*disabled/g)?.length).toBe(3);
+  expect(h).not.toContain('Needs OS');
 });

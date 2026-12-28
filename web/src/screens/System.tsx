@@ -10,6 +10,7 @@ import { client } from '../lib/api';
 import { setToken } from '../lib/auth';
 import { errorText } from '../lib/copy';
 import { countryOptions } from '../lib/country';
+import { changeNetwork, createLoader } from '../lib/network';
 import { TS } from '../lib/format';
 import { lines, putLw, type LwSettings } from '../lib/lw';
 import { AppCtx, useApp, useUnitName } from '../lib/store';
@@ -160,6 +161,9 @@ function primaryNote(n: Net): string {
 export function NetworkView({ n, unit, host, busy, onChange }: { n: Net; unit: string; host: string; busy?: boolean; onChange: (p: NetPriority) => void }) {
   const wifi = n.connections.find((c) => c.interface === 'wifi');
   const want = { primary: n.primary, internet_check: n.internet_check };
+  const reason = n.can_choose ? undefined : 'Needs OS 0.7.6';
+  // The connection a switch would leave you without from another subnet.
+  const spare = n.connections.find((c) => (n.connections.some((o) => o.in_use) ? !c.in_use : c.interface !== n.primary) && c.interface !== 'none');
   return (
     <>
       {n.connections.map((c) => c.interface !== 'none' && (
@@ -169,11 +173,12 @@ export function NetworkView({ n, unit, host, busy, onChange }: { n: Net; unit: s
         </Row>
       ))}
       <div class="pad">
-        <SegField label="Primary connection" name="net-primary" options={[['ethernet', 'Ethernet'], ['wifi', 'Wi-Fi']]} value={n.primary} disabled={!n.can_choose || busy} reason="Needs OS 0.7.6" onChange={(primary) => onChange({ ...want, primary })} />
+        <SegField label="Primary connection" name="net-primary" options={[['ethernet', 'Ethernet'], ['wifi', 'Wi-Fi']]} value={n.primary} disabled={!n.can_choose || busy} reason={reason} onChange={(primary) => onChange({ ...want, primary })} />
         <p class="help two" role="status">{primaryNote(n)}</p>
+        <p class="help two">From another subnet, only the address in use is sure to work.{spare && spare.interface !== 'none' && ` ${CONN[spare.interface]}: ${spare.ipv4 ?? 'no address'}.`}</p>
       </div>
       <Row label="Switch when there's no internet" secondary={`Also switch when a connection is up but has no internet. ${cap1(unit)} then contacts nmcheck.gnome.org about once a minute.`}>
-        <Toggle label="Switch when there's no internet" checked={n.internet_check} disabled={!n.can_choose || busy} reason="Needs OS 0.7.6" onChange={(internet_check) => onChange({ ...want, internet_check })} />
+        <Toggle label="Switch when there's no internet" checked={n.internet_check} disabled={!n.can_choose || busy} reason={reason} onChange={(internet_check) => onChange({ ...want, internet_check })} />
       </Row>
       <div class="pad">
         {!wifi?.connected && !wifi?.saved_ssid && <p class="help">To add Wi-Fi as a fallback, open Change network settings, turn on Use Wi-Fi and enter your network.</p>}
@@ -187,37 +192,41 @@ function Network({ unit }: { unit: string }) {
   const st = useContext(AppCtx);
   const host = useApp((s) => s.health?.hostname) || 'pi-matrix';
   const [n, setN] = useState<Net | null>(null);
-  const [open, setOpen] = useState(false);
+  // What the sheet was opened with: a later poll must not change what counts as edited.
+  const [sheet, setSheet] = useState<Net | null>(null);
   const [busy, setBusy] = useState(false);
   const [countries] = useState(() => countryOptions(globalThis.navigator?.language ?? 'en'));
-  const load = () => client.GET('/system/network').then((r) => { if (r.data) setN(r.data); }).catch(() => {});
+  const [{ load, poll }] = useState(() => createLoader(() => client.GET('/system/network').then((r) => r.data), setN, () => document.hidden));
   useEffect(() => {
     void load();
     // Failover and the internet check happen on their own.
-    const t = setInterval(load, 10_000);
+    const t = setInterval(() => void poll(), 10_000);
     return () => clearInterval(t);
   }, []);
-  const change = async (p: NetPriority) => {
+  const change = async (current: Net, p: NetPriority) => {
     setBusy(true);
-    setN((o) => o && { ...o, ...p });
-    try {
-      const r = await client.PUT('/system/network/primary', { body: p });
-      if (!r.response.ok) st.set({ toast: errorText('generic', r.response.status, unit) });
-    } catch { st.set({ toast: errorText('generic', 'network', unit) }); }
-    await load();
+    await changeNetwork(p, {
+      current,
+      unit,
+      set: (v) => setN((o) => o && { ...o, ...v }),
+      put: (body) => client.PUT('/system/network/primary', { body }).then((r) => r.response.status),
+      reload: load,
+      toast: (toast) => st.set({ toast }),
+    });
     setBusy(false);
   };
+  const close = () => { setSheet(null); void load(); };
   const country = n?.country ? (countries.find(([c]) => c === n.country)?.[1] ?? n.country) : 'Not set';
   return (
     <Group title="Network and time">
       {n ? (
         <>
-          <NetworkView n={n} unit={unit} host={host} busy={busy} onChange={(p) => void change(p)} />
+          <NetworkView n={n} unit={unit} host={host} busy={busy} onChange={(p) => void change(n, p)} />
           <Row label="Country"><span class="num">{country}</span></Row>
           <Row label="Time zone"><span class="num">{n.timezone ?? 'Not set'}</span></Row>
-          <div class="pad"><Button onClick={() => setOpen(true)}>Change network settings</Button></div>
-          <Sheet open={open} onClose={() => { setOpen(false); void load(); }} title={`${cap1(unit)} network`}>
-            <Setup embedded initial={n} onDone={() => { setOpen(false); void load(); void client.GET('/health').then((r) => r.data && st.set({ health: r.data })).catch(() => {}); }} />
+          <div class="pad"><Button onClick={() => setSheet(n)}>Change network settings</Button></div>
+          <Sheet open={!!sheet} onClose={close} title={`${cap1(unit)} network`}>
+            {sheet && <Setup embedded initial={sheet} onDone={() => { close(); void client.GET('/health').then((r) => r.data && st.set({ health: r.data })).catch(() => {}); }} />}
           </Sheet>
         </>
       ) : <div class="pad"><Skeleton rows={3} /></div>}
