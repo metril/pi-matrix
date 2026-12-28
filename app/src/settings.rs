@@ -136,15 +136,19 @@ impl Drop for SettingsStore {
 /// defaults (brightness 100, cap 50) on purpose (the safe direction).
 pub(crate) fn migrate_value(v: &mut serde_json::Value) {
     // On-disk `living_window.strip_scene` stands for strip effect "scene" (see `to_disk_value`).
-    let scene = v
-        .get_mut("living_window")
-        .and_then(|l| l.as_object_mut())
-        .and_then(|l| l.remove("strip_scene"))
-        .and_then(|b| b.as_bool())
-        .unwrap_or(false);
-    if scene {
+    // `strip_motion` wins: it is written beside `strip_scene`.
+    let mut flag = |k: &str| {
+        v.get_mut("living_window")
+            .and_then(|l| l.as_object_mut())
+            .and_then(|l| l.remove(k))
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false)
+    };
+    let (motion, scene) = (flag("strip_motion"), flag("strip_scene"));
+    if motion || scene {
         if let Some(st) = v.get_mut("strip").and_then(|p| p.as_object_mut()) {
-            st.insert("effect".into(), "scene".into());
+            let e = if motion { "motion" } else { "scene" };
+            st.insert("effect".into(), e.into());
         }
     }
     // The single-slope power model is replaced by `panel_curve`; stored settings
@@ -189,17 +193,31 @@ fn is_v018_default_curve(c: &serde_json::Value) -> bool {
     })
 }
 
-/// Settings as stored: strip effect "scene" is written as the underlying "solid" plus
-/// `living_window.strip_scene: true`, so an older release (which lacks the variant) still
-/// accepts the file on rollback.
+/// Settings as stored: strip effects "scene" and "motion" are written as the underlying "solid"
+/// plus flags under `living_window`, so an older release (which lacks the variant) still
+/// accepts the file on rollback. `motion` also sets `strip_scene` while Living Window is on, so
+/// v0.1.78 shows it as `scene`.
 pub(crate) fn to_disk_value(s: &Settings) -> io::Result<serde_json::Value> {
     let mut v = serde_json::to_value(s).map_err(io::Error::other)?;
-    if s.strip.effect == crate::models::StripEffect::Scene {
+    use crate::models::StripEffect::{Motion, Scene};
+    let motion = s.strip.effect == Motion;
+    if motion || s.strip.effect == Scene {
         if let Some(e) = v.pointer_mut("/strip/effect") {
             *e = "solid".into();
         }
-        if let Some(l) = v.get_mut("living_window").and_then(|l| l.as_object_mut()) {
-            l.insert("strip_scene".into(), true.into());
+        if let Some(o) = v.as_object_mut() {
+            // A default `living_window` is not serialized: add it for the flags.
+            let lw = o
+                .entry("living_window")
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(l) = lw.as_object_mut() {
+                if !motion || s.living_window.enabled {
+                    l.insert("strip_scene".into(), true.into());
+                }
+                if motion {
+                    l.insert("strip_motion".into(), true.into());
+                }
+            }
         }
     }
     Ok(v)
@@ -605,6 +623,39 @@ mod tests {
         store.flush().unwrap();
         let raw = fs::read_to_string(dir.path().join("settings.json")).unwrap();
         assert!(!raw.contains("strip_scene"));
+    }
+
+    #[test]
+    fn strip_motion_is_stored_as_solid_and_rolls_back_to_scene() {
+        for lw_on in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = SettingsStore::open(dir.path());
+            let s = store
+                .update(|s| {
+                    s.living_window.enabled = lw_on;
+                    s.strip.effect = StripEffect::Motion;
+                    s.strip.motion_intensity = 40;
+                })
+                .unwrap();
+            store.flush().unwrap();
+            let mut raw: serde_json::Value =
+                serde_json::from_slice(&fs::read(dir.path().join("settings.json")).unwrap())
+                    .unwrap();
+            assert_eq!(raw["strip"]["effect"], "solid");
+            assert_eq!(raw["living_window"]["strip_motion"], true);
+            // What v0.1.78 reads: it knows `strip_scene` only, and only with Living Window on.
+            assert_eq!(raw["living_window"]["strip_scene"] == true, lw_on, "{raw}");
+            assert_eq!(SettingsStore::open(dir.path()).get(), s);
+            raw["living_window"]
+                .as_object_mut()
+                .unwrap()
+                .remove("strip_motion");
+            migrate_value(&mut raw);
+            assert_eq!(
+                raw["strip"]["effect"],
+                if lw_on { "scene" } else { "solid" }
+            );
+        }
     }
 
     #[test]

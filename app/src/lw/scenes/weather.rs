@@ -12,6 +12,7 @@ use crate::lw::gfx::font::{
 use crate::lw::m;
 use crate::lw::world::Sky;
 use crate::lw::world::{wnorm, world_frame, Tod, WorldCtx, WorldIn, WorldOpts, WorldState, Wx};
+use crate::lw::MotionHint;
 
 /// Inputs of the weather scene (REF `c.s`).
 #[derive(Clone, Default)]
@@ -215,6 +216,23 @@ impl crate::lw::world::World for After {
     }
 }
 
+/// Worlds in space or under water: strip effect `motion` adds no weather there.
+const NO_SKY: [&str; 13] = [
+    "orbit",
+    "reef",
+    "aquarium",
+    "asteroidbelt",
+    "cometpass",
+    "icemoon",
+    "marsoutpost",
+    "moonbase",
+    "nebuladrift",
+    "pulsar",
+    "ringplains",
+    "stationdock",
+    "twinsuns",
+];
+
 /// Longest wait for a world that is still being built before it is mounted anyway.
 const HANDOVER_S: f64 = 3.0;
 
@@ -253,6 +271,21 @@ impl Weather {
             st,
             drawn: false,
             next: None,
+        }
+    }
+    /// The weather the mounted world draws.
+    pub fn motion_hint(&self) -> MotionHint {
+        let o = self.st.opts(&opts_in(&self.ctx.world));
+        // A five-state world draws `wx`, whatever sky the sender named.
+        let sky = if self.st.world.all_skies() {
+            o.sky
+        } else {
+            Sky::from_wx(o.wx, o.wind)
+        };
+        MotionHint {
+            sky: (!NO_SKY.contains(&self.id)).then_some(sky),
+            wind: o.wind as f32,
+            tod: o.tod,
         }
     }
     /// The running event of the mounted world.
@@ -424,6 +457,24 @@ mod tests {
     use crate::lw::gfx::canvas::{H, W};
     use crate::lw::rng::Seq;
     use crate::lw::world::WORLD_IDS;
+
+    #[test]
+    fn motion_hint_follows_the_world() {
+        for id in NO_SKY {
+            assert!(WORLD_IDS.contains(&id), "{id}");
+            let w = Weather::new(WeatherCtx {
+                world_id: id,
+                ..WeatherCtx::default()
+            });
+            assert_eq!(w.motion_hint().sky, None, "{id}");
+        }
+        let mut w = Weather::new(WeatherCtx {
+            world_id: "lakeside",
+            ..WeatherCtx::default()
+        });
+        w.ctx.world.wx = Some(Wx::Snow);
+        assert_eq!(w.motion_hint().sky, Some(Sky::Snow));
+    }
 
     fn lit(cv: &Canvas, c: Rgb) -> usize {
         let mut n = 0;

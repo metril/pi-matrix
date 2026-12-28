@@ -53,7 +53,7 @@ pub const MAX_TEXT_CHARS: usize = 200;
 /// Serialized `type` tags of `Content`, in declaration order (checked by a unit test).
 pub const CONTENT_TYPES: [&str; 6] = ["blank", "solid", "text", "test_pattern", "page", "playlist"];
 /// Serialized names of `StripEffect`, in declaration order (checked by a unit test).
-pub const STRIP_EFFECTS: [&str; 4] = ["solid", "rainbow", "breathe", "scene"];
+pub const STRIP_EFFECTS: [&str; 5] = ["solid", "rainbow", "breathe", "scene", "motion"];
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -224,6 +224,9 @@ pub enum StripEffect {
     /// Follows the display: Living Window scenes drive it, any other content is sampled from
     /// the bottom of the panel. Dark while the panel is off.
     Scene,
+    /// Like `scene`, but the bar also moves with the picture and the weather. Works with or
+    /// without Living Window.
+    Motion,
 }
 
 /// Which band of the panel the `scene` strip samples.
@@ -265,6 +268,8 @@ pub struct StripSettings {
     pub saturation: f32,
     /// Smoothing time constant in ms, 0-2000 (0 = off).
     pub smoothing_ms: u32,
+    /// Strength of the movement in effect `motion`, 0-100 (0 = colour only).
+    pub motion_intensity: u8,
 }
 
 impl Default for StripSettings {
@@ -282,6 +287,7 @@ impl Default for StripSettings {
             sample_method: SampleMethod::Vivid,
             saturation: 1.0,
             smoothing_ms: 200,
+            motion_intensity: 75,
         }
     }
 }
@@ -296,6 +302,9 @@ impl Validate for StripSettings {
         }
         if self.smoothing_ms > 2000 {
             return Err(FieldError::new("smoothing_ms", "must be 0-2000"));
+        }
+        if self.motion_intensity > 100 {
+            return Err(FieldError::new("motion_intensity", "must be 0-100"));
         }
         Ok(())
     }
@@ -2563,6 +2572,7 @@ mod name_tests {
                 StripEffect::Rainbow => 1,
                 StripEffect::Breathe => 2,
                 StripEffect::Scene => 3,
+                StripEffect::Motion => 4,
             }
         }
         let rgb = Rgb { r: 0, g: 0, b: 0 };
@@ -2646,11 +2656,23 @@ mod name_tests {
             StripEffect::Rainbow,
             StripEffect::Breathe,
             StripEffect::Scene,
+            StripEffect::Motion,
         ];
         assert_eq!(es.len(), STRIP_EFFECTS.len());
         for e in es {
             assert_eq!(serde_json::to_value(e).unwrap(), STRIP_EFFECTS[e_idx(e)]);
         }
+    }
+
+    #[test]
+    fn motion_intensity_defaults_to_75_and_is_bounded() {
+        let s: StripSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(s.motion_intensity, 75);
+        let bad = StripSettings {
+            motion_intensity: 101,
+            ..s
+        };
+        assert_eq!(bad.validate().unwrap_err().field, "motion_intensity");
     }
 
     #[test]

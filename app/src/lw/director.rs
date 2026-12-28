@@ -695,7 +695,10 @@ impl Director {
         for (d, s) in cells.iter_mut().zip(&strip) {
             *d = *s;
         }
+        let motion =
+            (sel == Sel::Weather && self.strip_rows.is_some()).then(|| self.weather.motion_hint());
         let lw = LwOut {
+            motion,
             strip: Some(cells),
             brightness_scale: scale as f32,
             strip_rows: self.strip_rows,
@@ -1255,6 +1258,20 @@ mod tests {
     }
 
     const AUTO: LwMode = LwMode::Playlist(LwPlaylist::Auto);
+
+    #[test]
+    fn only_the_weather_scene_carries_a_motion_hint() {
+        let t0 = Instant::now();
+        let i = inputs(1, true, None);
+        let mut d = Director::new();
+        let (o, _) = run(&mut d, t0, wall(12, 0), &i, &AUTO);
+        let h = o.motion.expect("weather");
+        assert!(h.sky.is_some());
+        let later = t0 + Duration::from_secs(1);
+        let (o, _) = run(&mut d, later, wall(23, 0), &i, &AUTO);
+        assert_eq!(d.status().scene, "night");
+        assert_eq!(o.motion, None);
+    }
 
     #[test]
     fn night_window_wraps_midnight() {
