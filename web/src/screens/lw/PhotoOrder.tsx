@@ -1,7 +1,7 @@
 import { Button, Group, Toggle } from '../../components/controls';
 import { MediaPicker, Thumb } from '../../components/MediaPicker';
 import { useReorder } from '../../components/Reorder';
-import { IconClose } from '../../icons';
+import { IconClose, IconImage } from '../../icons';
 import { useLibrary } from '../../lib/library';
 import { useLw, type LwSettings } from '../../lib/lw';
 import { removeRow, type Pic } from '../../lib/photoorder';
@@ -26,10 +26,10 @@ export function PhotoOrder({ lw, setLw, unit }: P) {
           return (
             <div key={key} data-key={key} class={`row loopr${x.enabled ? '' : ' off'}${dragging === key ? ' dragging' : ''}`}>
               {grip(key, label)}
-              <span class="pthumb">{mosaic ? <span class="led led-thumb" /> : <Thumb id={x.id!} name={name} />}</span>
+              <span class="pthumb">{mosaic ? <span class="led led-thumb picon"><IconImage size={18} /></span> : <Thumb id={x.id!} name={name} />}</span>
               <span class="lbl">
                 <span class="hl">{name}</span>
-                <span class="sec">{mosaic ? 'Newest photo from Mosaic' : 'Device photo'}</span>
+                <span class="sec">{mosaic ? 'Current photo' : 'Device photo'}</span>
               </span>
               <button type="button" class="iconbtn" aria-label={`Remove ${label}`} title="Remove" disabled={mosaic && items.length === 1} onClick={() => edit(removeRow(values(), x), true)}><IconClose /></button>
               <Toggle label={label} checked={x.enabled} onChange={(enabled) => edit(values().map((v) => (v === x ? { ...v, enabled } : v)), true)} />
