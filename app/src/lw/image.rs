@@ -14,10 +14,10 @@ use crate::models::{
 };
 use image::{ImageFormat, ImageReader};
 use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Instant;
 
 pub const ART: usize = 56;
@@ -1038,6 +1038,23 @@ pub fn process_gallery(bytes: &[u8], o: LwGallery) -> Result<Option<Photo>, Stri
     )))
 }
 
+/// A held photo treated again under `o`.
+fn retreated(src: &GalSrc, o: LwGallery) -> Option<Photo> {
+    let mut oo = o;
+    if oo.portrait == LwPortrait::Skip {
+        oo.portrait = LwPortrait::CropFit;
+    }
+    let f = gallery_src_for(&src.orig, &oo)?;
+    let img = Arc::new(treat_src(&f, o));
+    Some((
+        img,
+        Arc::new(GalSrc {
+            f,
+            orig: src.orig.clone(),
+        }),
+    ))
+}
+
 /// Identifies the treatment options (what changes the pixels); equal options, equal key.
 fn treat_key(o: &LwGallery) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -1094,10 +1111,60 @@ struct Entry {
 type Src = Option<Arc<GalSrc>>;
 type Cached = (Key, Arc<Indexed>, Src);
 
+/// A device photo held for the Gallery.
+struct Dev {
+    id: String,
+    rev: u64,
+    img: Arc<Indexed>,
+    src: Arc<GalSrc>,
+}
+
+/// What the Gallery scene is showing.
+#[derive(Default)]
+enum Shown {
+    /// The gallery slot (Mosaic, or an upload to it).
+    #[default]
+    Mosaic,
+    Device(Arc<Dev>),
+    Nothing,
+}
+
+/// A row of the Gallery photo order, as far as the store cares.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum GalRow<'a> {
+    Mosaic,
+    Device(&'a str),
+}
+
+/// Device photos: the one showing and the one prepared next.
+#[derive(Default)]
+struct Gal {
+    shown: Shown,
+    next: Option<Arc<Dev>>,
+    /// Asked of the worker, not yet done.
+    pending: Option<String>,
+    /// Files that could not be read or decoded.
+    failed: HashSet<String>,
+}
+
+impl Gal {
+    fn held(&self, id: &str) -> Option<&Arc<Dev>> {
+        let shown = match &self.shown {
+            Shown::Device(d) => Some(d),
+            _ => None,
+        };
+        shown.into_iter().chain(&self.next).find(|d| d.id == id)
+    }
+}
+
+/// Reads a media file; runs on the image worker only.
+pub type Loader = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
+
 #[derive(Default)]
 struct Inner {
     slots: [Option<Entry>; 3],
     lru: VecDeque<Cached>,
+    gal: Gal,
 }
 
 /// Treated images by slot plus an LRU of treatments. RAM only.
@@ -1114,6 +1181,9 @@ pub struct ImageStore {
     retreating: Mutex<()>,
     /// Mosaic's own settings have Ken Burns on.
     mosaic_kb: AtomicBool,
+    loader: Mutex<Option<Loader>>,
+    /// The running worker's queue.
+    jobs: Mutex<Weak<JobQueue>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1258,11 +1328,16 @@ impl ImageStore {
         }
     }
 
-    /// Re-treats the held gallery photo under the current options (same revision and age),
+    /// Re-treats the held gallery photos under the current options (same revision and age),
     /// re-cropping from the kept decode.
     pub fn retreat_gallery(&self) {
         // One at a time, each reading the options after it gets the lock: the last settings win.
         let _one = lock(&self.retreating);
+        self.retreat_slot();
+        self.retreat_devices();
+    }
+
+    fn retreat_slot(&self) {
         let (epoch, src, o) = {
             let g = lock(&self.inner);
             let Some(src) = g.slots[Slot::Gallery.idx()]
@@ -1273,18 +1348,9 @@ impl ImageStore {
             };
             (self.epoch.load(Ordering::Relaxed), src, self.gallery_opts())
         };
-        let mut oo = o;
-        if oo.portrait == LwPortrait::Skip {
-            oo.portrait = LwPortrait::CropFit;
-        }
-        let Some(f) = gallery_src_for(&src.orig, &oo) else {
+        let Some((img, new)) = retreated(&src, o) else {
             return;
         };
-        let img = Arc::new(treat_src(&f, o));
-        let new = Arc::new(GalSrc {
-            f,
-            orig: src.orig.clone(),
-        });
         let mut g = lock(&self.inner);
         if epoch != self.epoch.load(Ordering::Relaxed) {
             return;
@@ -1296,6 +1362,200 @@ impl ImageStore {
                 self.ver.fetch_add(1, Ordering::Relaxed);
             }
         }
+    }
+
+    fn retreat_devices(&self) {
+        let held: Vec<Arc<Dev>> = {
+            let g = lock(&self.inner);
+            let shown = match &g.gal.shown {
+                Shown::Device(d) => Some(d),
+                _ => None,
+            };
+            let next = g
+                .gal
+                .next
+                .as_ref()
+                .filter(|n| !shown.is_some_and(|s| Arc::ptr_eq(s, n)));
+            shown.into_iter().chain(next).cloned().collect()
+        };
+        for old in held {
+            let Some((img, src)) = retreated(&old.src, self.gallery_opts()) else {
+                continue;
+            };
+            let new = Arc::new(Dev {
+                id: old.id.clone(),
+                rev: old.rev,
+                img,
+                src,
+            });
+            let mut g = lock(&self.inner);
+            let gal = &mut g.gal;
+            if matches!(&gal.shown, Shown::Device(d) if Arc::ptr_eq(d, &old)) {
+                gal.shown = Shown::Device(new.clone());
+            }
+            if gal.next.as_ref().is_some_and(|d| Arc::ptr_eq(d, &old)) {
+                gal.next = Some(new);
+            }
+            self.ver.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_device_loader(&self, f: Loader) {
+        *lock(&self.loader) = Some(f);
+    }
+
+    /// A worker started: anything asked of an earlier one is forgotten.
+    fn attach(&self, q: &Arc<JobQueue>) {
+        lock(&self.inner).gal.pending = None;
+        *lock(&self.jobs) = Arc::downgrade(q);
+    }
+
+    /// Asks the worker to prepare a device photo, unless it is held, asked for or unreadable.
+    /// Never blocks on IO or a decode.
+    pub fn want_device(&self, id: &str) {
+        {
+            let mut g = lock(&self.inner);
+            let gal = &mut g.gal;
+            if gal.held(id).is_some()
+                || gal.failed.contains(id)
+                || gal.pending.as_deref() == Some(id)
+            {
+                return;
+            }
+            gal.pending = Some(id.into());
+        }
+        if let Some(q) = lock(&self.jobs).upgrade() {
+            q.push_device(id);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn pending_device(&self) -> Option<String> {
+        lock(&self.inner).gal.pending.clone()
+    }
+
+    /// Treats a device file as the next photo (worker thread); `None` = it could not be read.
+    pub fn prepare_device(&self, id: &str, bytes: Option<Vec<u8>>) {
+        let epoch = self.epoch();
+        loop {
+            let o = self.gallery_opts();
+            let mut oo = o;
+            // A photo the user picked is shown whatever its shape.
+            if oo.portrait == LwPortrait::Skip {
+                oo.portrait = LwPortrait::CropFit;
+            }
+            let r = bytes
+                .as_deref()
+                .ok_or_else(|| "unreadable".to_string())
+                .and_then(|b| process_gallery(b, oo)?.ok_or_else(|| "skipped".into()));
+            // Held across the check and the install, so a re-treat cannot fall between them.
+            let _one = lock(&self.retreating);
+            if treat_key(&o) != treat_key(&self.gallery_opts()) {
+                continue;
+            }
+            match r {
+                Ok(p) => self.install_device_at(epoch, id, p),
+                Err(e) => {
+                    eprintln!("lw gallery photo {id}: {e}");
+                    let mut g = lock(&self.inner);
+                    if epoch == self.epoch.load(Ordering::Relaxed) {
+                        g.gal.pending.take_if(|p| p == id);
+                        g.gal.failed.insert(id.into());
+                        self.ver.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            return;
+        }
+    }
+
+    fn install_device_at(&self, epoch: u64, id: &str, photo: Photo) {
+        let dev = Arc::new(Dev {
+            id: id.into(),
+            rev: self.next_rev(),
+            img: photo.0,
+            src: photo.1,
+        });
+        let mut g = lock(&self.inner);
+        if epoch != self.epoch.load(Ordering::Relaxed) {
+            return;
+        }
+        g.gal.pending.take_if(|p| p == id);
+        g.gal.next = Some(dev);
+        self.ver.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Holds a treated device photo as the next one.
+    pub fn install_device(&self, id: &str, photo: Photo) {
+        self.install_device_at(self.epoch(), id, photo);
+    }
+
+    pub fn device_ready(&self, id: &str) -> bool {
+        lock(&self.inner).gal.held(id).is_some()
+    }
+
+    pub fn device_failed(&self, id: &str) -> bool {
+        lock(&self.inner).gal.failed.contains(id)
+    }
+
+    /// Puts a row on the Gallery; a device photo that is not held shows nothing.
+    pub fn gallery_show(&self, row: Option<GalRow>) {
+        let mut g = lock(&self.inner);
+        let new = match (row, &g.gal.shown) {
+            (Some(GalRow::Mosaic), Shown::Mosaic) | (None, Shown::Nothing) => return,
+            (Some(GalRow::Device(id)), Shown::Device(d)) if d.id == id => return,
+            (Some(GalRow::Mosaic), _) => Shown::Mosaic,
+            (Some(GalRow::Device(id)), _) => g
+                .gal
+                .held(id)
+                .map_or(Shown::Nothing, |d| Shown::Device(d.clone())),
+            (None, _) => Shown::Nothing,
+        };
+        g.gal.shown = new;
+        self.ver.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The row on the Gallery: `Some(None)` is Mosaic, `Some(Some(id))` a device photo.
+    pub fn shown_row(&self) -> Option<Option<String>> {
+        match &lock(&self.inner).gal.shown {
+            Shown::Mosaic => Some(None),
+            Shown::Device(d) => Some(Some(d.id.clone())),
+            Shown::Nothing => None,
+        }
+    }
+
+    /// The Gallery's photo: revision, image and age in seconds (device photos do not age).
+    pub fn gallery_shown(&self) -> Option<(u64, Arc<Indexed>, u64)> {
+        let g = lock(&self.inner);
+        match &g.gal.shown {
+            Shown::Mosaic => g.slots[Slot::Gallery.idx()]
+                .as_ref()
+                .map(|e| (e.rev, e.img.clone(), e.at.elapsed().as_secs())),
+            Shown::Device(d) => Some((d.rev, d.img.clone(), 0)),
+            Shown::Nothing => None,
+        }
+    }
+
+    /// Drops a device photo (deleted from the library).
+    pub fn forget_device(&self, id: &str) {
+        self.forget(|x| x == id);
+    }
+
+    /// Drops every device photo (the library was replaced).
+    pub fn forget_devices(&self) {
+        self.forget(|_| true);
+    }
+
+    fn forget(&self, gone: impl Fn(&str) -> bool) {
+        let mut g = lock(&self.inner);
+        let gal = &mut g.gal;
+        if matches!(&gal.shown, Shown::Device(d) if gone(&d.id)) {
+            gal.shown = Shown::Nothing;
+        }
+        gal.next.take_if(|d| gone(&d.id));
+        gal.pending.take_if(|p| gone(p));
+        gal.failed.retain(|x| !gone(x));
+        self.ver.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The current epoch (changes on `clear`); a client captures it when it starts.
@@ -1324,9 +1584,14 @@ impl ImageStore {
 
 type Job = Option<(u64, Vec<u8>)>;
 
-/// Pending job per slot, and the stop flag.
+/// Pending job per slot, the stop flag, and the device photo wanted.
 #[derive(Default)]
-struct Queue(Vec<Job>, bool);
+struct Queue(Vec<Job>, bool, Option<String>);
+
+enum Work {
+    Upload(Slot, u64, Vec<u8>),
+    Device(String),
+}
 
 /// Pending uploads: one per slot, a newer one replaces the queued one.
 #[derive(Default)]
@@ -1345,8 +1610,14 @@ impl JobQueue {
         self.cv.notify_one();
     }
 
-    /// The next job, waiting for one; `None` once stopped.
-    pub fn pop(&self) -> Option<(Slot, u64, Vec<u8>)> {
+    /// A newer request replaces the queued one.
+    fn push_device(&self, id: &str) {
+        lock(&self.q).2 = Some(id.into());
+        self.cv.notify_one();
+    }
+
+    /// The next job (uploads first), waiting for one; `None` once stopped.
+    fn pop(&self) -> Option<Work> {
         let mut g = lock(&self.q);
         loop {
             if g.1 {
@@ -1354,8 +1625,11 @@ impl JobQueue {
             }
             for s in Slot::ALL {
                 if let Some((rev, b)) = g.0.get_mut(s.idx()).and_then(Option::take) {
-                    return Some((s, rev, b));
+                    return Some(Work::Upload(s, rev, b));
                 }
+            }
+            if let Some(id) = g.2.take() {
+                return Some(Work::Device(id));
             }
             g = self.cv.wait(g).unwrap_or_else(PoisonError::into_inner);
         }
@@ -1385,19 +1659,27 @@ pub fn nice_thread() {
 impl Pipeline {
     pub fn start(store: Arc<ImageStore>) -> Pipeline {
         let jobs = Arc::new(JobQueue::default());
+        store.attach(&jobs);
         let (j, s) = (jobs.clone(), store.clone());
         let spawned = std::thread::Builder::new()
             .name("lw-image".into())
             .spawn(move || {
                 nice_thread();
-                while let Some((slot, rev, bytes)) = j.pop() {
+                while let Some(work) = j.pop() {
                     // A panic in a decoder must not end the worker.
-                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        s.ingest(slot, rev, &bytes)
-                    })) {
-                        Ok(Ok(())) => {}
-                        Ok(Err(e)) => eprintln!("lw image {}: {e}", slot.name()),
-                        Err(_) => eprintln!("lw image {}: decoder panicked", slot.name()),
+                    let run = std::panic::AssertUnwindSafe(|| match work {
+                        Work::Upload(slot, rev, bytes) => {
+                            if let Err(e) = s.ingest(slot, rev, &bytes) {
+                                eprintln!("lw image {}: {e}", slot.name());
+                            }
+                        }
+                        Work::Device(id) => {
+                            let load = lock(&s.loader).clone();
+                            s.prepare_device(&id, load.and_then(|f| f(&id)));
+                        }
+                    });
+                    if std::panic::catch_unwind(run).is_err() {
+                        eprintln!("lw image: decoder panicked");
                     }
                 }
             });
@@ -1434,6 +1716,75 @@ mod tests {
         img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
             .unwrap();
         out
+    }
+
+    #[test]
+    fn device_photos_sit_beside_the_mosaic_slot() {
+        let st = ImageStore::default();
+        st.ingest(Slot::Gallery, st.next_rev(), &gradient_png(200, 100))
+            .unwrap();
+        let mosaic = st.gallery_shown().unwrap();
+        st.want_device("a");
+        assert_eq!(st.pending_device().as_deref(), Some("a"));
+        st.prepare_device("a", Some(gradient_png(100, 200)));
+        assert!(st.device_ready("a") && st.pending_device().is_none());
+        // Preparing changes nothing on screen.
+        assert_eq!(st.gallery_shown().unwrap().0, mosaic.0);
+        st.gallery_show(Some(GalRow::Device("a")));
+        let a = st.gallery_shown().unwrap();
+        assert!(a.0 != mosaic.0 && a.2 == 0);
+        assert_eq!(st.shown_row(), Some(Some("a".into())));
+        // Neither a new Mosaic photo nor the next device photo replaces the one showing.
+        st.ingest(Slot::Gallery, st.next_rev(), &gradient_png(300, 100))
+            .unwrap();
+        st.prepare_device("b", Some(gradient_png(64, 32)));
+        assert_eq!(st.gallery_shown().unwrap().0, a.0);
+        assert!(st.device_ready("a") && st.device_ready("b"));
+        // Unreadable and undecodable files are marked, not retried.
+        st.prepare_device("c", None);
+        st.prepare_device("d", Some(b"junk".to_vec()));
+        for id in ["c", "d"] {
+            assert!(st.device_failed(id) && !st.device_ready(id), "{id}");
+            st.want_device(id);
+            assert_eq!(st.pending_device(), None);
+        }
+        st.forget_device("a");
+        assert!(!st.device_ready("a"));
+        assert_eq!(st.shown_row(), None);
+        assert!(st.gallery_shown().is_none());
+        st.clear();
+        assert!(!st.device_ready("b") && !st.device_failed("c"));
+    }
+
+    #[test]
+    fn device_photo_is_retreated_with_the_look() {
+        let st = ImageStore::default();
+        st.prepare_device("a", Some(gradient_png(200, 100)));
+        st.gallery_show(Some(GalRow::Device("a")));
+        let (rev, img, _) = st.gallery_shown().unwrap();
+        assert!(st.set_gallery_opts(LwGallery {
+            brightness: 0.2,
+            ..LwGallery::default()
+        }));
+        st.retreat_gallery();
+        let (rev2, img2, _) = st.gallery_shown().unwrap();
+        assert!(rev2 == rev && img2 != img);
+    }
+
+    #[test]
+    fn the_worker_reads_and_prepares_a_wanted_photo() {
+        let st = Arc::new(ImageStore::default());
+        st.set_device_loader(Arc::new(|id| (id == "a").then(|| gradient_png(64, 32))));
+        let _pl = Pipeline::start(st.clone());
+        for (id, ok) in [("a", true), ("gone", false)] {
+            st.want_device(id);
+            let t0 = Instant::now();
+            while !st.device_ready(id) && !st.device_failed(id) {
+                assert!(t0.elapsed() < std::time::Duration::from_secs(10), "{id}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(st.device_ready(id), ok);
+        }
     }
 
     #[test]
@@ -1965,14 +2316,21 @@ mod tests {
         assert!(st.get(Slot::Gallery).is_some());
     }
 
+    fn upload(w: Work) -> (Slot, u64) {
+        match w {
+            Work::Upload(s, r, _) => (s, r),
+            Work::Device(id) => panic!("device {id}"),
+        }
+    }
+
     #[test]
     fn newer_job_supersedes_queued_one() {
         let q = JobQueue::default();
         q.push(Slot::NowPlaying, 1, vec![1]);
         q.push(Slot::Gallery, 2, vec![2]);
         q.push(Slot::NowPlaying, 3, vec![3]);
-        assert_eq!(q.pop().map(|j| (j.0, j.1)), Some((Slot::NowPlaying, 3)));
-        assert_eq!(q.pop().map(|j| (j.0, j.1)), Some((Slot::Gallery, 2)));
+        assert_eq!(q.pop().map(upload), Some((Slot::NowPlaying, 3)));
+        assert_eq!(q.pop().map(upload), Some((Slot::Gallery, 2)));
         q.stop();
         assert!(q.pop().is_none());
     }

@@ -249,7 +249,7 @@ impl Modify for Security {
         crate::lw::time::TimeSource, crate::lw::time::TimeState,
         crate::models::LwPtp, crate::models::LwPtpTransport, crate::lw::ptp::PtpStatus, crate::lw::ptp::PtpState,
         crate::state::LwControlReq, crate::state::LwControlAck,
-        lw::LwRev, lw::LwImageAck, lw::LwMosaicView, crate::models::LwMosaic, crate::models::LwGallery, crate::models::LwLook, lw::LwLookInfo, crate::models::LwPalette, crate::models::LwDither, crate::models::LwPortrait, crate::models::LwLandscape, crate::models::LwBarFill, crate::models::LwFocus, crate::models::LwCropAspect, crate::models::LwMotion, crate::models::LwImages, lw::LwImageInfo, lw::LwImagesView, crate::lw::data::LwMedia, lw::LwStateView, lw::LwCatalog, lw::LwWorldInfo, lw::LwCardInfo, lw::LwPlaylistInfo
+        lw::LwRev, lw::LwImageAck, lw::LwMosaicView, crate::models::LwMosaic, crate::models::LwGallery, crate::models::LwGalleryRow, crate::models::LwGalleryKind, crate::models::LwLook, lw::LwLookInfo, crate::models::LwPalette, crate::models::LwDither, crate::models::LwPortrait, crate::models::LwLandscape, crate::models::LwBarFill, crate::models::LwFocus, crate::models::LwCropAspect, crate::models::LwMotion, crate::models::LwImages, lw::LwImageInfo, lw::LwImagesView, crate::lw::data::LwMedia, lw::LwStateView, lw::LwCatalog, lw::LwWorldInfo, lw::LwCardInfo, lw::LwPlaylistInfo
     )),
     modifiers(&Security),
     servers((url = "/api/v1"))

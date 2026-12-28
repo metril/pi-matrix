@@ -8,7 +8,7 @@ use crate::lw::data::LwData;
 use crate::lw::gfx::canvas::Canvas;
 use crate::lw::gfx::color::Rgb;
 use crate::lw::gfx::tween::tri;
-use crate::lw::image::{Indexed, Slot, GAL_H, GAL_W};
+use crate::lw::image::{Indexed, GAL_H, GAL_W};
 use crate::lw::m;
 use crate::models::LwMotion;
 use std::sync::Arc;
@@ -50,13 +50,12 @@ impl Default for Motion {
 }
 
 impl GalleryView {
-    /// The gallery slot, while it holds a fresh 136x68 image.
+    /// The photo on the Gallery (the slot or a device photo), while it is a fresh 136x68 image.
     pub fn from_data(d: &LwData) -> Option<Self> {
-        let info = d.images.0.info(Slot::Gallery)?;
-        if Duration::from_secs(info.age_s) > FRESH {
+        let (_, img, age_s) = d.images.0.gallery_shown()?;
+        if Duration::from_secs(age_s) > FRESH {
             return None;
         }
-        let (_, img) = d.images.0.get(Slot::Gallery)?;
         let o = d.images.0.gallery_opts();
         let drift = match o.motion {
             LwMotion::Off => false,

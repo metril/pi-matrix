@@ -313,6 +313,10 @@ pub(crate) fn with_defaults(s: &LwSettings) -> serde_json::Value {
             serde_json::to_value(&s.home_loop).unwrap_or_default(),
         );
         o.insert(
+            "gallery_order".into(),
+            serde_json::to_value(&s.gallery_order).unwrap_or_default(),
+        );
+        o.insert(
             "floor".into(),
             serde_json::to_value(s.floor).unwrap_or_default(),
         );

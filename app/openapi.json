@@ -5472,6 +5472,36 @@
           }
         }
       },
+      "LwGalleryKind": {
+        "type": "string",
+        "enum": [
+          "mosaic",
+          "media"
+        ]
+      },
+      "LwGalleryRow": {
+        "type": "object",
+        "description": "One row of the Gallery photo order.",
+        "required": [
+          "kind",
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Media id (`kind: media` only)."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LwGalleryKind"
+          }
+        }
+      },
       "LwGarage": {
         "type": "object",
         "properties": {
@@ -6403,6 +6433,19 @@
               "tone_map": "mantiuk_simple",
               "warmth": 0.0
             }
+          },
+          "gallery_order": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LwGalleryRow"
+            },
+            "description": "What the Gallery scene shows, one row per turn. Empty means one Mosaic row. Omitted from\nsettings.json while default.",
+            "default": [
+              {
+                "enabled": true,
+                "kind": "mosaic"
+              }
+            ]
           },
           "home_loop": {
             "type": "array",

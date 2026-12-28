@@ -669,6 +669,10 @@ impl Director {
         }
         self.sched.alm_ok = alm_ok;
         self.sched.t = self.t;
+        self.sched.held = match &self.over {
+            Some((s, until)) if now < *until => Some(*s == Sel::Data("gallery")),
+            _ => matches!(mode, LwMode::TestCard { until, .. } if now < *until).then_some(false),
+        };
         let plan = self.sched.tick(now, &wall, inputs, mode);
         let mut sel = self.choose(now, mode, &plan);
         // A `show` or test card restarts the loop every frame; the world is picked when it ends.
@@ -890,7 +894,7 @@ impl Director {
                 // The revision and the held image's identity (a re-treat keeps the revision).
                 d.images
                     .0
-                    .get(Slot::Gallery)
+                    .gallery_shown()
                     .map(|g| (g.0, std::sync::Arc::as_ptr(&g.1) as usize)),
                 d.images.0.gallery_opts(),
                 d.images.0.mosaic_kb()
@@ -950,8 +954,8 @@ impl Director {
             }
             "gallery" => {
                 let mut v = GalleryView::from_data(d)?;
-                // The resolve-in plays once per newly installed photo, never on a timer.
-                let rev = d.images.0.get(Slot::Gallery).map_or(0, |g| g.0);
+                // The resolve-in plays once per change of photo, never on a timer.
+                let rev = d.images.0.gallery_shown().map_or(0, |g| g.0);
                 v.mo.resolve = rev != self.gal_rev.swap(rev, std::sync::atomic::Ordering::Relaxed);
                 SceneInput::Gallery(v)
             }
