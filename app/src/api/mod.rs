@@ -209,7 +209,7 @@ impl Modify for Security {
         routes::put_panel, routes::put_strip, routes::get_fan, routes::put_fan, routes::put_power, routes::get_telemetry, routes::put_telemetry, routes::get_network_settings, routes::put_network_settings,
         events::events, routes::licenses, routes::reboot, routes::shutdown, update::get_update, update::post_update, update::post_update_check, update::put_update,
         setup::post_setup, setup::put_ssh_key, setup::delete_ssh_key,
-        setup::get_ssh_key, setup::get_network,
+        setup::get_ssh_key, setup::get_network, setup::put_network_primary,
         tls::get_tls, tls::put_tls, tls::delete_tls, tls::get_tls_certificate,
         library::list_pages, library::get_page, library::put_page, library::patch_page_data, library::delete_page,
         library::list_playlists, library::put_playlist, library::delete_playlist,
@@ -409,6 +409,7 @@ pub fn router_parts(state: Arc<AppState>, cfg: ApiConfig, tls_port: u16) -> Part
                 .delete(setup::delete_ssh_key),
         )
         .route("/system/network", get(setup::get_network))
+        .route("/system/network/primary", put(setup::put_network_primary))
         .route(
             "/system/tls",
             get(tls::get_tls)

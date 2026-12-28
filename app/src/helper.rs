@@ -4,7 +4,7 @@
 //! argv shapes the app uses onto `Req` verbs; `pi-matrix-helper` (root) re-validates every
 //! verb and runs only fixed commands with fixed binaries. There is no arbitrary argv.
 
-use crate::system::{valid_hostname, OsPaths, SystemOps};
+use crate::system::{valid_hostname, NetPriority, OsPaths, Primary, SystemOps};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -105,6 +105,11 @@ pub enum Req {
     ChronySources {
         content: Option<String>,
     },
+    /// Primary connection and internet check (NetworkManager drop-in). Since OS 0.7.6.
+    NetworkPriority {
+        primary: Primary,
+        internet_check: bool,
+    },
     /// `ptp4l.conf`, `ptp.env` or `chrony.env` in the run dir.
     RunFile {
         name: String,
@@ -162,6 +167,7 @@ fn nmcli_ok(a: &[String]) -> bool {
         ["-t", "-f", "DEVICE,TYPE,STATE", "device", "status"]
         | ["-t", "-f", "ACTIVE,SSID,SIGNAL", "device", "wifi", "list", "--rescan", "no"] => true,
         ["-g", "IP4.ADDRESS", "device", "show", d] => dev_ok(d),
+        ["-g", "802-11-wireless.ssid", "connection", "show", n] => conn_ok(n),
         ["--wait", "30", "connection", "add", "type", "wifi", "con-name", n, "ifname", "wlan0", "ssid", s, "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", p, "connection.autoconnect-priority", "10"] => {
             conn_ok(n) && ssid_ok(s) && psk_ok(p)
         }
@@ -241,6 +247,7 @@ impl Req {
             Req::Nmcli { args } => nmcli_ok(args),
             Req::OsUpdate { url } => valid_os_url(url),
             Req::RaucStatus | Req::ChronyReload | Req::SshKeysRead => true,
+            Req::NetworkPriority { .. } => true,
             Req::Pmc { .. } => true,
             Req::State { file, content } => match file.as_str() {
                 "country" => {
@@ -364,6 +371,18 @@ pub fn run_local(r: &Req, p: &OsPaths, deadline: Duration) -> Result<String, Str
                 let _ = crate::system::CommandOps
                     .output_deadline(&["chronyc", "reload", "sources"], Duration::from_secs(10));
             }
+        }
+        Req::NetworkPriority {
+            primary,
+            internet_check,
+        } => {
+            let n = NetPriority {
+                primary: *primary,
+                internet_check: *internet_check,
+            };
+            crate::system::apply_priority(&n, p, &|a| {
+                crate::system::CommandOps.output_deadline(a, Duration::from_secs(20))
+            })?;
         }
         Req::RunFile { name, content } => {
             std::fs::create_dir_all(&p.run_pim).map_err(|e| io_err("run dir", e))?;
@@ -531,7 +550,11 @@ impl SystemOps for HelperOps {
         self.argv(argv, d)
     }
     fn privileged(&self, r: &Req, _p: &OsPaths) -> Result<String, String> {
-        self.call(r.clone(), Duration::from_secs(30))
+        let d = match r {
+            Req::NetworkPriority { .. } => Duration::from_secs(90),
+            _ => Duration::from_secs(30),
+        };
+        self.call(r.clone(), d)
     }
     fn run_file(&self, _dir: &Path, name: &str, content: &str) -> Result<(), String> {
         self.call(
@@ -586,6 +609,50 @@ mod tests {
         ] {
             let ok = Req::from_argv(argv).and_then(|r| r.validate(&p));
             assert!(ok.is_err(), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn network_priority_takes_only_fixed_values() {
+        let p = paths(Path::new("/nonexistent"));
+        let ok = r#"{"verb":"network_priority","primary":"wifi","internet_check":true}"#;
+        serde_json::from_str::<Req>(ok)
+            .unwrap()
+            .validate(&p)
+            .unwrap();
+        for bad in [
+            r#"{"verb":"network_priority","primary":"wifi\n[main]","internet_check":true}"#,
+            r#"{"verb":"network_priority","primary":"wifi","internet_check":"http://x"}"#,
+            r#"{"verb":"network_priority","primary":"wifi","internet_check":true,"uri":"x"}"#,
+        ] {
+            assert!(serde_json::from_str::<Req>(bad).is_err(), "{bad}");
+        }
+        let ssid = |n: &str| {
+            Req::from_argv(&[
+                "nmcli",
+                "-g",
+                "802-11-wireless.ssid",
+                "connection",
+                "show",
+                n,
+            ])
+            .and_then(|r| r.validate(&p))
+        };
+        ssid("wifi").unwrap();
+        assert!(ssid("Wired connection 1").is_err());
+        // The app cannot reconfigure devices through the nmcli passthrough.
+        for argv in [
+            &["nmcli", "general", "reload", "conf"][..],
+            &[
+                "nmcli",
+                "device",
+                "modify",
+                "eth0",
+                "ipv4.route-metric",
+                "1",
+            ],
+        ] {
+            assert!(Req::from_argv(argv).and_then(|r| r.validate(&p)).is_err());
         }
     }
 

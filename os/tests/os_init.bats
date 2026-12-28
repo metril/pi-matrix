@@ -57,3 +57,20 @@ up() { bash -c '. "$1"; has_uplink' _ "$LIB/lib.sh"; }
   STUB_IP4=$BATS_TEST_TMPDIR/v4 STUB_NMCLI=$BATS_TEST_TMPDIR/nm run up
   [ "$status" -eq 0 ]
 }
+
+@test "connection_priority_reaches_networkmanager" {
+  conf=$PIM_ROOT/run/NetworkManager/conf.d/50-pi-matrix-primary.conf
+  init
+  [ "$status" -eq 0 ]
+  [ ! -e "$conf" ]
+  printf '# pi-matrix: primary=wifi internet_check=false\n' >"$PIM_ROOT/var/lib/pi-matrix-os/nm-primary.conf"
+  init
+  [ "$status" -eq 0 ]
+  cmp "$conf" "$PIM_ROOT/var/lib/pi-matrix-os/nm-primary.conf"
+}
+
+@test "penalised_routes_are_still_an_uplink" {
+  printf 'default via 192.0.2.1 dev eth0 metric 20100\ndefault via 198.51.100.1 dev wlan0 metric 20600\n' >"$BATS_TEST_TMPDIR/v4"
+  STUB_IP4=$BATS_TEST_TMPDIR/v4 run up
+  [ "$status" -eq 0 ]
+}

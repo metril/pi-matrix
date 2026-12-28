@@ -17,6 +17,14 @@ if [ -d "$PIM_ROOT/data/app" ]; then
   chmod 0755 "$PIM_ROOT/data/app" 2>/dev/null || true
 fi
 
+# Primary connection and internet check set in the app (the helper writes it): /etc is read-only,
+# so NetworkManager reads it from /run.
+if [ -f "$state/nm-primary.conf" ]; then
+  nm=$PIM_ROOT/run/NetworkManager/conf.d
+  mkdir -p "$nm" && cp "$state/nm-primary.conf" "$nm/50-pi-matrix-primary.conf" ||
+    echo "os-init: connection priority not applied" >&2
+fi
+
 name=
 [ -r "$state/hostname" ] && name=$(tr -d '[:space:]' <"$state/hostname")
 [ -n "$name" ] || name=$(default_hostname)

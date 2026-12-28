@@ -664,6 +664,44 @@ async fn ssh_and_network_need_token() {
 }
 
 #[tokio::test]
+async fn network_primary_put() {
+    let s = start().await;
+    std::fs::write(&s.os.os_release, "VERSION_ID=0.7.6\n").unwrap();
+    let url = s.url("/system/network/primary");
+    let body = serde_json::json!({ "primary": "wifi", "internet_check": true });
+    let r = s.http.put(&url).json(&body).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+    let t = s.token().await;
+    let put = |b: serde_json::Value| s.http.put(&url).bearer_auth(&t).json(&b).send();
+    for bad in [
+        serde_json::json!({ "primary": "usb", "internet_check": true }),
+        serde_json::json!({ "primary": "wifi" }),
+        serde_json::json!({ "primary": "wifi", "internet_check": true, "uri": "http://x" }),
+    ] {
+        assert_eq!(put(bad).await.unwrap().status(), 422);
+    }
+    assert_eq!(put(body.clone()).await.unwrap().status(), 204);
+    let v: serde_json::Value = s
+        .http
+        .get(s.url("/system/network"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["primary"], "wifi");
+    assert_eq!(v["internet_check"], true);
+    assert_eq!(v["can_choose"], true);
+    assert_eq!(v["connections"].as_array().unwrap().len(), 2);
+    std::fs::write(&s.os.os_release, "VERSION_ID=0.7.5\n").unwrap();
+    let r = put(body).await.unwrap();
+    assert_eq!(r.status(), 409);
+    assert!(r.text().await.unwrap().contains("Needs OS 0.7.6"));
+}
+
+#[tokio::test]
 async fn ssh_status_roundtrip() {
     let s = start().await;
     let t = s.token().await;

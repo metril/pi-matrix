@@ -49,6 +49,10 @@ path redirects (302) to `/setup` for captive portal detection.
 
 `PUT`/`DELETE /api/v1/system/ssh-key` (token required) install or remove the SSH authorized keys.
 
+`GET /api/v1/system/network` lists the Ethernet and Wi-Fi connections and which is in use.
+`PUT /api/v1/system/network/primary` (`{"primary":"wifi","internet_check":false}`, token required)
+chooses the primary; it needs OS 0.7.6 (409 before that). See `os/README.md`.
+
 Note: on Ethernet there is no setup mode and the form has no token; `POST /api/v1/setup` then needs
 a bearer token. The setup page itself is served without one. This is accepted for now.
 

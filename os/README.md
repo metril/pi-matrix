@@ -91,6 +91,26 @@ The app ships separately from the OS (no Buildroot build): the image carries a f
   OS release below). OS units from 0.1.x need one manual
   `rauc install https://github.com/metril/pi-matrix/releases/download/os-v0.3.0/pi-matrix-rpi4.raucb` first.
 
+## Network
+
+Ethernet and Wi-Fi stay connected together. The one with the lower default route metric carries
+traffic; the other takes over when it is lost and hands back when it returns. System > Network and
+time chooses the primary (Ethernet by default; metric 100 against 600).
+
+The root helper writes the choice as a NetworkManager drop-in to
+`/var/lib/pi-matrix-os/nm-primary.conf` and `/run/NetworkManager/conf.d/`, reloads NetworkManager
+and runs `nmcli device modify` on the connected devices, so neither connection is taken down (IPv6
+addresses are renewed for a few seconds). `os-init` copies the file back to `/run` at boot. An OS
+rollback to a release before 0.7.6 ignores it (Ethernet first).
+
+"Switch when there's no internet" (off by default) turns on NetworkManager's connectivity check:
+every 60 s each connection fetches `http://nmcheck.gnome.org/check_network_status.txt`, and one
+that fails gets 20000 added to its default route metric.
+
+Each connection has its own address; use `<hostname>.local`. There is no source routing: replies to
+a client outside the unit's subnets leave by the primary, so from another subnet or VLAN only the
+address of the connection in use is sure to work.
+
 ## Tests
 
 ```

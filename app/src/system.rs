@@ -25,6 +25,10 @@ pub struct OsPaths {
     pub app_pub: PathBuf,
     /// Where the app downloads a bundle (`bundle`, `sig`) for the helper to verify and install.
     pub staging: PathBuf,
+    /// NetworkManager's runtime conf.d (the helper writes the connection priority there).
+    pub nm_conf: PathBuf,
+    /// The kernel's route tables.
+    pub proc_net: PathBuf,
 }
 
 impl OsPaths {
@@ -39,6 +43,8 @@ impl OsPaths {
             app: var("PI_MATRIX_APP_DIR", "/data/app"),
             app_pub: var("PI_MATRIX_APP_PUB", "/etc/pi-matrix/app-signing.pub"),
             staging: var("PI_MATRIX_APP_STAGING", "/var/lib/pi-matrix/app-staging"),
+            nm_conf: var("PI_MATRIX_NM_CONF", "/run/NetworkManager/conf.d"),
+            proc_net: "/proc/net".into(),
         }
     }
 }
@@ -67,7 +73,23 @@ pub trait SystemOps: Send + Sync {
 
     /// A privileged file operation. Default: do it in this process (the helper itself, tests).
     fn privileged(&self, r: &crate::helper::Req, p: &OsPaths) -> Result<String, String> {
-        crate::helper::run_local(r, p, std::time::Duration::from_secs(30))
+        match r {
+            // Its commands go through these ops, so a fake never reaches the real nmcli.
+            crate::helper::Req::NetworkPriority {
+                primary,
+                internet_check,
+            } => {
+                let n = NetPriority {
+                    primary: *primary,
+                    internet_check: *internet_check,
+                };
+                apply_priority(&n, p, &|a| {
+                    self.output_deadline(a, std::time::Duration::from_secs(20))
+                })
+                .map(|()| String::new())
+            }
+            _ => crate::helper::run_local(r, p, std::time::Duration::from_secs(30)),
+        }
     }
 
     /// Write a run-dir file for the OS units. Default: write `dir/name` here.
@@ -613,14 +635,220 @@ pub enum NetInterface {
     None,
 }
 
+/// The connection that carries traffic when both are up.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Primary {
+    #[default]
+    Ethernet,
+    Wifi,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NetPriority {
+    pub primary: Primary,
+    /// Also switch away from a connection that is up but has no internet.
+    pub internet_check: bool,
+}
+
+#[derive(Serialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct NetConnection {
+    pub interface: NetInterface,
+    pub connected: bool,
+    /// Carries the lowest-metric default route.
+    pub in_use: bool,
+    pub ipv4: Option<String>,
+    pub ssid: Option<String>,
+    pub signal_pct: Option<u8>,
+    /// Wi-Fi only: the saved network's name, connected or not. Needs OS 0.7.6.
+    pub saved_ssid: Option<String>,
+}
+
 #[derive(Serialize, ToSchema, Clone, Debug, PartialEq)]
 pub struct NetworkStatus {
+    /// `interface`, `ssid`, `signal_pct` and `ipv4` describe the connection in use.
     pub interface: NetInterface,
     pub ssid: Option<String>,
     pub signal_pct: Option<u8>,
     pub ipv4: Option<String>,
     pub country: Option<String>,
     pub timezone: Option<String>,
+    /// Ethernet, then Wi-Fi.
+    pub connections: Vec<NetConnection>,
+    pub primary: Primary,
+    pub internet_check: bool,
+    /// Whether this OS can change `primary` and `internet_check`.
+    pub can_choose: bool,
+}
+
+/// First OS whose helper can set the primary connection.
+pub const PRIORITY_OS: &str = "0.7.6";
+/// The persisted NetworkManager drop-in (state dir; os-init copies it to `/run` at boot).
+const PRIORITY_STATE: &str = "nm-primary.conf";
+const PRIORITY_DROPIN: &str = "50-pi-matrix-primary.conf";
+const METRIC_PRIMARY: u32 = 100;
+const METRIC_FALLBACK: u32 = 600;
+/// Added by NetworkManager to the default route of a connection without internet.
+const METRIC_PENALTY: u32 = 20000;
+const CHECK_URI: &str = "http://nmcheck.gnome.org/check_network_status.txt";
+const HOTSPOT_IP: &str = "10.42.0.1";
+
+pub fn can_choose(p: &OsPaths) -> bool {
+    fs::read_to_string(&p.os_release)
+        .ok()
+        .and_then(|s| crate::update::parse_os_version(&s))
+        .is_some_and(|v| {
+            // A dev build of 0.7.6 has the verb.
+            let base = v.split('-').next().unwrap_or_default();
+            base.starts_with(|c: char| c.is_ascii_digit())
+                && !crate::update::is_newer(PRIORITY_OS, base)
+        })
+}
+
+fn metric(n: &NetPriority, i: NetInterface) -> u32 {
+    let wifi = i == NetInterface::Wifi;
+    if wifi == (n.primary == Primary::Wifi) {
+        METRIC_PRIMARY
+    } else {
+        METRIC_FALLBACK
+    }
+}
+
+/// The NetworkManager drop-in; its first line is what `read_priority` reads back.
+fn priority_conf(n: &NetPriority) -> String {
+    let primary = match n.primary {
+        Primary::Ethernet => "ethernet",
+        Primary::Wifi => "wifi",
+    };
+    let mut s = format!(
+        "# pi-matrix: primary={primary} internet_check={}\n",
+        n.internet_check
+    );
+    for (name, i) in [
+        ("ethernet", NetInterface::Ethernet),
+        ("wifi", NetInterface::Wifi),
+    ] {
+        let m = metric(n, i);
+        s += &format!(
+            "\n[connection-pim-{name}]\nmatch-device=type:{name}\nipv4.route-metric={m}\nipv6.route-metric={m}\n"
+        );
+    }
+    s += &if n.internet_check {
+        format!("\n[connectivity]\nenabled=true\nuri={CHECK_URI}\nresponse=NetworkManager is online\ninterval=60\n")
+    } else {
+        "\n[connectivity]\nenabled=false\n".into()
+    };
+    s
+}
+
+pub fn read_priority(p: &OsPaths) -> NetPriority {
+    let s = fs::read_to_string(p.state.join(PRIORITY_STATE)).unwrap_or_default();
+    let head = s.lines().next().unwrap_or_default();
+    NetPriority {
+        primary: if head.contains(" primary=wifi ") {
+            Primary::Wifi
+        } else {
+            Primary::Ethernet
+        },
+        internet_check: head.ends_with(" internet_check=true"),
+    }
+}
+
+pub fn set_network_priority(
+    n: &NetPriority,
+    p: &OsPaths,
+    ops: &dyn SystemOps,
+) -> Result<(), String> {
+    ops.privileged(
+        &crate::helper::Req::NetworkPriority {
+            primary: n.primary,
+            internet_check: n.internet_check,
+        },
+        p,
+    )
+    .map(|_| ())
+}
+
+type Cmd<'a> = dyn Fn(&[&str]) -> Result<String, String> + 'a;
+
+/// Root side of the priority verb: persist, reload NetworkManager's config and move the routes
+/// of what is connected. Nothing is ever disconnected.
+pub(crate) fn apply_priority(n: &NetPriority, p: &OsPaths, cmd: &Cmd) -> Result<(), String> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let conf = priority_conf(n);
+    for (dir, file) in [(&p.state, PRIORITY_STATE), (&p.nm_conf, PRIORITY_DROPIN)] {
+        fs::create_dir_all(dir).map_err(|e| io_err(file, e))?;
+        write_atomic(dir, file, conf.as_bytes(), 0o644).map_err(|e| io_err(file, e))?;
+    }
+    // Picks up the connectivity check (NM adds or drops its penalty by itself) and the metric
+    // defaults for later activations; active devices keep their metric until modified.
+    cmd(&["nmcli", "general", "reload", "conf"])?;
+    let devices = cmd(&["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device", "status"])?;
+    let routes = default_routes(p);
+    let mut result = Ok(());
+    for (dev, i) in connected(&devices) {
+        let want = metric(n, i);
+        if routes
+            .iter()
+            .any(|(d, m)| *d == dev && m % METRIC_PENALTY == want)
+        {
+            continue;
+        }
+        let profile = cmd(&["nmcli", "-g", "GENERAL.CONNECTION", "device", "show", &dev]);
+        if profile.is_ok_and(|c| c.trim() == "setup-ap") {
+            continue;
+        }
+        let m = want.to_string();
+        if let Err(e) = cmd(&[
+            "nmcli",
+            "--wait",
+            "15",
+            "device",
+            "modify",
+            &dev,
+            "ipv4.route-metric",
+            &m,
+            "ipv6.route-metric",
+            &m,
+        ]) {
+            result = Err(e);
+        }
+    }
+    result
+}
+
+/// (interface, metric) of each default route that is up: IPv4, else IPv6.
+fn default_routes(p: &OsPaths) -> Vec<(String, u32)> {
+    const UP: u32 = 0x1;
+    const REJECT: u32 = 0x200;
+    let table = |file: &str| fs::read_to_string(p.proc_net.join(file)).unwrap_or_default();
+    let usable =
+        |flags: &str| u32::from_str_radix(flags, 16).is_ok_and(|f| f & UP != 0 && f & REJECT == 0);
+    let v4: Vec<(String, u32)> = table("route")
+        .lines()
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            (w.len() >= 8 && w[1] == "00000000" && w[7] == "00000000" && usable(w[3]))
+                .then(|| Some((w[0].to_string(), w[6].parse().ok()?)))?
+        })
+        .collect();
+    if !v4.is_empty() {
+        return v4;
+    }
+    table("ipv6_route")
+        .lines()
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            (w.len() >= 10
+                && w[1] == "00"
+                && w[0].bytes().all(|c| c == b'0')
+                && w[9] != "lo"
+                && usable(w[8]))
+            .then(|| Some((w[9].to_string(), u32::from_str_radix(w[5], 16).ok()?)))?
+        })
+        .collect()
 }
 
 /// Split an `nmcli -t` line on unescaped `:`; `\:` and `\\` are unescaped.
@@ -640,17 +868,24 @@ pub fn nm_split(line: &str) -> Vec<String> {
     out
 }
 
+/// Connected ethernet and wifi devices, in `device status` order.
+fn connected(out: &str) -> Vec<(String, NetInterface)> {
+    out.lines()
+        .map(nm_split)
+        .filter(|r| r.len() >= 3 && r[2] == "connected")
+        .filter_map(|r| match r[1].as_str() {
+            "ethernet" => Some((r[0].clone(), NetInterface::Ethernet)),
+            "wifi" => Some((r[0].clone(), NetInterface::Wifi)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// First connected ethernet device, else first connected wifi device.
 pub fn parse_devices(out: &str) -> Option<(String, NetInterface)> {
-    let rows: Vec<Vec<String>> = out.lines().map(nm_split).collect();
-    let find = |ty: &str| {
-        rows.iter()
-            .find(|r| r.len() >= 3 && r[1] == ty && r[2] == "connected")
-            .map(|r| r[0].clone())
-    };
-    find("ethernet")
-        .map(|d| (d, NetInterface::Ethernet))
-        .or_else(|| find("wifi").map(|d| (d, NetInterface::Wifi)))
+    let c = connected(out);
+    let find = |i| c.iter().find(|d| d.1 == i).cloned();
+    find(NetInterface::Ethernet).or_else(|| find(NetInterface::Wifi))
 }
 
 /// SSID and signal of the active access point.
@@ -669,44 +904,92 @@ pub fn parse_ipv4(out: &str) -> Option<String> {
 
 pub fn network_status(p: &OsPaths, ops: &dyn SystemOps) -> NetworkStatus {
     let dl = std::time::Duration::from_secs(3);
-    let dev = ops
-        .output_deadline(
-            &["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device", "status"],
-            dl,
-        )
-        .ok()
-        .and_then(|o| parse_devices(&o));
-    let (interface, ssid, signal_pct, ipv4) = match dev {
-        None => (NetInterface::None, None, None, None),
-        Some((dev, kind)) => {
-            let wifi = (kind == NetInterface::Wifi)
+    let ask = |argv: &[&str]| ops.output_deadline(argv, dl).ok();
+    let devices = ask(&["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device", "status"])
+        .map(|o| connected(&o))
+        .unwrap_or_default();
+    let routes = default_routes(p);
+    let route_metric = |dev: &str| routes.iter().filter(|r| r.0 == dev).map(|r| r.1).min();
+    let can_choose = can_choose(p);
+    // The route metric of each entry of `connections`.
+    let mut metrics = Vec::new();
+    let mut connections: Vec<NetConnection> = [NetInterface::Ethernet, NetInterface::Wifi]
+        .into_iter()
+        .map(|interface| {
+            // Of several devices of a type, the one whose route wins.
+            let dev = devices
+                .iter()
+                .filter(|d| d.1 == interface)
+                .min_by_key(|d| route_metric(&d.0).unwrap_or(u32::MAX));
+            let ipv4 = dev.and_then(|(d, _)| {
+                ask(&["nmcli", "-g", "IP4.ADDRESS", "device", "show", d])
+                    .and_then(|o| parse_ipv4(&o))
+            });
+            // The setup hotspot is not a connection.
+            let dev = dev.filter(|_| ipv4.as_deref() != Some(HOTSPOT_IP));
+            metrics.push(dev.and_then(|d| route_metric(&d.0)));
+            let is_wifi = interface == NetInterface::Wifi;
+            let (ssid, signal_pct) = (is_wifi && dev.is_some())
                 .then(|| {
-                    ops.output_deadline(
-                        &[
-                            "nmcli",
-                            "-t",
-                            "-f",
-                            "ACTIVE,SSID,SIGNAL",
-                            "device",
-                            "wifi",
-                            "list",
-                            "--rescan",
-                            "no",
-                        ],
-                        dl,
-                    )
-                    .ok()
+                    ask(&[
+                        "nmcli",
+                        "-t",
+                        "-f",
+                        "ACTIVE,SSID,SIGNAL",
+                        "device",
+                        "wifi",
+                        "list",
+                        "--rescan",
+                        "no",
+                    ])
                     .and_then(|o| parse_wifi(&o))
                 })
+                .flatten()
+                .unzip();
+            let saved_ssid = (is_wifi && can_choose)
+                .then(|| {
+                    let q = [
+                        "nmcli",
+                        "-g",
+                        "802-11-wireless.ssid",
+                        "connection",
+                        "show",
+                        "wifi",
+                    ];
+                    let o = ask(&q)?;
+                    Some(nm_split(o.lines().next()?).join(":")).filter(|s| !s.is_empty())
+                })
                 .flatten();
-            let ip = ops
-                .output_deadline(&["nmcli", "-g", "IP4.ADDRESS", "device", "show", &dev], dl)
-                .ok()
-                .and_then(|o| parse_ipv4(&o));
-            let (ssid, sig) = wifi.unzip();
-            (kind, ssid, sig, ip)
-        }
-    };
+            NetConnection {
+                interface,
+                connected: dev.is_some(),
+                in_use: false,
+                ipv4: ipv4.filter(|_| dev.is_some()),
+                ssid,
+                signal_pct,
+                saved_ssid,
+            }
+        })
+        .collect();
+    let used = (0..connections.len())
+        .filter(|&i| metrics[i].is_some())
+        .min_by_key(|&i| metrics[i]);
+    if let Some(i) = used {
+        connections[i].in_use = true;
+    }
+    let NetPriority {
+        primary,
+        internet_check,
+    } = read_priority(p);
+    // Without a default route, describe the primary if it is connected.
+    let first = usize::from(primary == Primary::Wifi);
+    let shown = used
+        .or_else(|| {
+            [first, 1 - first]
+                .into_iter()
+                .find(|&i| connections[i].connected)
+        })
+        .map(|i| connections[i].clone());
     let country = fs::read_to_string(p.state.join("country"))
         .ok()
         .map(|s| s.trim().to_string())
@@ -717,11 +1000,15 @@ pub fn network_status(p: &OsPaths, ops: &dyn SystemOps) -> NetworkStatus {
             .map(|z| z.to_string_lossy().into_owned())
     });
     NetworkStatus {
-        interface,
-        ssid,
-        signal_pct,
-        ipv4,
+        interface: shown.as_ref().map_or(NetInterface::None, |c| c.interface),
+        ssid: shown.as_ref().and_then(|c| c.ssid.clone()),
+        signal_pct: shown.as_ref().and_then(|c| c.signal_pct),
+        ipv4: shown.and_then(|c| c.ipv4),
         country,
         timezone,
+        connections,
+        primary,
+        internet_check,
+        can_choose,
     }
 }
