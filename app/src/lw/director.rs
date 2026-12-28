@@ -171,6 +171,8 @@ pub struct Director {
     ring: Vec<u32>,
     ring_pos: usize,
     status: LwStatus,
+    /// What the status says is showing changed since `take_moved`.
+    moved: bool,
     rot: Rotation,
     rot_cfg: Option<LwRotation>,
     /// World chosen by the rotation (kept between boundaries).
@@ -491,6 +493,7 @@ impl Director {
             ring: Vec::with_capacity(RING),
             ring_pos: 0,
             status: LwStatus::default(),
+            moved: false,
             rot: Rotation::new(),
             rot_cfg: None,
             rot_world: "skyline",
@@ -518,6 +521,12 @@ impl Director {
             s.render_us_p99 = v[(v.len() * 99 / 100).min(v.len() - 1)];
         }
         s
+    }
+
+    /// True once after the scene, world or loop position changes, so `POST /display/step` (which
+    /// reads the published status) does not decide on a second-old one.
+    pub fn take_moved(&mut self) -> bool {
+        std::mem::take(&mut self.moved)
     }
 
     fn apply_control(&mut self, inp: &LwInputs, now: Instant, wall: &Wall, alm_ok: bool) -> bool {
@@ -765,6 +774,16 @@ impl Director {
             strip_rows: self.strip_rows,
             strip_palette: self.strip_rows.and(self.strip_palette.clone()),
         };
+        let shown = |s: &LwStatus| {
+            (
+                s.scene.clone(),
+                s.world.clone(),
+                s.loop_index,
+                s.loop_len,
+                s.world_stuck,
+            )
+        };
+        let was = shown(&self.status);
         self.status.scene = sel.id().to_string();
         self.status.world = match sel {
             Sel::Weather => Some(self.weather.world_id().into()),
@@ -797,6 +816,7 @@ impl Director {
             let (w, p0, p1) = self.sched.status();
             (Some(w.to_string()), p0, p1)
         };
+        self.moved |= shown(&self.status) != was;
         self.sel = Some(sel);
         let us = t_real.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
         if self.ring.len() < RING {
@@ -2038,6 +2058,17 @@ mod tests {
             s.send(LwControl::PrevWorld);
         }
         assert_eq!(s.run(5)[4], "skyline");
+    }
+
+    #[test]
+    fn a_change_of_what_shows_is_flagged_at_once() {
+        use crate::models::LwRotationMode::Fixed;
+        let mut s = Sim::new(Fixed, 1, &["weather", "almanac"]);
+        assert!(s.d.take_moved());
+        s.run(1);
+        assert!(!s.d.take_moved());
+        s.send(LwControl::NextScene);
+        assert!(s.d.take_moved());
     }
 
     #[test]

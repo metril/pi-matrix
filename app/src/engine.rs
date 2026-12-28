@@ -390,8 +390,9 @@ impl Engine {
                     inputs.publish_power(status);
                     last_pub = Some(now);
                 }
-                if let Some(d) = &bufs.lw {
-                    if last_lw_pub.is_none_or(|p| now.duration_since(p) >= PUBLISH_EVERY) {
+                if let Some(d) = &mut bufs.lw {
+                    let moved = d.take_moved();
+                    if moved || last_lw_pub.is_none_or(|p| now.duration_since(p) >= PUBLISH_EVERY) {
                         inputs.publish_lw(&d.status());
                         last_lw_pub = Some(now);
                     }
