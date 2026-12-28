@@ -145,11 +145,23 @@ test('two-line labels per state', () => {
   expect(l({ source: 'content' }, undefined, 'text')).toEqual({ name: 'Custom content', sub: 'Text' });
 });
 
-test('step under Living Window targets the scene', () => {
+test('step under Living Window lets the unit choose world or scene', () => {
   const lw = { source: 'playlist', playlist: 'lw-home', queued: 0 } as never;
   expect(isLw(lw)).toBe(true);
-  expect(stepBody('next', lw)).toEqual({ direction: 'next', target: 'scene' });
+  expect(stepBody('next', lw)).toEqual({ direction: 'next', target: 'auto' });
   expect(stepBody('prev', { source: 'playlist', playlist: 'pl', queued: 0 } as never)).toEqual({ direction: 'prev' });
+});
+
+test('a showing world is named and the buttons say what they step', () => {
+  const d = { source: 'playlist', playlist: 'lw-home', queued: 0 } as never;
+  expect(nowLabel(d, { pages: {}, playlists: {} }, 'weather', undefined, null, 'Coast')).toEqual({ name: 'Weather', sub: 'Coast \u00b7 Home mode' });
+  const lw = (scene: string) => html(full({ display: d, lw: { scene, world: 'coast' } }));
+  for (const s of ['aria-label="Previous world"', 'aria-label="Next world"', 'title="Next world"', 'Skip scene']) expect(lw('weather')).toContain(s);
+  const other = lw('calendar');
+  expect(other).toContain('aria-label="Next"');
+  expect(other).not.toContain('Next world');
+  expect(other).toContain('Skip scene');
+  expect(html(disp({}))).not.toContain('Skip scene');
 });
 
 test('living window chip', () => {

@@ -251,13 +251,13 @@ export function FoldRow({ title, summary, open, onReset, children }: { title: st
 }
 
 /** A compact -/+ stepper (no free typing); the buttons lock at the ends. */
-export function Stepper({ value, min, max, step, unit, label, onChange }: { value: number; min: number; max: number; step: number; unit: string; label: string; onChange: (v: number) => void }) {
+export function Stepper({ value, min, max, step, unit, label, verbs = ['Shorter', 'Longer'], onChange }: { value: number; min: number; max: number; step: number; unit: string; label: string; verbs?: [string, string]; onChange: (v: number) => void }) {
   const { dis } = useLock();
   return (
     <span class="step" role="group" aria-label={label}>
-      <button type="button" aria-label={`Shorter ${label}`} disabled={dis || value <= min} onClick={() => onChange(Math.max(min, value - step))}>{'\u2212'}</button>
-      <output aria-live="polite">{value}{TS}{unit}</output>
-      <button type="button" aria-label={`Longer ${label}`} disabled={dis || value >= max} onClick={() => onChange(Math.min(max, value + step))}>+</button>
+      <button type="button" aria-label={`${verbs[0]} ${label}`} disabled={dis || value <= min} onClick={() => onChange(Math.max(min, value - step))}>{'\u2212'}</button>
+      <output aria-live="polite">{value}{unit && `${TS}${unit}`}</output>
+      <button type="button" aria-label={`${verbs[1]} ${label}`} disabled={dis || value >= max} onClick={() => onChange(Math.min(max, value + step))}>+</button>
     </span>
   );
 }
