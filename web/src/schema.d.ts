@@ -1637,6 +1637,15 @@ export interface components {
              */
             warmth: number;
         };
+        /** @enum {string} */
+        LwGalleryKind: "mosaic" | "media";
+        /** @description One row of the Gallery photo order. */
+        LwGalleryRow: {
+            enabled: boolean;
+            /** @description Media id (`kind: media` only). */
+            id?: string | null;
+            kind: components["schemas"]["LwGalleryKind"];
+        };
         LwGarage: {
             /** @default  */
             label: string;
@@ -2202,6 +2211,17 @@ export interface components {
              *     }
              */
             gallery: components["schemas"]["LwGallery"];
+            /**
+             * @description What the Gallery scene shows, one row per turn. Empty means one Mosaic row. Omitted from
+             *     settings.json while default.
+             * @default [
+             *       {
+             *         "enabled": true,
+             *         "kind": "mosaic"
+             *       }
+             *     ]
+             */
+            gallery_order: components["schemas"]["LwGalleryRow"][];
             /**
              * @description Home loop scenes in order, with on/off and seconds each. Omitted from settings.json while default.
              * @default [
@@ -3271,6 +3291,7 @@ export interface components {
              *         "r": 255
              *       },
              *       "effect": "solid",
+             *       "motion_intensity": 75,
              *       "on": false,
              *       "sample_method": "vivid",
              *       "sample_region": "auto",
@@ -3429,7 +3450,7 @@ export interface components {
          */
         StepTarget: "auto" | "page" | "scene" | "world";
         /** @enum {string} */
-        StripEffect: "solid" | "rainbow" | "breathe" | "scene";
+        StripEffect: "solid" | "rainbow" | "breathe" | "scene" | "motion";
         StripSettings: {
             /**
              * Format: int32
@@ -3447,6 +3468,12 @@ export interface components {
             color: components["schemas"]["Rgb"];
             /** @default solid */
             effect: components["schemas"]["StripEffect"];
+            /**
+             * Format: int32
+             * @description Strength of the movement in effect `motion`, 0-100 (0 = colour only).
+             * @default 75
+             */
+            motion_intensity: number;
             /** @default false */
             on: boolean;
             /** @default vivid */

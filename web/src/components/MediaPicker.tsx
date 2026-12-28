@@ -11,7 +11,7 @@ import { LedPreview } from './LedPreview';
 import { Sheet } from './Sheet';
 import { Skeleton } from './misc';
 
-function Thumb({ id, name }: { id: string; name: string }) {
+export function Thumb({ id, name }: { id: string; name: string }) {
   const [blob, setBlob] = useState<Blob | null>(blobs.get(id) ?? null);
   useEffect(() => {
     let live = true;
@@ -21,8 +21,9 @@ function Thumb({ id, name }: { id: string; name: string }) {
   return blob ? <LedPreview src={{ mode: 'blob', blob }} size="thumb" label={name} /> : <div class="led led-thumb" />;
 }
 
-type P = { kind: 'icon' | 'image'; value: string | null | undefined; onChange: (v: string | null) => void; label?: string; error?: string };
-export function MediaPicker({ kind, value, onChange, label, error }: P) {
+type P = { kind: 'icon' | 'image'; value: string | null | undefined; onChange: (v: string | null) => void; label?: string; error?: string; add?: string; disabled?: boolean };
+/** With `add`, only a button of that name: each pick is one more item, from stored media. */
+export function MediaPicker({ kind, value, onChange, label, error, add, disabled }: P) {
   const st = useContext(AppCtx);
   const unit = useUnitName();
   const lib = useLibrary(['media']);
@@ -50,20 +51,25 @@ export function MediaPicker({ kind, value, onChange, label, error }: P) {
     setBusy(false);
   }
 
+  const media = add ? lib.media?.filter((m) => !m.temporary) : lib.media;
   return (
-    <div class={`field${error ? ' err' : ''}`}>
-      <span class="fl">{title}</span>
-      <div class="pickrow">
-        <Button onClick={() => setOpen(true)}>{value ? `Change (${cur?.name ?? value})` : `Choose ${kind}`}</Button>
-        {value && <Button kind="secondary" onClick={() => onChange(null)}>Remove</Button>}
-      </div>
-      {error && <p class="errmsg">{error}</p>}
+    <div class={add ? undefined : `field${error ? ' err' : ''}`}>
+      {add ? <Button disabled={disabled} onClick={() => setOpen(true)}>{add}</Button> : (
+        <>
+          <span class="fl">{title}</span>
+          <div class="pickrow">
+            <Button onClick={() => setOpen(true)}>{value ? `Change (${cur?.name ?? value})` : `Choose ${kind}`}</Button>
+            {value && <Button kind="secondary" onClick={() => onChange(null)}>Remove</Button>}
+          </div>
+          {error && <p class="errmsg">{error}</p>}
+        </>
+      )}
       <Sheet open={open} onClose={() => setOpen(false)} title={`Choose ${kind}`}>
         {lib.error && <p class="help">Couldn't load media. <button type="button" class="btn ghost" onClick={lib.reload}>Retry</button></p>}
-        {!lib.media && !lib.error && <Skeleton rows={3} />}
-        {lib.media?.length === 0 && <p class="help">No images yet. Upload PNG, JPEG or GIF files; 128x64 fills both panels.</p>}
+        {!media && !lib.error && <Skeleton rows={3} />}
+        {media?.length === 0 && <p class="help">No images yet. Upload PNG, JPEG or GIF files; 128x64 fills both panels.</p>}
         <div class="mgrid">
-          {lib.media?.map((m) => (
+          {media?.map((m) => (
             <div key={m.id} class={`mtile${m.id === value ? ' sel' : ''}`}>
               <Thumb id={m.id} name={m.name} />
               <button type="button" class="btn ghost" onClick={() => pick(m.id)}>{m.name}</button>

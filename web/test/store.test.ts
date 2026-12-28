@@ -116,3 +116,11 @@ test('reset_clears_pending_reconnect_toast', () => {
   s.apply({ type: 'full', data: base });
   expect(s.get().toast).toBeNull();
 });
+
+test('apply_lw_patches_the_living_window_status', () => {
+  const lw = { scene: 'weather' } as never;
+  const r = applyEvent(base, { type: 'lw', data: lw });
+  expect(r.lw).toBe(lw);
+  expect(r.strip).toBe(base.strip);
+  expect(applyEvent(r, { type: 'lw', data: null }).lw).toBeNull();
+});

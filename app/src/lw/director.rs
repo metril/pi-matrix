@@ -26,6 +26,7 @@ use super::scenes::{air::AirView, energy::EnergyView};
 use super::sched::{self, P1Kind, Plan, Sched};
 use super::sky::HailShower;
 use super::world::{world_events, Sky, Tod, WorldIn, WORLD_IDS};
+use super::MotionHint;
 use super::{testcards, LwControl, LwInputs, LwMode, LwOut, LwPlaylist, LwStatus, Wall};
 use crate::models::{LwClock, LwColon, LwRotation};
 use crate::render::{Frame, STRIP_LEDS};
@@ -153,6 +154,8 @@ pub struct Director {
     tk_scene: Option<(u64, f64, Box<dyn Scene>)>,
     /// P1 banner: (banner number, start time).
     ban: Option<(u64, f64)>,
+    /// The banner is sliding in or out.
+    sliding: bool,
     seq_seen: Option<u64>,
     /// Set on the first frame: the control pending then is the baseline and is not replayed.
     primed: bool,
@@ -471,6 +474,7 @@ impl Director {
             data_scene: None,
             tk_scene: None,
             ban: None,
+            sliding: false,
             seq_seen: None,
             primed: false,
             over: None,
@@ -669,6 +673,10 @@ impl Director {
         }
         self.sched.alm_ok = alm_ok;
         self.sched.t = self.t;
+        self.sched.held = match &self.over {
+            Some((s, until)) if now < *until => Some(*s == Sel::Data("gallery")),
+            _ => matches!(mode, LwMode::TestCard { until, .. } if now < *until).then_some(false),
+        };
         let plan = self.sched.tick(now, &wall, inputs, mode);
         let mut sel = self.choose(now, mode, &plan);
         // A `show` or test card restarts the loop every frame; the world is picked when it ends.
@@ -695,7 +703,13 @@ impl Director {
         for (d, s) in cells.iter_mut().zip(&strip) {
             *d = *s;
         }
+        let settled = self.trans.is_none() && !self.sliding;
+        let motion = (sel == Sel::Weather && self.strip_rows.is_some()).then(|| MotionHint {
+            settled,
+            ..self.weather.motion_hint()
+        });
         let lw = LwOut {
+            motion,
             strip: Some(cells),
             brightness_scale: scale as f32,
             strip_rows: self.strip_rows,
@@ -890,7 +904,7 @@ impl Director {
                 // The revision and the held image's identity (a re-treat keeps the revision).
                 d.images
                     .0
-                    .get(Slot::Gallery)
+                    .gallery_shown()
                     .map(|g| (g.0, std::sync::Arc::as_ptr(&g.1) as usize)),
                 d.images.0.gallery_opts(),
                 d.images.0.mosaic_kb()
@@ -950,8 +964,8 @@ impl Director {
             }
             "gallery" => {
                 let mut v = GalleryView::from_data(d)?;
-                // The resolve-in plays once per newly installed photo, never on a timer.
-                let rev = d.images.0.get(Slot::Gallery).map_or(0, |g| g.0);
+                // The resolve-in plays once per change of photo, never on a timer.
+                let rev = d.images.0.gallery_shown().map_or(0, |g| g.0);
                 v.mo.resolve = rev != self.gal_rev.swap(rev, std::sync::atomic::Ordering::Relaxed);
                 SceneInput::Gallery(v)
             }
@@ -992,7 +1006,11 @@ impl Director {
                 .as_ref()
                 .filter(|d| d.id == *id && d.t0 >= self.sel_t0);
             let img = inp.data.images.0.version();
-            let recheck = keep.is_none_or(|d| d.rev != inp.rev || d.min != min || d.img != img);
+            // Kept on screen while the next world is built (`hand_over`): its turn is over, so it
+            // stays as it was.
+            let lingering = self.over.is_none() && plan.base.scene != *id && keep.is_some();
+            let recheck =
+                !lingering && keep.is_none_or(|d| d.rev != inp.rev || d.min != min || d.img != img);
             if recheck {
                 let fp = self.data_fp(id, inp, wall, now);
                 if keep.is_some_and(|d| d.fp == fp) {
@@ -1095,6 +1113,10 @@ impl Director {
                 None
             }
         };
+        self.sliding = banner.as_ref().is_some_and(|b| {
+            let age = self.t - b.t0;
+            age < banner::SLIDE_S || (age > b.dur - banner::SLIDE_S && age < b.dur)
+        });
         let corner = plan.corner.filter(|_| *sel == Sel::Night);
         let base: &mut dyn Scene = match (sel, &mut other, &mut self.alm) {
             (Sel::Almanac, _, Some((_, a))) => a.as_mut(),
@@ -1255,6 +1277,48 @@ mod tests {
     }
 
     const AUTO: LwMode = LwMode::Playlist(LwPlaylist::Auto);
+
+    #[test]
+    fn only_the_weather_scene_carries_a_motion_hint() {
+        let t0 = Instant::now();
+        let i = inputs(1, true, None);
+        let mut d = Director::new();
+        let (o, _) = run(&mut d, t0, wall(12, 0), &i, &AUTO);
+        let h = o.motion.expect("weather");
+        assert!(h.sky.is_some());
+        let later = t0 + Duration::from_secs(1);
+        let (o, _) = run(&mut d, later, wall(23, 0), &i, &AUTO);
+        assert_eq!(d.status().scene, "night");
+        assert_eq!(o.motion, None);
+    }
+
+    #[test]
+    fn the_motion_hint_is_unsettled_while_a_dissolve_runs() {
+        let t0 = Instant::now();
+        let i = inputs(1, true, None);
+        let mut d = Director::new();
+        let settled = |o: LwOut| o.motion.map(|h| h.settled);
+        assert_eq!(
+            settled(run(&mut d, t0, wall(12, 0), &i, &AUTO).0),
+            Some(true)
+        );
+        d.start_dissolve();
+        let during = t0 + Duration::from_millis(100);
+        assert_eq!(
+            settled(run(&mut d, during, wall(12, 0), &i, &AUTO).0),
+            Some(false)
+        );
+        let mut t = during;
+        for _ in 0..10 {
+            t += Duration::from_millis(100);
+            run(&mut d, t, wall(12, 0), &i, &AUTO);
+        }
+        let after = t + Duration::from_millis(100);
+        assert_eq!(
+            settled(run(&mut d, after, wall(12, 0), &i, &AUTO).0),
+            Some(true)
+        );
+    }
 
     #[test]
     fn night_window_wraps_midnight() {
@@ -1954,6 +2018,54 @@ mod tests {
         }
         assert!(step(&mut d, &i, 17).1);
         assert_eq!(d.status().world.as_deref(), Some("tide"));
+    }
+
+    #[test]
+    fn a_gallery_photo_stays_while_the_next_world_is_built() {
+        use crate::models::LwGalleryRow;
+        let photo = |v: u8| {
+            let img = image::RgbImage::from_pixel(200, 100, image::Rgb([v, 90, 255 - v]));
+            let mut out = Vec::new();
+            img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+                .unwrap();
+            crate::lw::image::process_gallery(&out, Default::default())
+                .unwrap()
+                .unwrap()
+        };
+        let mut i = inputs(1, true, None);
+        i.settings.gallery_order = vec![LwGalleryRow::media("a"), LwGalleryRow::media("b")];
+        for e in &mut i.settings.home_loop {
+            e.enabled = matches!(e.scene.as_str(), "weather" | "gallery");
+            e.duration_s = 5;
+        }
+        let images = i.data.images.0.clone();
+        images.install_device("a", photo(40));
+        let mut d = Director::new();
+        let t0 = Instant::now();
+        let step = |d: &mut Director, i: &LwInputs, ms: u64| {
+            run(d, t0 + Duration::from_millis(ms), wall(12, 0), i, &AUTO).1
+        };
+        step(&mut d, &i, 0);
+        step(&mut d, &i, 5000);
+        assert_eq!(d.status().scene, "gallery");
+        images.install_device("b", photo(220));
+        // The next loop wants another world, which takes a while.
+        i.settings.rotation.fixed_world = "lakeside".into();
+        i.rev = 2;
+        for ms in (5100..9900).step_by(100) {
+            step(&mut d, &i, ms);
+        }
+        let before = step(&mut d, &i, 9900);
+        d.weather.set_next_world_after("lakeside", 3);
+        for ms in [10_000, 10_100] {
+            let f = step(&mut d, &i, ms);
+            assert_eq!(d.status().scene, "gallery", "{ms}");
+            assert_eq!(f, before, "{ms}");
+        }
+        // The turn is over all the same, and the world comes in.
+        assert_eq!(images.shown_row(), Some(Some("b".into())));
+        step(&mut d, &i, 10_200);
+        assert_eq!(d.status().world.as_deref(), Some("lakeside"));
     }
 
     #[test]

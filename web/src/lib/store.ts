@@ -19,6 +19,7 @@ export function applyEvent(s: FullState, e: Event): FullState {
     case 'strip': return { ...s, strip: e.data };
     case 'fans': return { ...s, fans: e.data };
     case 'stats': return { ...s, stats: e.data };
+    case 'lw': return { ...s, lw: e.data };
     case 'power': return { ...s, power: e.data };
     case 'power_settings': return { ...s, power_settings: e.data };
     case 'display': return { ...s, display: e.data };

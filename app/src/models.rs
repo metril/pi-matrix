@@ -53,7 +53,7 @@ pub const MAX_TEXT_CHARS: usize = 200;
 /// Serialized `type` tags of `Content`, in declaration order (checked by a unit test).
 pub const CONTENT_TYPES: [&str; 6] = ["blank", "solid", "text", "test_pattern", "page", "playlist"];
 /// Serialized names of `StripEffect`, in declaration order (checked by a unit test).
-pub const STRIP_EFFECTS: [&str; 4] = ["solid", "rainbow", "breathe", "scene"];
+pub const STRIP_EFFECTS: [&str; 5] = ["solid", "rainbow", "breathe", "scene", "motion"];
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -224,6 +224,9 @@ pub enum StripEffect {
     /// Follows the display: Living Window scenes drive it, any other content is sampled from
     /// the bottom of the panel. Dark while the panel is off.
     Scene,
+    /// Like `scene`, but the bar also moves with the picture and the weather. Works with or
+    /// without Living Window.
+    Motion,
 }
 
 /// Which band of the panel the `scene` strip samples.
@@ -265,6 +268,8 @@ pub struct StripSettings {
     pub saturation: f32,
     /// Smoothing time constant in ms, 0-2000 (0 = off).
     pub smoothing_ms: u32,
+    /// Strength of the movement in effect `motion`, 0-100 (0 = colour only).
+    pub motion_intensity: u8,
 }
 
 impl Default for StripSettings {
@@ -282,6 +287,7 @@ impl Default for StripSettings {
             sample_method: SampleMethod::Vivid,
             saturation: 1.0,
             smoothing_ms: 200,
+            motion_intensity: 75,
         }
     }
 }
@@ -296,6 +302,9 @@ impl Validate for StripSettings {
         }
         if self.smoothing_ms > 2000 {
             return Err(FieldError::new("smoothing_ms", "must be 0-2000"));
+        }
+        if self.motion_intensity > 100 {
+            return Err(FieldError::new("motion_intensity", "must be 0-100"));
         }
         Ok(())
     }
@@ -797,6 +806,13 @@ pub struct LwSettings {
         deserialize_with = "de_home_loop"
     )]
     pub home_loop: Vec<LwHomeScene>,
+    /// What the Gallery scene shows, one row per turn. Empty means one Mosaic row. Omitted from
+    /// settings.json while default.
+    #[serde(
+        skip_serializing_if = "is_default_gallery_order",
+        deserialize_with = "de_gallery_order"
+    )]
+    pub gallery_order: Vec<LwGalleryRow>,
     /// Mosaic group the Gallery scene joins as a display. Omitted from settings.json while default.
     #[serde(skip_serializing_if = "LwMosaic::is_default")]
     pub mosaic: LwMosaic,
@@ -1601,6 +1617,106 @@ pub(crate) fn validate_home_loop(v: &[LwHomeScene]) -> Result<(), FieldError> {
     Ok(())
 }
 
+/// Most rows the Gallery photo order holds.
+pub const GALLERY_ROWS_MAX: usize = 200;
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum LwGalleryKind {
+    /// Whatever photo Mosaic has at the time.
+    Mosaic,
+    /// A photo from the media library.
+    Media,
+}
+
+/// One row of the Gallery photo order.
+#[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Eq, Debug)]
+pub struct LwGalleryRow {
+    pub kind: LwGalleryKind,
+    /// Media id (`kind: media` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub enabled: bool,
+}
+
+impl LwGalleryRow {
+    pub fn mosaic() -> Self {
+        Self {
+            kind: LwGalleryKind::Mosaic,
+            id: None,
+            enabled: true,
+        }
+    }
+
+    pub fn media(id: &str) -> Self {
+        Self {
+            kind: LwGalleryKind::Media,
+            id: Some(id.into()),
+            enabled: true,
+        }
+    }
+
+    fn well_formed(&self) -> bool {
+        (self.kind == LwGalleryKind::Media) == self.id.is_some()
+    }
+}
+
+pub fn default_gallery_order() -> Vec<LwGalleryRow> {
+    vec![LwGalleryRow::mosaic()]
+}
+
+/// Drops malformed rows and the excess; nothing left means the default.
+pub fn normalize_gallery_order(mut v: Vec<LwGalleryRow>) -> Vec<LwGalleryRow> {
+    v.retain(LwGalleryRow::well_formed);
+    v.truncate(GALLERY_ROWS_MAX);
+    if v.is_empty() {
+        default_gallery_order()
+    } else {
+        v
+    }
+}
+
+/// Drops rows whose media is gone; true when something was dropped.
+pub fn retain_gallery_media(v: &mut Vec<LwGalleryRow>, exists: impl Fn(&str) -> bool) -> bool {
+    let n = v.len();
+    v.retain(|r| r.id.as_deref().is_none_or(&exists));
+    let changed = v.len() != n;
+    if v.is_empty() {
+        *v = default_gallery_order();
+    }
+    changed
+}
+
+fn de_gallery_order<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<LwGalleryRow>, D::Error> {
+    Vec::<LwGalleryRow>::deserialize(d).map(normalize_gallery_order)
+}
+
+fn is_default_gallery_order(v: &[LwGalleryRow]) -> bool {
+    v == default_gallery_order()
+}
+
+/// API input is stricter than stored settings; `known` says whether a media id is in the library.
+pub fn check_gallery_order_input(
+    v: &[LwGalleryRow],
+    known: impl Fn(&str) -> bool,
+) -> Result<(), FieldError> {
+    if v.len() > GALLERY_ROWS_MAX {
+        return Err(FieldError::new("gallery_order", "at most 200 rows"));
+    }
+    for (i, r) in v.iter().enumerate() {
+        let f = format!("gallery_order.{i}.id");
+        match (r.kind, r.id.as_deref()) {
+            (LwGalleryKind::Mosaic, None) => {}
+            (LwGalleryKind::Mosaic, Some(_)) => {
+                return Err(FieldError::new(&f, "a Mosaic row has no id"))
+            }
+            (LwGalleryKind::Media, Some(id)) if known(id) => {}
+            (LwGalleryKind::Media, _) => return Err(FieldError::new(&f, "unknown media")),
+        }
+    }
+    Ok(())
+}
+
 fn is_default_dryer_min(v: &u32) -> bool {
     *v == DRYER_TYPICAL_MIN
 }
@@ -1911,6 +2027,7 @@ impl Default for LwSettings {
             rotation: LwRotation::default(),
             dryer_typical_min: DRYER_TYPICAL_MIN,
             home_loop: default_home_loop(),
+            gallery_order: default_gallery_order(),
             floor: LwFloor::default(),
             mosaic: LwMosaic::default(),
             gallery: LwGallery::default(),
@@ -1951,6 +2068,7 @@ impl Validate for LwSettings {
             return Err(FieldError::new("night.brightness_pct", "must be 1-100"));
         }
         validate_home_loop(&self.home_loop)?;
+        check_gallery_order_input(&self.gallery_order, |_| true)?;
         self.time.validate().map_err(|e| e.under("time"))?;
         self.rotation.validate().map_err(|e| e.under("rotation"))?;
         self.floor.validate().map_err(|e| e.under("floor"))?;
@@ -2251,6 +2369,45 @@ mod tests {
             e.enabled = ["printer", "vacuum", "air"].contains(&e.scene.as_str());
         }
         assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn lw_gallery_order_default_is_omitted_and_empty_falls_back() {
+        let mut s = LwSettings::default();
+        assert_eq!(s.gallery_order, default_gallery_order());
+        assert!(!serde_json::to_string(&s).unwrap().contains("gallery_order"));
+        s.gallery_order = vec![LwGalleryRow::media("a"), LwGalleryRow::mosaic()];
+        let j = serde_json::to_string(&s).unwrap();
+        assert!(
+            j.contains(r#"{"kind":"media","id":"a","enabled":true}"#),
+            "{j}"
+        );
+        assert!(j.contains(r#"{"kind":"mosaic","enabled":true}"#), "{j}");
+        assert_eq!(serde_json::from_str::<LwSettings>(&j).unwrap(), s);
+        s.validate().unwrap();
+        // All rows off is allowed: Gallery just leaves the loop.
+        s.gallery_order.iter_mut().for_each(|r| r.enabled = false);
+        s.validate().unwrap();
+        // Stored: empty and malformed rows fall back; the list is capped.
+        let load = |j: &str| serde_json::from_str::<LwSettings>(j).unwrap().gallery_order;
+        assert_eq!(load(r#"{"gallery_order":[]}"#), default_gallery_order());
+        assert_eq!(
+            load(r#"{"gallery_order":[{"kind":"media","enabled":true}]}"#),
+            default_gallery_order()
+        );
+        let many = vec![LwGalleryRow::mosaic(); 201];
+        assert_eq!(normalize_gallery_order(many.clone()).len(), 200);
+        // Input: strict.
+        let known = |id: &str| id == "a";
+        assert!(check_gallery_order_input(&many, known).is_err());
+        assert!(check_gallery_order_input(&[LwGalleryRow::media("a")], known).is_ok());
+        let e = check_gallery_order_input(&[LwGalleryRow::media("b")], known).unwrap_err();
+        assert!(e.to_string().contains("gallery_order.0.id"), "{e}");
+        let mut v = vec![LwGalleryRow::media("b"), LwGalleryRow::media("a")];
+        assert!(retain_gallery_media(&mut v, known));
+        assert_eq!(v, [LwGalleryRow::media("a")]);
+        assert!(retain_gallery_media(&mut v, |_| false));
+        assert_eq!(v, default_gallery_order());
     }
 
     #[test]
@@ -2563,6 +2720,7 @@ mod name_tests {
                 StripEffect::Rainbow => 1,
                 StripEffect::Breathe => 2,
                 StripEffect::Scene => 3,
+                StripEffect::Motion => 4,
             }
         }
         let rgb = Rgb { r: 0, g: 0, b: 0 };
@@ -2646,11 +2804,23 @@ mod name_tests {
             StripEffect::Rainbow,
             StripEffect::Breathe,
             StripEffect::Scene,
+            StripEffect::Motion,
         ];
         assert_eq!(es.len(), STRIP_EFFECTS.len());
         for e in es {
             assert_eq!(serde_json::to_value(e).unwrap(), STRIP_EFFECTS[e_idx(e)]);
         }
+    }
+
+    #[test]
+    fn motion_intensity_defaults_to_75_and_is_bounded() {
+        let s: StripSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(s.motion_intensity, 75);
+        let bad = StripSettings {
+            motion_intensity: 101,
+            ..s
+        };
+        assert_eq!(bad.validate().unwrap_err().field, "motion_intensity");
     }
 
     #[test]

@@ -18,18 +18,20 @@ use super::gfx::canvas::{strip_color, STRIPN};
 use super::gfx::color::{p, scl, Rgb};
 use super::gfx::font::FontId;
 use super::gfx::text::clean;
+use super::image::{GalRow, ImageStore, Slot as ImgSlot};
 use super::scenes::air::AirView;
 use super::scenes::alert::{AlertKind, AlertView};
 use super::scenes::banner::{fit, BannerKind, BannerView, SHOW_S};
 use super::scenes::calendar::CalendarView;
 use super::scenes::digest::DigestView;
 use super::scenes::dryer::DryerView;
-use super::scenes::gallery::GalleryView;
+use super::scenes::gallery::{GalleryView, FRESH as GALLERY_FRESH};
 use super::scenes::printer::PrinterView;
 use super::scenes::ride::{zone_of, RideSumView, RideView};
 use super::scenes::vacuum::VacuumView;
 use super::scenes::washer::{WasherRaw, WasherSm, WasherView};
 use super::{LwInputs, LwMode, LwPlaylist, Wall};
+use crate::models::LwGalleryRow;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -49,7 +51,6 @@ const P1_END_LEDS: usize = 6;
 const WEATHER_S: u64 = 20;
 const ALMANAC_S: u64 = 10;
 const COND_S: u64 = 10;
-const NOWPLAYING_S: u64 = 15;
 const LAUNDRY_S: u64 = 30;
 const LAUNDRY_WEATHER_S: u64 = 10;
 const P3_S: u64 = 10;
@@ -487,10 +488,19 @@ pub struct Sched {
     /// (index, length) of the loop slot showing, set by every pick.
     pos: Option<(u8, u8)>,
     p3: Option<&'static str>,
-    /// A player was playing at the last tick (music start raises P3).
-    music: bool,
     /// Revision of the gallery image at the last tick (a new one raises P3).
     gal_rev: Option<u64>,
+    /// Set by the Director while a `show` or test card holds the panel: true for Gallery.
+    pub held: Option<bool>,
+    /// Counts the slots the loop has started.
+    turn_n: u64,
+    /// What has the Gallery on screen.
+    gal_air: Option<GalAir>,
+    /// Row of `gallery_order` on the Gallery, and where the next turn starts looking.
+    gal_at: Option<usize>,
+    gal_from: usize,
+    /// The order `gal_from` indexes.
+    gal_order: Vec<LwGalleryRow>,
     /// The printer was printing at the last tick (starting a print raises P3).
     printing: bool,
     ride: RideAcc,
@@ -513,6 +523,44 @@ pub struct Sched {
     acts: Vec<Act>,
     acts_key: Option<(u64, u64, WasherState)>,
     slots_cache: Option<(SlotKey, Vec<Slot>)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum GalAir {
+    Turn(u64),
+    Show,
+}
+
+/// An enabled row with a photo to show now.
+fn row_ready(r: &LwGalleryRow, img: &ImageStore) -> bool {
+    r.enabled
+        && match &r.id {
+            None => img
+                .info(ImgSlot::Gallery)
+                .is_some_and(|i| Duration::from_secs(i.age_s) <= GALLERY_FRESH),
+            Some(id) => img.device_ready(id),
+        }
+}
+
+/// Whether the Home loop has `scene` switched on.
+fn in_loop(inp: &LwInputs, scene: &str) -> bool {
+    inp.settings
+        .home_loop
+        .iter()
+        .any(|e| e.scene == scene && e.enabled)
+}
+
+/// Where the row at `from` of `old` is in `new`: the same photo (the one nearest its old place,
+/// the later one on a tie), else the first row after it that is still there.
+fn refind(old: &[LwGalleryRow], from: usize, new: &[LwGalleryRow]) -> usize {
+    (0..old.len())
+        .map(|k| (from + k) % old.len())
+        .find_map(|i| {
+            (0..new.len())
+                .filter(|j| new[*j].id == old[i].id)
+                .min_by_key(|j| (j.abs_diff(i), *j < i))
+        })
+        .unwrap_or(0)
 }
 
 type SlotKey = (u64, u64, bool, bool, WasherState, bool);
@@ -547,8 +595,13 @@ impl Sched {
             back: false,
             pos: None,
             p3: None,
-            music: false,
             gal_rev: None,
+            held: None,
+            turn_n: 0,
+            gal_air: None,
+            gal_at: None,
+            gal_from: 0,
+            gal_order: Vec::new(),
             printing: false,
             ride: RideAcc::default(),
             summary: None,
@@ -586,6 +639,71 @@ impl Sched {
             self.p0.iter().map(|s| s.to_string()).collect(),
             self.p1.iter().map(|s| s.to_string()).collect(),
         )
+    }
+
+    /// Puts a photo-order row on the Gallery and asks for the device photo after it. With `keep`
+    /// the photo showing stays while an enabled row still has it.
+    fn gallery_select(&mut self, inp: &LwInputs, keep: bool) {
+        let rows = &inp.settings.gallery_order;
+        let img = &inp.data.images.0;
+        let n = rows.len();
+        if self.gal_order != *rows {
+            if !self.gal_order.is_empty() {
+                self.gal_from = refind(&self.gal_order, self.gal_from, rows);
+                // The showing row moves too, or a repeated row resumes from the wrong one.
+                self.gal_at = self.gal_at.map(|i| refind(&self.gal_order, i, rows));
+            }
+            self.gal_order.clone_from(rows);
+        }
+        let kept = keep.then(|| img.shown_row()).flatten().and_then(|cur| {
+            let same = |i: &usize| rows[*i].id == cur && row_ready(&rows[*i], img);
+            self.gal_at
+                .filter(|i| *i < n && same(i))
+                .or_else(|| (0..n).find(same))
+        });
+        let from = self.gal_from % n.max(1);
+        let at = kept.or_else(|| {
+            (0..n)
+                .map(|k| (from + k) % n)
+                .find(|i| row_ready(&rows[*i], img))
+        });
+        img.gallery_show(at.map(|i| match &rows[i].id {
+            Some(id) => GalRow::Device(id),
+            None => GalRow::Mosaic,
+        }));
+        self.gal_at = at;
+        let start = match (self.gal_air, at) {
+            (Some(_), Some(i)) => i + 1,
+            _ => from,
+        };
+        let next = (0..n)
+            .map(|k| &rows[(start + k) % n])
+            .filter(|r| r.enabled)
+            .filter_map(|r| r.id.as_deref())
+            .find(|id| !img.device_failed(id));
+        if let Some(id) = next {
+            img.want_device(id);
+        }
+    }
+
+    /// Follows the Gallery on and off screen: the end of a loop turn moves to the next row.
+    fn gallery_air(&mut self, inp: &LwInputs, scene: &str) {
+        let air = match self.held {
+            Some(true) => Some(GalAir::Show),
+            Some(false) => None,
+            None => (scene == "gallery").then_some(GalAir::Turn(self.turn_n)),
+        };
+        if air == self.gal_air {
+            return;
+        }
+        let ended = matches!(self.gal_air, Some(GalAir::Turn(_))) && air != Some(GalAir::Show);
+        if ended {
+            if let Some(i) = self.gal_at {
+                self.gal_from = i + 1;
+            }
+        }
+        self.gal_air = air;
+        self.gallery_select(inp, air.is_some() && !ended);
     }
 
     /// P3 hook: shows `scene` for 10 s as the next Home scene.
@@ -868,12 +986,8 @@ impl Sched {
         let s = |id, secs, ord| Slot { id, secs, ord };
         match kind {
             LoopKind::Home => {
-                // Order, on/off and seconds come from the Home loop settings. Now playing follows
-                // Weather and Energy (wherever they sit) while a player is playing.
+                // Order, on/off and seconds come from the Home loop settings.
                 let cfg = &inp.settings.home_loop;
-                let np_cfg = cfg.iter().find(|e| e.scene == "now_playing" && e.enabled);
-                let np = np_cfg.is_some() && self.available("nowplaying", now, wall, inp);
-                let np_secs = np_cfg.map_or(NOWPLAYING_S, |e| u64::from(e.duration_s));
                 let mut v: Vec<Slot> = Vec::new();
                 for (i, e) in cfg.iter().enumerate() {
                     if !e.enabled {
@@ -882,7 +996,9 @@ impl Sched {
                     let (id, ok) = match e.scene.as_str() {
                         "weather" => ("weather", true),
                         "almanac" => ("almanac", self.alm_ok),
-                        "now_playing" => continue,
+                        "now_playing" => {
+                            ("nowplaying", self.available("nowplaying", now, wall, inp))
+                        }
                         "calendar" => ("calendar", self.available("calendar", now, wall, inp)),
                         "energy" => ("energy", self.available("energy", now, wall, inp)),
                         "gallery" => ("gallery", self.available("gallery", now, wall, inp)),
@@ -896,9 +1012,6 @@ impl Sched {
                     }
                     let ord = u8::try_from(i * 2).unwrap_or(u8::MAX - 1);
                     v.push(s(id, u64::from(e.duration_s), ord));
-                    if np && (id == "weather" || id == "energy") {
-                        v.push(s("nowplaying", np_secs, ord + 1));
-                    }
                 }
                 if self.available("digest", now, wall, inp) {
                     v.push(s("digest", COND_S, u8::MAX));
@@ -929,7 +1042,14 @@ impl Sched {
     }
 
     /// The scene of the loop at `now`, advancing across expired slots. Returns `(id, loop_start)`.
-    fn pick(&mut self, now: Instant, kind: LoopKind, slots: &[Slot]) -> (&'static str, bool) {
+    fn pick(
+        &mut self,
+        now: Instant,
+        kind: LoopKind,
+        slots: &[Slot],
+        // False ends a P3 insert showing that scene.
+        allowed: impl Fn(&str) -> bool,
+    ) -> (&'static str, bool) {
         let mut started = false;
         if self.kind != Some(kind) {
             self.kind = Some(kind);
@@ -941,6 +1061,7 @@ impl Sched {
         let Some(mut cur) = self.cur.take() else {
             self.back = false;
             self.loop_n += 1;
+            self.turn_n += 1;
             self.cur = Some(Cur {
                 p3: false,
                 wrapped: false,
@@ -950,6 +1071,7 @@ impl Sched {
             });
             return (first.id, true);
         };
+        let entry = cur.start;
         let mut skip = std::mem::take(&mut self.skip) && slots.len() > 1;
         if std::mem::take(&mut self.back) && slots.len() > 1 {
             let t = if cur.p3 {
@@ -973,7 +1095,7 @@ impl Sched {
         }
         for _ in 0..64 {
             let dur = if cur.p3 {
-                Some(P3_S)
+                allowed(cur.id).then_some(P3_S)
             } else {
                 slots.iter().find(|x| x.id == cur.id).map(|x| x.secs)
             };
@@ -1027,6 +1149,9 @@ impl Sched {
                 },
             };
         }
+        if cur.start != entry {
+            self.turn_n += 1;
+        }
         let id = cur.id;
         let idx = slots.iter().position(|x| x.ord == cur.ord).unwrap_or(0);
         self.pos = Some((u8::try_from(idx).unwrap_or(u8::MAX), len));
@@ -1046,23 +1171,22 @@ impl Sched {
         self.update_washer(now, wall, inp);
         self.update_hist(now, wall, inp);
         self.update_ride(now, wall, inp);
-        let music = self.available("nowplaying", now, wall, inp);
-        if music && !self.music {
-            self.insert_next("nowplaying");
-        } else if !music && self.p3 == Some("nowplaying") {
-            self.p3 = None;
-        }
-        self.music = music;
-        let gal = GalleryView::from_data(&inp.data).and_then(|_| {
-            inp.data
-                .images
-                .0
-                .info(super::image::Slot::Gallery)
-                .map(|i| i.rev)
-        });
-        if gal.is_some() && gal != self.gal_rev {
+        self.gallery_select(inp, self.gal_air.is_some());
+        // A new Mosaic photo jumps the queue only while the order is Mosaic alone.
+        let order = &inp.settings.gallery_order;
+        let mosaic_only =
+            order.iter().any(|r| r.enabled) && order.iter().all(|r| !r.enabled || r.id.is_none());
+        let jump = mosaic_only && in_loop(inp, "gallery");
+        let gal = inp
+            .data
+            .images
+            .0
+            .info(ImgSlot::Gallery)
+            .filter(|i| Duration::from_secs(i.age_s) <= GALLERY_FRESH)
+            .map(|i| i.rev);
+        if jump && gal.is_some() && gal != self.gal_rev {
             self.insert_next("gallery");
-        } else if gal.is_none() && self.p3 == Some("gallery") {
+        } else if (!jump || gal.is_none()) && self.p3 == Some("gallery") {
             self.p3 = None;
         }
         self.gal_rev = gal;
@@ -1070,9 +1194,10 @@ impl Sched {
             .data
             .printer(now)
             .is_some_and(|p| p.state.as_deref() == Some("printing"));
-        if printing && !self.printing {
+        let print_on = in_loop(inp, "printer");
+        if printing && !self.printing && print_on {
             self.insert_next("printer");
-        } else if !printing && self.p3 == Some("printer") {
+        } else if (!printing || !print_on) && self.p3 == Some("printer") {
             self.p3 = None;
         }
         self.printing = printing;
@@ -1166,12 +1291,14 @@ impl Sched {
                     self.slots_cache = Some((sk, self.slots(kind, now, wall, inp)));
                 }
                 let slots = self.slots_cache.take().unwrap();
-                let (id, st) = self.pick(now, kind, &slots.1);
+                let allowed = |id: &str| !matches!(id, "gallery" | "printer") || in_loop(inp, id);
+                let (id, st) = self.pick(now, kind, &slots.1, allowed);
                 self.slots_cache = Some(slots);
                 loop_start = st;
                 id
             }
         };
+        self.gallery_air(inp, scene);
         let night = scene == "night";
         let ride = matches!(scene, "ride" | "ridesum");
 
@@ -1285,8 +1412,9 @@ mod tests {
         LwCalEvent, LwCalendar, LwEnergy, LwGarage, LwHouse, LwLeak, LwSnapshot, LwUps, LwWasher,
         LwWindow,
     };
+    use crate::lw::image::Slot as ImgSlot;
     use crate::lw::TimeStatus;
-    use crate::models::LwSettings;
+    use crate::models::{LwGalleryRow, LwSettings};
     use crate::pages::LocalTime;
     use std::sync::Arc;
 
@@ -1894,44 +2022,132 @@ mod tests {
         s.tick(at(t0, secs), &wall(12), i, &AUTO).base.scene
     }
 
+    fn set_scene(i: &mut LwInputs, name: &str, on: bool) {
+        let e = i.settings.home_loop.iter_mut().find(|e| e.scene == name);
+        e.unwrap().enabled = on;
+    }
+
+    fn runs(s: &mut Sched, t0: Instant, i: &LwInputs, secs: u32) -> Vec<(&'static str, u32)> {
+        let mut seen: Vec<(&str, u32)> = Vec::new();
+        for k in 0..secs {
+            let id = scene_at(s, t0, i, f64::from(k));
+            match seen.last_mut() {
+                Some((x, n)) if *x == id => *n += 1,
+                _ => seen.push((id, 1)),
+            }
+        }
+        seen
+    }
+
     #[test]
-    fn now_playing_follows_weather_and_energy_while_playing() {
+    fn now_playing_shows_in_its_place_for_its_seconds() {
         let t0 = Instant::now();
         let mut snap = media("playing");
         snap.energy = Some(Some(LwEnergy {
             house_w: Some(500.0),
             ..LwEnergy::default()
         }));
-        let i = inp(&snap, t0);
-        let mut s = Sched::new();
-        // Weather 20, now playing 15, energy 12, now playing 15, then the loop restarts.
-        let got: Vec<_> = [0.0, 19.0, 21.0, 34.0, 36.0, 46.0, 48.0, 61.0, 63.0]
-            .iter()
-            .map(|t| scene_at(&mut s, t0, &i, *t))
-            .collect();
+        let mut i = inp(&snap, t0);
+        // Default place: after Gallery (none here), so after Energy, once per loop.
         assert_eq!(
-            got,
+            runs(&mut Sched::new(), t0, &i, 68),
             [
-                "weather",
-                "weather",
-                "nowplaying",
-                "nowplaying",
-                "energy",
-                "energy",
-                "nowplaying",
-                "nowplaying",
-                "weather"
+                ("weather", 20),
+                ("energy", 12),
+                ("nowplaying", 15),
+                ("weather", 20),
+                ("energy", 1)
             ]
         );
-        // Paused: no now playing.
-        let mut snap = media("paused");
-        snap.energy = Some(Some(LwEnergy::default()));
-        let i = inp(&snap, t0);
+        // Moved to the front with its own duration.
+        let k = i
+            .settings
+            .home_loop
+            .iter()
+            .position(|e| e.scene == "now_playing")
+            .unwrap();
+        let mut e = i.settings.home_loop.remove(k);
+        e.duration_s = 6;
+        i.settings.home_loop.insert(0, e);
+        assert_eq!(
+            runs(&mut Sched::new(), t0, &i, 27),
+            [("nowplaying", 6), ("weather", 20), ("energy", 1)]
+        );
+        set_scene(&mut i, "now_playing", false);
+        let seen = runs(&mut Sched::new(), t0, &i, 90);
+        assert!(seen.iter().all(|x| x.0 != "nowplaying"));
+        // Paused: not in the loop.
+        let i = inp(&media("paused"), t0);
+        let seen = runs(&mut Sched::new(), t0, &i, 90);
+        assert!(seen.iter().all(|x| x.0 != "nowplaying"));
+    }
+
+    #[test]
+    fn music_start_does_not_jump_the_queue() {
+        let t0 = Instant::now();
         let mut s = Sched::new();
-        let seen: Vec<_> = (0..90)
-            .map(|t| scene_at(&mut s, t0, &i, f64::from(t)))
-            .collect();
-        assert!(!seen.contains(&"nowplaying"));
+        s.alm_ok = true;
+        let idle = inp(&LwSnapshot::default(), t0);
+        assert_eq!(scene_at(&mut s, t0, &idle, 0.0), "weather");
+        let play = inp(&media("playing"), at(t0, 5.0));
+        assert_eq!(scene_at(&mut s, t0, &play, 5.0), "weather");
+        assert_eq!(scene_at(&mut s, t0, &play, 21.0), "almanac");
+    }
+
+    #[test]
+    fn a_new_photo_with_gallery_off_never_shows_it() {
+        let t0 = Instant::now();
+        let mut i = inp(&LwSnapshot::default(), t0);
+        set_scene(&mut i, "gallery", false);
+        let mut s = Sched::new();
+        assert_eq!(scene_at(&mut s, t0, &i, 0.0), "weather");
+        i.data.images.0.install_gallery(photo());
+        for k in 1..70 {
+            assert_ne!(scene_at(&mut s, t0, &i, f64::from(k)), "gallery");
+        }
+        // Turning it on later does not replay the old photo as an insert.
+        set_scene(&mut i, "gallery", true);
+        i.rev += 1;
+        scene_at(&mut s, t0, &i, 70.0);
+        assert_eq!(s.p3, None);
+    }
+
+    #[test]
+    fn switching_a_scene_off_ends_its_insert() {
+        for name in ["gallery", "printer"] {
+            let t0 = Instant::now();
+            let mut snap = LwSnapshot::default();
+            snap.calendar = Some(Some(cal()));
+            let idle = inp(&snap, t0);
+            let mut s = Sched::new();
+            assert_eq!(scene_at(&mut s, t0, &idle, 0.0), "weather");
+            if name == "printer" {
+                snap.printer = printer("printing").printer;
+            }
+            let mut i = inp(&snap, at(t0, 5.0));
+            if name == "gallery" {
+                i.data.images.0.install_gallery(photo());
+            }
+            scene_at(&mut s, t0, &i, 5.0);
+            // Queued, then switched off: dropped.
+            assert_eq!(s.p3, Some(name));
+            assert_eq!(scene_at(&mut s, t0, &i, 21.0), name);
+            set_scene(&mut i, name, false);
+            i.rev += 1;
+            assert_eq!(scene_at(&mut s, t0, &i, 23.0), "calendar", "{name}");
+        }
+        // Switched off while still queued.
+        let t0 = Instant::now();
+        let mut s = Sched::new();
+        let idle = inp(&LwSnapshot::default(), t0);
+        scene_at(&mut s, t0, &idle, 0.0);
+        let mut i = inp(&printer("printing"), at(t0, 1.0));
+        scene_at(&mut s, t0, &i, 1.0);
+        assert_eq!(s.p3, Some("printer"));
+        set_scene(&mut i, "printer", false);
+        i.rev += 1;
+        scene_at(&mut s, t0, &i, 2.0);
+        assert_eq!(s.p3, None);
     }
 
     fn photo() -> crate::lw::image::Photo {
@@ -1969,12 +2185,7 @@ mod tests {
         let i = inp(&snap, t0);
         i.data.images.0.install_gallery(photo());
         let mut s = Sched::new();
-        s.gal_rev = i
-            .data
-            .images
-            .0
-            .info(super::super::image::Slot::Gallery)
-            .map(|x| x.rev);
+        s.gal_rev = i.data.images.0.info(super::ImgSlot::Gallery).map(|x| x.rev);
         let got: Vec<_> = (0..90)
             .map(|t| scene_at(&mut s, t0, &i, f64::from(t)))
             .collect();
@@ -1993,23 +2204,206 @@ mod tests {
         assert!(at5.contains(&"gallery"));
     }
 
-    #[test]
-    fn music_start_raises_p3_once() {
-        let t0 = Instant::now();
+    fn rows(v: &[&str]) -> Vec<LwGalleryRow> {
+        v.iter()
+            .map(|r| match *r {
+                "M" => LwGalleryRow::mosaic(),
+                id => LwGalleryRow::media(id),
+            })
+            .collect()
+    }
+
+    /// Stands in for the image worker: files named `bad*` cannot be read.
+    fn work(i: &LwInputs) {
+        let img = &i.data.images.0;
+        if let Some(id) = img.pending_device() {
+            if id.starts_with("bad") {
+                img.prepare_device(&id, None);
+            } else {
+                img.install_device(&id, photo());
+            }
+        }
+    }
+
+    /// What the Gallery shows on each of its turns: "M" or the media id. The photo must not
+    /// change within a turn.
+    fn turns(s: &mut Sched, t0: Instant, i: &LwInputs, secs: std::ops::Range<u32>) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut last = None;
+        for k in secs {
+            let id = scene_at(s, t0, i, f64::from(k));
+            if id == "gallery" {
+                let img = &i.data.images.0;
+                let row = img.shown_row().expect("a row is showing");
+                let now = (s.turn_n, row.unwrap_or_else(|| "M".into()));
+                match &last {
+                    Some((n, r)) if *n == now.0 => assert_eq!(*r, now.1, "t={k}"),
+                    _ => out.push(now.1.clone()),
+                }
+                last = Some(now);
+            } else {
+                last = None;
+            }
+            work(i);
+        }
+        out
+    }
+
+    fn gallery_inp(t0: Instant, order: &[&str], mosaic: bool) -> LwInputs {
+        let mut i = inp(&LwSnapshot::default(), t0);
+        i.settings.gallery_order = rows(order);
+        if mosaic {
+            i.data.images.0.install_gallery(photo());
+        }
+        i
+    }
+
+    /// Past the first prepare, with the photo from the start not counted as new.
+    fn started(i: &LwInputs) -> Sched {
         let mut s = Sched::new();
-        s.alm_ok = true;
-        let idle = inp(&LwSnapshot::default(), t0);
-        assert_eq!(scene_at(&mut s, t0, &idle, 0.0), "weather");
-        // Music starts mid-weather: it follows at once (the regular slot is next anyway).
-        let play = inp(&media("playing"), at(t0, 5.0));
-        assert_eq!(scene_at(&mut s, t0, &play, 5.0), "weather");
-        assert_eq!(scene_at(&mut s, t0, &play, 21.0), "nowplaying");
-        assert_eq!(scene_at(&mut s, t0, &play, 40.0), "almanac");
-        // Music stops: a pending insert is dropped.
-        s.insert_next("nowplaying");
-        let stop = inp(&media("idle"), at(t0, 41.0));
-        scene_at(&mut s, t0, &stop, 41.0);
+        s.gal_rev = i.data.images.0.info(ImgSlot::Gallery).map(|x| x.rev);
+        s
+    }
+
+    #[test]
+    fn gallery_turns_follow_the_list_and_wrap() {
+        let t0 = Instant::now();
+        let i = gallery_inp(t0, &["M", "a", "M", "b"], true);
+        let got = turns(&mut started(&i), t0, &i, 0..240);
+        assert_eq!(got, ["M", "a", "M", "b", "M", "a"]);
+        // Device photos alone, repeated, and with Gallery the only scene.
+        let mut i = gallery_inp(t0, &["a", "b", "a", "c"], false);
+        for e in &mut i.settings.home_loop {
+            e.enabled = e.scene == "gallery";
+        }
+        let got = turns(&mut started(&i), t0, &i, 1..100);
+        assert_eq!(got, ["a", "b", "a", "c", "a"]);
+    }
+
+    #[test]
+    fn gallery_skips_rows_with_nothing_to_show() {
+        let t0 = Instant::now();
+        let mut i = gallery_inp(t0, &["M", "a", "bad", "b", "c"], false);
+        i.settings.gallery_order[3].enabled = false;
+        let got = turns(&mut started(&i), t0, &i, 0..160);
+        assert_eq!(got, ["a", "c", "a", "c"]);
+        // Nothing usable: Gallery leaves the loop.
+        let i = gallery_inp(t0, &["bad1", "bad2"], true);
+        assert!(turns(&mut started(&i), t0, &i, 0..100).is_empty());
+        let mut i = gallery_inp(t0, &["M"], true);
+        i.settings.gallery_order[0].enabled = false;
+        assert!(turns(&mut started(&i), t0, &i, 0..100).is_empty());
+    }
+
+    #[test]
+    fn a_new_mosaic_photo_does_not_break_the_order() {
+        let t0 = Instant::now();
+        let i = gallery_inp(t0, &["a", "M"], true);
+        let mut s = started(&i);
+        // Turn one (a) starts at 20 s; Mosaic sends a photo during it.
+        assert_eq!(turns(&mut s, t0, &i, 0..25), ["a"]);
+        let rev = i.data.images.0.gallery_shown().unwrap().0;
+        i.data.images.0.install_gallery(photo());
+        assert_eq!(scene_at(&mut s, t0, &i, 25.0), "gallery");
         assert_eq!(s.p3, None);
+        assert_eq!(i.data.images.0.gallery_shown().unwrap().0, rev);
+        assert_eq!(turns(&mut s, t0, &i, 26..100), ["a", "M"]);
+    }
+
+    #[test]
+    fn a_row_added_above_keeps_the_place_of_the_repeated_row_showing() {
+        let t0 = Instant::now();
+        let mut i = gallery_inp(t0, &["M", "a", "M", "b"], true);
+        let mut s = started(&i);
+        assert_eq!(turns(&mut s, t0, &i, 0..105), ["M", "a", "M"]);
+        // Mid-way through the second Mosaic turn.
+        i.settings.gallery_order = rows(&["x", "M", "a", "M", "b"]);
+        i.rev += 1;
+        work(&i);
+        let next = turns(&mut s, t0, &i, 105..160);
+        assert_eq!(next.last().map(String::as_str), Some("b"), "{next:?}");
+    }
+
+    #[test]
+    fn a_removed_row_stops_showing_and_the_position_survives_edits() {
+        let t0 = Instant::now();
+        let mut i = gallery_inp(t0, &["a", "b", "c"], false);
+        let mut s = started(&i);
+        assert_eq!(turns(&mut s, t0, &i, 0..25), ["a"]);
+        // Reordered mid-turn: the photo stays.
+        i.settings.gallery_order = rows(&["b", "a", "c"]);
+        i.rev += 1;
+        scene_at(&mut s, t0, &i, 25.0);
+        assert_eq!(i.data.images.0.shown_row(), Some(Some("a".into())));
+        // Its row removed: another shows at once.
+        i.settings.gallery_order = rows(&["b", "c"]);
+        i.rev += 1;
+        work(&i);
+        assert_eq!(scene_at(&mut s, t0, &i, 26.0), "gallery");
+        assert_ne!(i.data.images.0.shown_row(), Some(Some("a".into())));
+    }
+
+    /// (order, seconds watched: one turn or two, edited order, rows seen next)
+    type Edit = (
+        &'static [&'static str],
+        u32,
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+
+    #[test]
+    fn editing_the_order_between_turns_keeps_the_next_row() {
+        let cases: [Edit; 5] = [
+            // The row just shown is deleted.
+            (&["a", "b", "c"], 45, &["b", "c"], &["b", "c"]),
+            // A row is added above.
+            (&["a", "b", "c"], 45, &["x", "a", "b", "c"], &["b", "c"]),
+            // The next row is removed: the one after it follows.
+            (&["a", "b", "c"], 45, &["a", "c"], &["c", "a"]),
+            // Repeated rows: the one nearest the old place.
+            (
+                &["M", "a", "M", "b"],
+                85,
+                &["x", "M", "a", "M", "b"],
+                &["M", "b"],
+            ),
+            (
+                &["x", "M", "a", "M", "b"],
+                125,
+                &["M", "a", "M", "b"],
+                &["M", "b"],
+            ),
+        ];
+        for (n, (order, secs, edited, want)) in cases.into_iter().enumerate() {
+            let t0 = Instant::now();
+            let mut i = gallery_inp(t0, order, true);
+            let mut s = started(&i);
+            turns(&mut s, t0, &i, 0..secs);
+            i.settings.gallery_order = rows(edited);
+            i.rev += 1;
+            let got = turns(&mut s, t0, &i, secs..secs + 80);
+            assert_eq!(&got[..2], want, "case {n}");
+        }
+    }
+
+    #[test]
+    fn a_show_holds_the_current_row_even_with_gallery_off() {
+        let t0 = Instant::now();
+        let mut i = gallery_inp(t0, &["a", "b"], false);
+        set_scene(&mut i, "gallery", false);
+        let mut s = started(&i);
+        for k in 0..3 {
+            scene_at(&mut s, t0, &i, f64::from(k));
+            work(&i);
+        }
+        assert!(s.available("gallery", at(t0, 3.0), &wall(12), &i));
+        s.held = Some(true);
+        for k in 3..60 {
+            scene_at(&mut s, t0, &i, f64::from(k));
+            s.reset_loop();
+            work(&i);
+            assert_eq!(i.data.images.0.shown_row(), Some(Some("a".into())), "{k}");
+        }
     }
 
     fn printer(state: &str) -> LwSnapshot {

@@ -6,7 +6,7 @@
     "license": {
       "name": "Proprietary"
     },
-    "version": "0.1.78"
+    "version": "0.1.79"
   },
   "servers": [
     {
@@ -5472,6 +5472,36 @@
           }
         }
       },
+      "LwGalleryKind": {
+        "type": "string",
+        "enum": [
+          "mosaic",
+          "media"
+        ]
+      },
+      "LwGalleryRow": {
+        "type": "object",
+        "description": "One row of the Gallery photo order.",
+        "required": [
+          "kind",
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Media id (`kind: media` only)."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LwGalleryKind"
+          }
+        }
+      },
       "LwGarage": {
         "type": "object",
         "properties": {
@@ -6403,6 +6433,19 @@
               "tone_map": "mantiuk_simple",
               "warmth": 0.0
             }
+          },
+          "gallery_order": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LwGalleryRow"
+            },
+            "description": "What the Gallery scene shows, one row per turn. Empty means one Mosaic row. Omitted from\nsettings.json while default.",
+            "default": [
+              {
+                "enabled": true,
+                "kind": "mosaic"
+              }
+            ]
           },
           "home_loop": {
             "type": "array",
@@ -8695,6 +8738,7 @@
                 "r": 255
               },
               "effect": "solid",
+              "motion_intensity": 75,
               "on": false,
               "sample_method": "vivid",
               "sample_region": "auto",
@@ -9034,7 +9078,8 @@
           "solid",
           "rainbow",
           "breathe",
-          "scene"
+          "scene",
+          "motion"
         ]
       },
       "StripSettings": {
@@ -9058,6 +9103,13 @@
           "effect": {
             "$ref": "#/components/schemas/StripEffect",
             "default": "solid"
+          },
+          "motion_intensity": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Strength of the movement in effect `motion`, 0-100 (0 = colour only).",
+            "default": 75,
+            "minimum": 0
           },
           "on": {
             "type": "boolean",

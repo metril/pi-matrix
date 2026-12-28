@@ -3,7 +3,7 @@ import { Button, Group, Row } from '../../components/controls';
 import { client } from '../../lib/api';
 import { useLwState, type LwSettings, type LwState, type Worlds } from '../../lib/lw';
 
-export const nice = (s: string) => s.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+export const nice = (s: string) => (s === 'nowplaying' ? 'Now Playing' : s.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()));
 export const mosaicText = (m: LwState['mosaic']) => (!m ? 'No data yet' : m.connected ? 'Connected' : nice(m.state));
 
 export function lightText(s: LwState, fl: LwSettings['floor']): string {

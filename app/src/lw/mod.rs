@@ -114,6 +114,20 @@ pub struct LwOut {
     pub strip_rows: Option<(usize, usize)>,
     /// With `strip_rows`: snap each sampled colour to the nearest of these (Gallery photo palette).
     pub strip_palette: Option<Arc<[[u8; 3]]>>,
+    /// Weather behind the drawn world, for strip effect `motion`; `None` for other scenes.
+    pub motion: Option<MotionHint>,
+}
+
+/// What strip effect `motion` cannot read off the picture.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct MotionHint {
+    /// `None` where there is no weather (space, underwater).
+    pub sky: Option<world::Sky>,
+    /// Wind speed, mph (0-40).
+    pub wind: f32,
+    pub tod: world::Tod,
+    /// No dissolve or banner slide is running, so a jump in brightness is the world's own.
+    pub settled: bool,
 }
 
 /// Published at 1 Hz; shown in `/state`.

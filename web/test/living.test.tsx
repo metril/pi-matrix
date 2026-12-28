@@ -22,6 +22,7 @@ const base = {
   floor: { day: 0.5, night: 0.2, chroma_boost: 1.6, spread: 0 },
   mosaic: { base_url: '', group_id: '', endpoint_id: 'pi-matrix', has_api_key: false },
   images: { allowed_hosts: [] },
+  gallery_order: [{ kind: 'mosaic', enabled: true }],
   gallery: { palette: 'fixed', portrait: 'crop_fit', portrait_crop_aspect: '1:1', landscape: 'crop', landscape_threshold: 1.2, focus: 'auto', bar_fill: 'blur', bar_darken: 30, motion: 'off', motion_speed: 1, min_hold_s: 0, auto_levels: true, shadow_gamma: 0.8, floor_day: 0.1, floor_night: 0.05, dither: 'bayer', dither_strength: 0.5 },
 };
 const mk = (o: Record<string, unknown> = {}, g: Record<string, unknown> = {}, fl: Record<string, unknown> = {}) =>
@@ -134,10 +135,21 @@ test('home loop rows, world picker and fold rows render', async () => {
   const { HomeLoop } = await import('../src/screens/lw/HomeLoop');
   const hl = ['weather', 'almanac', 'calendar', 'energy', 'gallery', 'now_playing', 'printer', 'vacuum', 'air'].map((scene) => ({ scene, enabled: true, duration_s: 10 }));
   const h = r(<HomeLoop {...p(mk({ home_loop: hl }))} />);
-  has(h, ['>Home loop<', 'Reorder Weather', 'when active', 'Weather duration', 'Ride, laundry and night take over automatically. Regular loop: 50 s.']);
-  hasNot(h, ['Reorder Now Playing']);
+  has(h, ['>Home loop<', 'Reorder Weather', 'Reorder Now Playing', 'While music plays', 'when active', 'Weather duration', 'Ride, laundry and night take over automatically. Regular loop: 50 s.']);
+  expect(h.match(/when active/g)?.length).toBe(4);
   const w = r(<Worlds {...p(mk({ rotation: { mode: 'random_loop', fixed_world: 'a', pool: ['a'], seasons: {} } }))} worlds={[{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Beta' }] as never} />);
   has(w, ['1</b> of 2 selected', 'Select all', 'None', 'aria-label="Search worlds"', 'aria-expanded="false"', 'Save', 'Reset to defaults', 'resets all settings']);
   hasNot(w, ['type="checkbox"', 'wthumb']);
   hasNot(w, ['>default<']);
+});
+
+test('photo order lists rows with grip, switch and remove, before the photo settings', () => {
+  const rows = [{ kind: 'mosaic', enabled: true }, { kind: 'media', id: 'abc', enabled: false }, { kind: 'mosaic', enabled: true }];
+  const h = r(<Photos {...p(mk({ gallery_order: rows }))} />);
+  has(h, ['>Photo order<', 'Reorder Mosaic, row 1', 'Reorder Mosaic, row 3', 'Remove Mosaic, row 3', 'Reorder abc', 'Remove Mosaic', 'Remove abc', 'Add photo', 'Add Mosaic']);
+  expect(h.match(/class="grip"/g)?.length).toBe(3);
+  expect(h.match(/role="switch"|type="checkbox"/g)?.length).toBeGreaterThanOrEqual(3);
+  expect(h.indexOf('>Photo order<')).toBeLessThan(h.indexOf('>Photos<'));
+  // a lone Mosaic row cannot be removed (an empty list is the same thing)
+  expect(r(<Photos {...p()} />)).toMatch(/disabled[^>]*aria-label="Remove Mosaic"|aria-label="Remove Mosaic"[^>]*disabled/);
 });

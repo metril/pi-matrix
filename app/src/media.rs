@@ -719,6 +719,12 @@ impl MediaStore {
         self.shared.read(id)
     }
 
+    /// `file` bytes for another thread.
+    pub fn reader(&self) -> impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static {
+        let s = self.shared.clone();
+        move |id| s.read(id).map(|f| f.0)
+    }
+
     /// Exists and is stored on disk (not temporary).
     pub fn exists_persistent(&self, id: &str) -> bool {
         lock(&self.shared.inner).items.iter().any(|i| i.id == id)

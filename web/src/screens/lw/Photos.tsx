@@ -6,6 +6,7 @@ import { client } from '../../lib/api';
 import { errorText } from '../../lib/copy';
 import { GDEF, lines, putLw, useLw, useLwState, type Gallery, type Looks, type LwSettings } from '../../lib/lw';
 import { AppCtx } from '../../lib/store';
+import { PhotoOrder } from './PhotoOrder';
 import { mosaicText } from './Status';
 
 type P = { lw: LwSettings; setLw: (v: LwSettings) => void; unit: string };
@@ -140,6 +141,7 @@ export function Photos({ lw, setLw, unit, looks = [] }: P & { looks?: Looks }) {
   };
   return (
     <>
+      <PhotoOrder {...{ lw, setLw, unit }} />
       <Group title="Photos">
         {looks.length > 0 && <div class="pad"><Select label="Look" value={g.look ?? 'pixel_art'} onChange={(e) => setG({ look: e.currentTarget.value as Gallery['look'] })}>{looks.map((l) => <option value={l.id}>{l.name}</option>)}</Select></div>}
         <Row label="Photo source" secondary={m?.last_error ?? undefined}><span class="num">{lw.mosaic.base_url ? mosaicText(m) : 'Not set up'}</span></Row>

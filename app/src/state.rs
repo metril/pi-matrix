@@ -16,9 +16,9 @@ use crate::lw::world::{Sky, Tod};
 use crate::lw::{LwControl, LwInputs, LwMode, LwPlaylist, LwStatus, TimeStatus};
 use crate::media::{MediaError, MediaInfo, MediaStore, Prepared};
 use crate::models::{
-    Content, FanSettings, FieldError, LwSettings, NetworkSettings, PanelSettings, PanelUpdate,
-    PowerSettings, StatsReporting, StripEffect, StripSettings, TelemetrySettings, UpdateSettings,
-    Validate,
+    check_gallery_order_input, retain_gallery_media, Content, FanSettings, FieldError,
+    LwGalleryRow, LwSettings, NetworkSettings, PanelSettings, PanelUpdate, PowerSettings,
+    StatsReporting, StripEffect, StripSettings, TelemetrySettings, UpdateSettings, Validate,
 };
 use crate::pages::MediaSource;
 use crate::power::{PowerEstimate, PowerStatus};
@@ -639,6 +639,15 @@ impl AppState {
         library: LibraryStore,
         media: MediaStore,
     ) -> Arc<AppState> {
+        // Gallery rows whose media is gone are dropped on load.
+        let mut order = settings.get_arc().living_window.gallery_order.clone();
+        if retain_gallery_media(&mut order, |id| media.exists_persistent(id)) {
+            if let Err(e) = settings.update(|s| s.living_window.gallery_order = order) {
+                eprintln!("gallery order: {e}");
+            }
+        }
+        let rt = LwRt::default();
+        rt.data.images.0.set_device_loader(Arc::new(media.reader()));
         let live = Live {
             stats: stats.read(),
             stats_pub: (None, Instant::now()),
@@ -667,7 +676,7 @@ impl AppState {
             order: Mutex::new(()),
             stop: AtomicBool::new(false),
             reinit_s: 0.into(),
-            lw: Mutex::new(LwRt::default()),
+            lw: Mutex::new(rt),
             time: Mutex::new(TimePoller::new()),
             ptp: Default::default(),
             boot_id: new_boot_id(),
@@ -910,11 +919,31 @@ impl AppState {
             return Err(MediaDelete::InUse(users));
         }
         self.media.delete(id).map_err(MediaDelete::Media)?;
+        self.drop_gallery_media(id);
         drop(_o);
         self.flush();
         self.library.bump();
         self.sync_library_event();
         Ok(())
+    }
+
+    /// Removes a deleted photo from the Gallery order (under the setter lock).
+    fn drop_gallery_media(&self, id: &str) {
+        let mut order = self.settings.get_arc().living_window.gallery_order.clone();
+        if retain_gallery_media(&mut order, |x| x != id) {
+            match self
+                .settings
+                .update(|s| s.living_window.gallery_order = order)
+            {
+                Ok(s) => {
+                    lock(&self.lw).rev += 1;
+                    let view = crate::api::lw_settings_view(&s.living_window);
+                    self.publish(Event::LwSettings(view));
+                }
+                Err(e) => eprintln!("gallery order: {e}"),
+            }
+        }
+        lock(&self.lw).data.images.0.forget_device(id);
     }
 
     pub fn set_strip(&self, p: StripSettings) -> Result<StripSettings, SettingsError> {
@@ -1041,13 +1070,17 @@ impl AppState {
     /// Replace settings, library and persistent media with validated backup content.
     pub(crate) fn restore(
         &self,
-        settings: crate::models::Settings,
+        mut settings: crate::models::Settings,
         lib: Library,
         media: Prepared,
     ) -> Result<(), BackupError> {
         let _o = lock(&self.order);
         let prev_lib = (*self.library.get()).clone();
         let prev_set = self.settings.get();
+        let ids = media.ids();
+        retain_gallery_media(&mut settings.living_window.gallery_order, |id| {
+            ids.contains(id)
+        });
         let staged = self.media.stage(media)?;
         // Order: media index (old + new), library, settings, final index, old files last.
         if let Err(e) = staged.publish() {
@@ -1085,6 +1118,7 @@ impl AppState {
         if !s.living_window.enabled {
             self.lw_images_off();
         }
+        lock(&self.lw).data.images.0.forget_devices();
         self.lw_sync();
         let _ = self.fans.set(s.fans.clone());
         let _ = self.fans.set_window(s.telemetry.fans.rpm_window_s);
@@ -1260,6 +1294,12 @@ impl AppState {
                 crate::models::check_home_loop_input(&list).map_err(SettingsError::Invalid)?;
             }
         }
+        if let Some(arr) = patch.get("gallery_order").filter(|v| v.is_array()) {
+            if let Ok(list) = serde_json::from_value::<Vec<LwGalleryRow>>(arr.clone()) {
+                check_gallery_order_input(&list, |id| self.media.exists_persistent(id))
+                    .map_err(SettingsError::Invalid)?;
+            }
+        }
         let new = apply_patch(&cur, patch)?;
         self.set_lw_settings_locked(new)
     }
@@ -1337,6 +1377,11 @@ impl AppState {
             }
         }
         let store = rt.data.images.0.clone();
+        // Device photos are prepared by the image worker.
+        if lw.enabled && lw.gallery_order.iter().any(|r| r.id.is_some()) {
+            rt.pipe
+                .get_or_insert_with(|| Pipeline::start(store.clone()));
+        }
         drop(rt);
         if lw.enabled && store.set_gallery_opts(lw.gallery) {
             // Re-quantise the held photo off the caller's thread.
@@ -2916,6 +2961,78 @@ mod tests {
             .filter(|e| matches!(e, Event::LwSettings(_)))
             .count();
         assert_eq!(n, 1);
+    }
+
+    fn png(r: u8) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([r, 0, 0, 255]));
+        let mut o = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut o, image::ImageFormat::Png).unwrap();
+        o.into_inner()
+    }
+
+    #[test]
+    fn gallery_rows_follow_the_media_library() {
+        use crate::models::{default_gallery_order, LwGalleryRow};
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let a = s.add_media(&png(1), "a", false).unwrap().id;
+        let t = s.add_media(&png(2), "t", true).unwrap().id;
+        let order = |s: &AppState| s.settings.get().living_window.gallery_order;
+        // Unknown and temporary ids are refused.
+        for id in [t.as_str(), "nope"] {
+            let r = s.patch_lw_settings(serde_json::json!({
+                "gallery_order": [{"kind": "media", "id": id, "enabled": true}]
+            }));
+            assert!(matches!(r, Err(SettingsError::Invalid(_))), "{id}: {r:?}");
+        }
+        let rows = serde_json::json!({"gallery_order": [
+            {"kind": "mosaic", "enabled": true},
+            {"kind": "media", "id": a, "enabled": true},
+            {"kind": "media", "id": a, "enabled": false},
+        ]});
+        s.patch_lw_settings(rows.clone()).unwrap();
+        assert_eq!(order(&s).len(), 3);
+        // Deleting the photo removes its rows and says so.
+        let sub = s.subscribe();
+        sub.recv_timeout(T).unwrap();
+        s.delete_media(&a).unwrap();
+        assert_eq!(order(&s), default_gallery_order());
+        assert!(sub.try_iter().any(|e| matches!(e, Event::LwSettings(_))));
+        // An empty list falls back to the default.
+        let out = s
+            .patch_lw_settings(serde_json::json!({"gallery_order": []}))
+            .unwrap();
+        assert_eq!(out.gallery_order, default_gallery_order());
+        // A row whose file is gone is dropped on load.
+        let b = s.add_media(&png(3), "b", false).unwrap().id;
+        let mut lw = s.settings.get().living_window;
+        lw.gallery_order = vec![LwGalleryRow::media("gone"), LwGalleryRow::media(&b)];
+        s.set_lw_settings(lw).unwrap();
+        s.flush();
+        drop(sub);
+        drop(s);
+        let s = mk(d.path());
+        assert_eq!(order(&s), [LwGalleryRow::media(&b)]);
+    }
+
+    #[test]
+    fn restore_drops_gallery_rows_the_backup_has_no_media_for() {
+        use crate::backup::{import_tar, snapshot};
+        use crate::models::LwGalleryRow;
+        let d = tempfile::tempdir().unwrap();
+        let a = mk(&d.path().join("a"));
+        let m = a.add_media(&png(1), "p", false).unwrap().id;
+        let mut lw = a.settings.get().living_window;
+        lw.gallery_order = vec![LwGalleryRow::media("gone"), LwGalleryRow::media(&m)];
+        a.set_lw_settings(lw).unwrap();
+        let mut backup = Vec::new();
+        snapshot(&a).write_to(&mut backup).unwrap();
+        let b = mk(&d.path().join("b"));
+        import_tar(&b, backup.as_slice()).unwrap();
+        assert_eq!(
+            b.settings.get().living_window.gallery_order,
+            [LwGalleryRow::media(&m)]
+        );
     }
 
     #[test]
