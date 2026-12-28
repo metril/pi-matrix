@@ -162,6 +162,9 @@ pub struct LwStatus {
     /// The rotation has an earlier world to go back to.
     #[serde(default)]
     pub world_back: bool,
+    /// The rotation has no other world to step to.
+    #[serde(skip)]
+    pub world_stuck: bool,
     /// Deprecated: use `paused_until` in `DisplayStatus`. End of a timed display pause, unix
     /// seconds; null when not paused (or paused without an end).
     #[serde(default)]

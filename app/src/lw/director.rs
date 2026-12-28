@@ -181,8 +181,12 @@ pub struct Director {
     over_world: Option<&'static str>,
     /// `Show { sky, tod }` for the length of the hold.
     over_look: (Option<Sky>, Option<Tod>),
-    /// A Home loop began (or the rotation settings changed) and no pick was made yet.
+    /// A Home loop began and no pick was made yet.
     new_loop: bool,
+    /// The rotation settings changed and no pick was made yet.
+    new_cfg: bool,
+    /// The panel is held by a manual world change outside the loop; a pause keeps it up.
+    over_step: bool,
     /// A loop began while a `show` or test card held the panel.
     loop_owed: bool,
     seen_rev: Option<u64>,
@@ -494,6 +498,8 @@ impl Director {
             over_world: None,
             over_look: (None, None),
             new_loop: false,
+            new_cfg: false,
+            over_step: false,
             loop_owed: false,
             seen_rev: None,
             force: None,
@@ -543,17 +549,7 @@ impl Director {
                 } else {
                     Dir::Prev
                 };
-                let cfg = inp.settings.rotation.clone();
-                let l = wall.local;
-                let lat = site_of(inp, now).map(|s| s.lat);
-                if let Some(w) =
-                    self.rot
-                        .step(&cfg, dir, (l.year, l.month, l.day), lat, &mut self.amb)
-                {
-                    self.rot_world = static_world(&w).unwrap_or("skyline");
-                    self.over_world = None;
-                    self.over_look = (None, None);
-                }
+                self.step_world(dir, inp, now, wall);
             }
             LwControl::Show {
                 scene,
@@ -581,6 +577,7 @@ impl Director {
                     // replayed on a first frame, it still ends with the hold it started
                     let until = inp.show_until.map_or(until, |u| u.min(until));
                     self.over = Some((s, until));
+                    self.over_step = false;
                 }
             }
             LwControl::Release => {
@@ -601,6 +598,49 @@ impl Director {
             LwControl::TestCard { .. } => {}
         }
         true
+    }
+
+    /// A manual world change (`rotation::Rotation::step`). The stepped world gets the full Weather
+    /// duration, and comes up if something else shows. In a Weather turn of several worlds it takes
+    /// the place of the showing one: as many follow as would have.
+    fn step_world(&mut self, dir: Dir, inp: &LwInputs, now: Instant, wall: &Wall) {
+        let l = wall.local;
+        let lat = site_of(inp, now).map(|s| s.lat);
+        let date = (l.year, l.month, l.day);
+        let cfg = &inp.settings.rotation;
+        let Some(w) = self
+            .rot
+            .step(cfg, dir, date, lat, self.rot_world, &mut self.amb)
+        else {
+            return;
+        };
+        self.rot_world = static_world(&w).unwrap_or("skyline");
+        // This is the loop's world: a pick still owed would replace it.
+        (self.new_loop, self.new_cfg, self.loop_owed) = (false, false, false);
+        self.over_world = None;
+        self.over_look = (None, None);
+        if self.over.as_ref().is_some_and(|o| o.0 != Sel::Weather) {
+            self.over = None;
+        }
+        if self.over.is_some() {
+            return;
+        }
+        if self.sched.looping() {
+            if self.sel != Some(Sel::Weather) {
+                self.sched.goto_weather();
+            }
+            self.sched.restart();
+        } else {
+            // Night, a ride: no loop to move, so the world is held for Weather's usual turn.
+            let secs = inp
+                .settings
+                .home_loop
+                .iter()
+                .find(|e| e.scene == "weather")
+                .map_or(20, |e| e.duration_s);
+            self.over = Some((Sel::Weather, now + Duration::from_secs(secs.into())));
+            self.over_step = true;
+        }
     }
 
     fn choose(&mut self, now: Instant, mode: &LwMode, plan: &Plan) -> Sel {
@@ -657,6 +697,9 @@ impl Director {
                 .last_now
                 .map_or(Duration::ZERO, |p| now.saturating_duration_since(p));
             self.sched.hold(gap);
+            if let Some((_, until)) = self.over.as_mut().filter(|_| self.over_step) {
+                *until += gap;
+            }
         }
         self.last_now = Some(now);
         self.t += dt;
@@ -668,7 +711,8 @@ impl Director {
             self.seen_rev = Some(inputs.rev);
             if self.rot_cfg.as_ref() != Some(&inputs.settings.rotation) {
                 self.rot_cfg = Some(inputs.settings.rotation.clone());
-                self.new_loop = true;
+                self.rot.clear_forward();
+                self.new_cfg = true;
             }
         }
         self.sched.alm_ok = alm_ok;
@@ -678,6 +722,12 @@ impl Director {
             _ => matches!(mode, LwMode::TestCard { until, .. } if now < *until).then_some(false),
         };
         let plan = self.sched.tick(now, &wall, inputs, mode);
+        // A loop boundary in the same tick picks its own world.
+        if plan.world_next && !plan.loop_start {
+            if let Some(w) = self.rot.advance(&inputs.settings.rotation, &mut self.amb) {
+                self.rot_world = static_world(&w).unwrap_or("skyline");
+            }
+        }
         let mut sel = self.choose(now, mode, &plan);
         // A `show` or test card restarts the loop every frame; the world is picked when it ends.
         self.loop_owed |= plan.loop_start;
@@ -734,6 +784,13 @@ impl Director {
         self.status.loop_index = pos.map(|p| p.0);
         self.status.loop_len = pos.map(|p| p.1);
         self.status.world_back = self.rot.can_back();
+        let l = wall.local;
+        self.status.world_stuck = !self.rot.can_step(
+            &inputs.settings.rotation,
+            (l.year, l.month, l.day),
+            site_of(inputs, now).map(|s| s.lat),
+            self.rot_world,
+        );
         let utc = m::floor(wall.utc_s) as i64;
         self.status.events_paused_until = inputs.paused_until.filter(|&u| inputs.paused && u > utc);
         (self.status.washer, self.status.p0, self.status.p1) = {
@@ -758,10 +815,15 @@ impl Director {
         lw
     }
 
-    /// Picks the rotation's world at a Home loop boundary and mounts the world to show.
+    /// Picks the rotation's world at a Home loop boundary (held while paused) and mounts the world to show.
     fn update_world(&mut self, sel: &Sel, inp: &LwInputs, wall: &Wall, now: Instant) {
-        if self.new_loop && matches!(sel, Sel::Weather | Sel::Almanac) {
+        if (self.new_loop || self.new_cfg) && matches!(sel, Sel::Weather | Sel::Almanac) {
+            let cfg = std::mem::take(&mut self.new_cfg);
+            // A pause holds the world: a loop boundary reached under it picks nothing.
             self.new_loop = false;
+            if inp.paused && !cfg {
+                return self.mount(sel);
+            }
             let l = wall.local;
             let lat = site_of(inp, now).map(|s| s.lat);
             let w = self.rot.pick(
@@ -773,6 +835,11 @@ impl Director {
             );
             self.rot_world = static_world(&w).unwrap_or("skyline");
         }
+        self.mount(sel);
+    }
+
+    /// Asks the weather scene for the world to show.
+    fn mount(&mut self, sel: &Sel) {
         let want = self
             .over_world
             // an alert or a test card only interrupts the shown world
@@ -1760,6 +1827,217 @@ mod tests {
         j.control = Some((6, LwControl::PrevWorld));
         run(&mut d, t0 + Duration::from_millis(200), wall(12, 0), &j, &m);
         assert_eq!(d.world, w0);
+    }
+
+    /// A Director driven once a second.
+    struct Sim {
+        d: Director,
+        t0: Instant,
+        k: u64,
+        seq: u64,
+        day: u8,
+        i: LwInputs,
+    }
+
+    impl Sim {
+        /// Home loop of `scenes` (10 s each) under `mode`.
+        fn new(mode: crate::models::LwRotationMode, row: u8, scenes: &[&str]) -> Sim {
+            let mut i = inputs(1, true, None);
+            i.settings.rotation.mode = mode;
+            i.settings.rotation.worlds_in_a_row = row;
+            for e in &mut i.settings.home_loop {
+                e.enabled = scenes.contains(&e.scene.as_str());
+                e.duration_s = 10;
+            }
+            let mut s = Sim {
+                d: Director::new(),
+                t0: Instant::now(),
+                k: 0,
+                seq: 0,
+                day: 17,
+                i,
+            };
+            s.frame();
+            s
+        }
+        fn frame(&mut self) {
+            let mut w = wall(12, 0);
+            w.local.day = self.day;
+            let m = LwMode::Playlist(LwPlaylist::Home);
+            let t = self.t0 + Duration::from_millis(self.k);
+            run(&mut self.d, t, w, &self.i, &m);
+        }
+        /// `secs` one-second frames; the world after each.
+        fn run(&mut self, secs: u64) -> Vec<&'static str> {
+            (0..secs)
+                .map(|_| {
+                    self.k += 1000;
+                    self.frame();
+                    self.d.world
+                })
+                .collect()
+        }
+        fn send(&mut self, c: LwControl) -> &'static str {
+            self.seq += 1;
+            self.i.control = Some((self.seq, c));
+            self.k += 100;
+            self.frame();
+            self.d.world
+        }
+    }
+
+    /// Lengths and worlds of the runs of one world.
+    fn runs(v: &[&'static str]) -> Vec<(&'static str, usize)> {
+        let mut out: Vec<(&'static str, usize)> = Vec::new();
+        for w in v {
+            match out.last_mut() {
+                Some(l) if l.0 == *w => l.1 += 1,
+                _ => out.push((w, 1)),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_fixed_world_steps_for_the_rest_of_the_loop_only() {
+        use crate::models::LwRotationMode::Fixed;
+        let mut s = Sim::new(Fixed, 1, &["weather"]);
+        s.run(7);
+        let w = s.send(LwControl::NextWorld);
+        assert_ne!(w, "skyline");
+        assert_eq!(s.d.status().world.as_deref(), Some(w));
+        // The full dwell from the step, then home again.
+        assert_eq!(s.run(9), vec![w; 9]);
+        assert_eq!(s.run(2).last(), Some(&"skyline"));
+        assert_eq!(s.i.settings.rotation.fixed_world, "skyline");
+    }
+
+    #[test]
+    fn a_step_while_paused_stays_paused_on_the_new_world() {
+        use crate::models::LwRotationMode::{DailyShuffle, Fixed, RandomLoop};
+        for mode in [Fixed, DailyShuffle, RandomLoop] {
+            let mut s = Sim::new(mode, 1, &["weather"]);
+            s.run(3);
+            s.i.paused = true;
+            let w0 = s.d.world;
+            assert_eq!(s.run(30), vec![w0; 30], "{mode:?}");
+            let w1 = s.send(LwControl::NextWorld);
+            assert_ne!(w1, w0, "{mode:?}");
+            s.day += 1;
+            assert_eq!(s.run(60), vec![w1; 60], "{mode:?}");
+            assert_eq!(s.send(LwControl::PrevWorld), w0, "{mode:?}");
+            assert_eq!(s.run(30), vec![w0; 30], "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_loop_boundary_reached_while_paused_keeps_the_world() {
+        use crate::models::LwRotationMode::RandomLoop;
+        let mut s = Sim::new(RandomLoop, 1, &["weather", "almanac"]);
+        s.run(12);
+        assert_eq!(s.d.status().scene, "almanac");
+        let w = s.d.world;
+        s.i.paused = true;
+        // Skipping wraps into a new loop.
+        s.send(LwControl::NextScene);
+        assert_eq!(s.d.status().scene, "weather");
+        assert_eq!(s.d.world, w);
+    }
+
+    #[test]
+    fn worlds_in_a_row_shows_that_many_each_for_weathers_duration() {
+        use crate::models::LwRotationMode::RandomLoop;
+        let mut s = Sim::new(RandomLoop, 3, &["weather", "almanac"]);
+        let mut seen = vec![(s.d.status().scene, s.d.status().loop_index, s.d.world)];
+        for _ in 0..85 {
+            s.run(1);
+            let st = s.d.status();
+            assert_eq!(st.loop_len, Some(2));
+            seen.push((st.scene, st.loop_index, s.d.world));
+        }
+        // Two turns: three worlds of 10 s, then 10 s of the almanac.
+        for turn in [&seen[0..40], &seen[40..80]] {
+            assert!(turn[..30]
+                .iter()
+                .all(|x| x.0 == "weather" && x.1 == Some(0)));
+            assert!(turn[30..].iter().all(|x| x.0 == "almanac"));
+            let w: Vec<_> = turn[..30].iter().map(|x| x.2).collect();
+            let r = runs(&w);
+            assert_eq!(r.iter().map(|x| x.1).collect::<Vec<_>>(), [10, 10, 10]);
+            assert!(r[0].0 != r[1].0 && r[1].0 != r[2].0 && r[0].0 != r[2].0);
+        }
+        assert_ne!(seen[29].2, seen[40].2);
+    }
+
+    #[test]
+    fn worlds_in_a_row_with_weather_alone_and_other_modes() {
+        use crate::models::LwRotationMode::{DailyShuffle, RandomLoop};
+        let mut s = Sim::new(RandomLoop, 4, &["weather"]);
+        let r = runs(&s.run(100));
+        assert!(
+            r.len() >= 9 && r[1..r.len() - 1].iter().all(|x| x.1 == 10),
+            "{r:?}"
+        );
+        let mut s = Sim::new(DailyShuffle, 4, &["weather"]);
+        assert_eq!(runs(&s.run(60)).len(), 1);
+    }
+
+    #[test]
+    fn a_step_takes_the_current_place_in_a_row() {
+        use crate::models::LwRotationMode::RandomLoop;
+        let mut s = Sim::new(RandomLoop, 3, &["weather", "almanac"]);
+        s.run(14);
+        let w = s.send(LwControl::NextWorld);
+        // The second of three: its full dwell, then the third, then the almanac.
+        assert_eq!(s.run(9), vec![w; 9]);
+        assert_ne!(s.run(2)[1], w);
+        assert_eq!(s.d.status().scene, "weather");
+        s.run(10);
+        assert_eq!(s.d.status().scene, "almanac");
+    }
+
+    #[test]
+    fn a_scene_step_leaves_the_whole_weather_turn() {
+        use crate::models::LwRotationMode::RandomLoop;
+        let mut s = Sim::new(RandomLoop, 3, &["weather", "almanac"]);
+        s.run(2);
+        s.send(LwControl::NextScene);
+        assert_eq!(s.d.status().scene, "almanac");
+    }
+
+    #[test]
+    fn a_world_step_on_another_scene_goes_to_the_weather() {
+        use crate::models::LwRotationMode::{Fixed, RandomLoop};
+        for mode in [Fixed, RandomLoop] {
+            for scenes in [&["weather", "almanac"][..], &["almanac"][..]] {
+                let mut s = Sim::new(mode, 1, scenes);
+                if scenes.len() > 1 {
+                    s.run(12);
+                }
+                assert_eq!(s.d.status().scene, "almanac");
+                let w0 = s.d.world;
+                s.send(LwControl::NextWorld);
+                let w = s.run(4)[3];
+                assert_eq!(s.d.status().scene, "weather", "{mode:?} {scenes:?}");
+                assert_ne!(w, w0);
+                assert_eq!(s.run(3), vec![w; 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn rapid_world_steps_accumulate_and_the_last_one_mounts() {
+        use crate::models::LwRotationMode::Fixed;
+        let mut s = Sim::new(Fixed, 1, &["weather"]);
+        for _ in 0..3 {
+            s.send(LwControl::NextWorld);
+        }
+        let w = s.run(5)[4];
+        assert_eq!(s.d.rot_world, w);
+        for _ in 0..3 {
+            s.send(LwControl::PrevWorld);
+        }
+        assert_eq!(s.run(5)[4], "skyline");
     }
 
     #[test]

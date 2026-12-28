@@ -1125,13 +1125,9 @@ async fn display_step_drives_lw_scene_and_world() {
         step(json!({"direction": "next", "target": "page"})).await.0,
         409
     );
-    // Fixed rotation: no world to step to.
-    assert_eq!(
-        step(json!({"direction": "next", "target": "world"}))
-            .await
-            .0,
-        409
-    );
+    // A fixed world steps too.
+    let (c, a) = step(json!({"direction": "next", "target": "world"})).await;
+    assert_eq!((c, a["target"].as_str()), (200, Some("world")));
     let rot = json!({"mode": "random_loop", "pool": ["skyline", "lakeside"]});
     call(
         &s,
@@ -1143,11 +1139,97 @@ async fn display_step_drives_lw_scene_and_world() {
     .await;
     let (c, a) = step(json!({"direction": "next", "target": "world"})).await;
     assert_eq!((c, a["target"].as_str()), (200, Some("world")));
-    // With no history the Director ignores it; the request is still accepted.
+    // With no history it goes to another world.
     assert_eq!(
         step(json!({"direction": "prev", "target": "world"}))
             .await
             .0,
         200
     );
+}
+
+#[tokio::test]
+async fn display_step_auto_follows_what_shows() {
+    use pi_matrix::lw::LwStatus;
+    let s = start().await;
+    let t = s.token().await;
+    let step = |b: Value| call(&s, &t, Method::POST, "/display/step", Some(b));
+    let settings = |rot: Value| {
+        call(
+            &s,
+            &t,
+            Method::PUT,
+            "/lw/settings",
+            Some(json!({"enabled": true, "rotation": rot})),
+        )
+    };
+    assert_eq!(settings(json!({"mode": "fixed"})).await.0, 200);
+    let panel =
+        json!({"on": true, "brightness": 40, "content": {"type": "playlist", "id": "lw-home"}});
+    assert_eq!(
+        call(&s, &t, Method::PUT, "/panel", Some(panel)).await.0,
+        200
+    );
+    s.state.frame_inputs();
+    let show = |scene: &str, len| {
+        s.state.publish_lw(&LwStatus {
+            scene: scene.into(),
+            loop_index: Some(0),
+            loop_len: Some(len),
+            ..LwStatus::default()
+        })
+    };
+    for dir in ["next", "prev"] {
+        show("weather", 1);
+        let (c, a) = step(json!({"direction": dir})).await;
+        assert_eq!((c, a["target"].as_str()), (200, Some("world")));
+    }
+    show("almanac", 2);
+    let (c, a) = step(json!({"direction": "next", "target": "auto"})).await;
+    assert_eq!((c, a["target"].as_str()), (200, Some("scene")));
+    // One world to choose from: the scene moves instead, and with one scene there is nothing.
+    let one = json!({"mode": "random_loop", "pool": ["skyline"]});
+    assert_eq!(settings(one).await.0, 200);
+    let lone = |len| {
+        s.state.publish_lw(&LwStatus {
+            scene: "weather".into(),
+            world_stuck: true,
+            loop_len: Some(len),
+            ..LwStatus::default()
+        })
+    };
+    lone(2);
+    let (c, a) = step(json!({"direction": "next"})).await;
+    assert_eq!((c, a["target"].as_str()), (200, Some("scene")));
+    lone(1);
+    assert_eq!(step(json!({"direction": "next"})).await.0, 409);
+    assert_eq!(
+        step(json!({"direction": "next", "target": "world"}))
+            .await
+            .0,
+        409
+    );
+}
+
+#[tokio::test]
+async fn worlds_in_a_row_is_validated_and_kept() {
+    let s = start().await;
+    let t = s.token().await;
+    let put = |n: i64| {
+        call(
+            &s,
+            &t,
+            Method::PUT,
+            "/lw/settings",
+            Some(json!({"rotation": {"mode": "random_loop", "worlds_in_a_row": n}})),
+        )
+    };
+    for bad in [0, 21] {
+        let (c, e) = put(bad).await;
+        assert_eq!(c, 422, "{bad}");
+        assert_eq!(e["field"], "rotation.worlds_in_a_row");
+    }
+    assert_eq!(put(20).await.0, 200);
+    let (_, g) = call(&s, &t, Method::GET, "/lw/settings", None).await;
+    assert_eq!(g["rotation"]["worlds_in_a_row"], 20);
 }

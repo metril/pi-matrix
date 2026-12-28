@@ -1841,6 +1841,9 @@ pub struct LwRotation {
     /// World ids used by `daily_shuffle` and `random_loop` (at least one, default the classic ones).
     pub pool: Vec<String>,
     pub seasons: LwSeasons,
+    /// How many different worlds one Weather turn of the Home loop shows in `random_loop`, each
+    /// for Weather's duration (1-20, default 1). Other modes ignore it.
+    pub worlds_in_a_row: u8,
 }
 
 impl Default for LwRotation {
@@ -1851,6 +1854,7 @@ impl Default for LwRotation {
             // Classic only: a saved pool that names a newer world is refused by an older app.
             pool: ids(&crate::lw::world::CLASSIC_IDS),
             seasons: LwSeasons::default(),
+            worlds_in_a_row: 1,
         }
     }
 }
@@ -1886,6 +1890,9 @@ impl Validate for LwRotation {
             self.mode,
             LwRotationMode::DailyShuffle | LwRotationMode::RandomLoop
         );
+        if !(1..=20).contains(&self.worlds_in_a_row) {
+            return Err(FieldError::new("worlds_in_a_row", "must be 1-20"));
+        }
         known("pool", &self.pool, pool_used)?;
         let season = self.mode == LwRotationMode::Season;
         let s = &self.seasons;

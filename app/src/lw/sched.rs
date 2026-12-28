@@ -32,6 +32,7 @@ use super::scenes::vacuum::VacuumView;
 use super::scenes::washer::{WasherRaw, WasherSm, WasherView};
 use super::{LwInputs, LwMode, LwPlaylist, Wall};
 use crate::models::LwGalleryRow;
+use crate::models::LwRotationMode;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -368,6 +369,8 @@ pub struct Plan {
     pub corner: Option<P1Kind>,
     /// A loop wrapped (or started) this tick: the world may be re-picked.
     pub loop_start: bool,
+    /// The Weather turn moved on to its next world (`worlds_in_a_row`).
+    pub world_next: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -391,6 +394,8 @@ struct Cur {
     id: &'static str,
     ord: u8,
     start: Instant,
+    /// Worlds the Weather turn has finished.
+    rep: u8,
 }
 
 struct Banner {
@@ -485,6 +490,12 @@ pub struct Sched {
     loop_n: u64,
     skip: bool,
     back: bool,
+    /// A manual world change: the dwell starts over.
+    restart: bool,
+    /// Bring up the Weather scene (a world was asked for).
+    goto: bool,
+    /// Weather's duration ran out with worlds left in its turn.
+    world_next: bool,
     /// (index, length) of the loop slot showing, set by every pick.
     pos: Option<(u8, u8)>,
     p3: Option<&'static str>,
@@ -593,6 +604,9 @@ impl Sched {
             loop_n: 0,
             skip: false,
             back: false,
+            restart: false,
+            goto: false,
+            world_next: false,
             pos: None,
             p3: None,
             gal_rev: None,
@@ -724,6 +738,23 @@ impl Sched {
         self.skip = false;
     }
 
+    /// The showing slot gets its full time again.
+    pub fn restart(&mut self) {
+        self.restart = true;
+    }
+
+    /// Brings up the loop's Weather slot; a loop without one shows it as a P3 insert.
+    pub fn goto_weather(&mut self) {
+        self.goto = true;
+        self.skip = false;
+        self.back = false;
+    }
+
+    /// Whether a Home or Laundry loop is running.
+    pub fn looping(&self) -> bool {
+        self.cur.is_some()
+    }
+
     /// (index, length) of the loop slot showing.
     pub fn pos(&self) -> Option<(u8, u8)> {
         self.pos
@@ -735,6 +766,8 @@ impl Sched {
         self.cur = None;
         self.skip = false;
         self.back = false;
+        self.restart = false;
+        self.goto = false;
         self.pos = None;
     }
 
@@ -1049,6 +1082,8 @@ impl Sched {
         slots: &[Slot],
         // False ends a P3 insert showing that scene.
         allowed: impl Fn(&str) -> bool,
+        // Times Weather's duration runs before the loop moves on.
+        reps: u8,
     ) -> (&'static str, bool) {
         let mut started = false;
         if self.kind != Some(kind) {
@@ -1058,6 +1093,23 @@ impl Sched {
         let first = &slots[0];
         let len = u8::try_from(slots.len()).unwrap_or(u8::MAX);
         self.pos = Some((0, len));
+        let restart = std::mem::take(&mut self.restart);
+        if std::mem::take(&mut self.goto) {
+            let at = self.cur.as_ref().map_or(0, |c| c.ord);
+            let there = self.cur.as_ref().is_some_and(|c| c.id == "weather");
+            if !there {
+                let slot = slots.iter().find(|x| x.id == "weather");
+                self.cur = Some(Cur {
+                    p3: slot.is_none(),
+                    wrapped: false,
+                    id: "weather",
+                    ord: slot.map_or(at, |x| x.ord),
+                    start: now,
+                    rep: 0,
+                });
+                self.turn_n += 1;
+            }
+        }
         let Some(mut cur) = self.cur.take() else {
             self.back = false;
             self.loop_n += 1;
@@ -1068,9 +1120,13 @@ impl Sched {
                 id: first.id,
                 ord: first.ord,
                 start: now,
+                rep: 0,
             });
             return (first.id, true);
         };
+        if restart {
+            cur.start = now;
+        }
         let entry = cur.start;
         let mut skip = std::mem::take(&mut self.skip) && slots.len() > 1;
         if std::mem::take(&mut self.back) && slots.len() > 1 {
@@ -1090,6 +1146,7 @@ impl Sched {
                 id: t.id,
                 ord: t.ord,
                 start: now,
+                rep: 0,
             };
             skip = false;
         }
@@ -1103,6 +1160,14 @@ impl Sched {
                 dur.is_none_or(|d| now.saturating_duration_since(cur.start).as_secs() >= d);
             if !expired && !skip {
                 break;
+            }
+            if let (Some(d), false, false, "weather") = (dur, skip, cur.p3, cur.id) {
+                if cur.rep.saturating_add(1) < reps {
+                    cur.rep += 1;
+                    cur.start += Duration::from_secs(d);
+                    self.world_next = true;
+                    continue;
+                }
             }
             let start = match (dur, skip) {
                 (Some(d), false) => cur.start + Duration::from_secs(d),
@@ -1124,6 +1189,7 @@ impl Sched {
                     id,
                     ord: cur.ord,
                     start,
+                    rep: 0,
                 },
                 None => match slots.iter().find(|x| x.ord > cur.ord) {
                     Some(x) => Cur {
@@ -1132,6 +1198,7 @@ impl Sched {
                         id: x.id,
                         ord: x.ord,
                         start,
+                        rep: 0,
                     },
                     None => {
                         if !cur.wrapped {
@@ -1144,6 +1211,7 @@ impl Sched {
                             id: first.id,
                             ord: first.ord,
                             start,
+                            rep: 0,
                         }
                     }
                 },
@@ -1292,7 +1360,12 @@ impl Sched {
                 }
                 let slots = self.slots_cache.take().unwrap();
                 let allowed = |id: &str| !matches!(id, "gallery" | "printer") || in_loop(inp, id);
-                let (id, st) = self.pick(now, kind, &slots.1, allowed);
+                let rot = &inp.settings.rotation;
+                let reps = match (kind, rot.mode) {
+                    (LoopKind::Home, LwRotationMode::RandomLoop) => rot.worlds_in_a_row,
+                    _ => 1,
+                };
+                let (id, st) = self.pick(now, kind, &slots.1, allowed, reps);
                 self.slots_cache = Some(slots);
                 loop_start = st;
                 id
@@ -1385,6 +1458,7 @@ impl Sched {
             strip,
             corner,
             loop_start,
+            world_next: std::mem::take(&mut self.world_next),
         }
     }
 }
