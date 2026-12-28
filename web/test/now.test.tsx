@@ -157,3 +157,8 @@ test('living window chip', () => {
   expect(h).toContain('Living Window</span><span>Night</span>');
   expect(h).toContain('Night mode');
 });
+
+test('the now playing scene is named in words', () => {
+  const d = { source: 'playlist', playlist: 'lw-auto', queued: 0 } as never;
+  expect(nowLabel(d, { pages: {}, playlists: {} }, 'nowplaying', undefined, null).name).toBe('Now Playing');
+});

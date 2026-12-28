@@ -1637,6 +1637,15 @@ export interface components {
              */
             warmth: number;
         };
+        /** @enum {string} */
+        LwGalleryKind: "mosaic" | "media";
+        /** @description One row of the Gallery photo order. */
+        LwGalleryRow: {
+            enabled: boolean;
+            /** @description Media id (`kind: media` only). */
+            id?: string | null;
+            kind: components["schemas"]["LwGalleryKind"];
+        };
         LwGarage: {
             /** @default  */
             label: string;
@@ -2202,6 +2211,17 @@ export interface components {
              *     }
              */
             gallery: components["schemas"]["LwGallery"];
+            /**
+             * @description What the Gallery scene shows, one row per turn. Empty means one Mosaic row. Omitted from
+             *     settings.json while default.
+             * @default [
+             *       {
+             *         "enabled": true,
+             *         "kind": "mosaic"
+             *       }
+             *     ]
+             */
+            gallery_order: components["schemas"]["LwGalleryRow"][];
             /**
              * @description Home loop scenes in order, with on/off and seconds each. Omitted from settings.json while default.
              * @default [
