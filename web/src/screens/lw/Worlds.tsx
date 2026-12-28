@@ -1,9 +1,10 @@
-import { useContext, useEffect, useState } from 'preact/hooks';
-import { Button, FoldRow, Group, Select } from '../../components/controls';
+import { useContext, useEffect, useRef, useState } from 'preact/hooks';
+import { Button, FoldRow, Group, Select, Stepper } from '../../components/controls';
 import { WorldPicker } from '../../components/WorldPicker';
 import { client } from '../../lib/api';
 import { errorText } from '../../lib/copy';
 import { putLw, type LwSettings, type Worlds } from '../../lib/lw';
+import { pending } from '../../lib/pending';
 import { AppCtx } from '../../lib/store';
 import { sameSet, withRotation, type ControlReq, type Season, type World } from '../../lib/worlds';
 import { PreviewSheet } from './Preview';
@@ -17,6 +18,17 @@ const SEASON_DEFAULTS: Record<Season, string[]> = {
 
 type ListProps = { label: string; error?: string; value: string[]; defaults: string[]; worlds: Worlds; onSave: (v: string[]) => void; onPreview: (w: World) => void };
 
+/** Ticks are a draft until saved; say so next to Save. */
+export function ListActs({ dirty, bad, isDefault, onSave, onReset }: { dirty: boolean; bad: boolean; isDefault: boolean; onSave: () => void; onReset: () => void }) {
+  return (
+    <div class="acts">
+      <Button kind="primary" disabled={bad || !dirty} onClick={onSave}>Save</Button>
+      <Button disabled={isDefault} onClick={onReset}>Reset to defaults</Button>
+      {dirty && <span class="nosave" role="status">Not saved yet</span>}
+    </div>
+  );
+}
+
 /** A picker over a draft list, saved on demand. */
 function WorldList({ label, value, defaults, worlds, error, onSave, onPreview }: ListProps) {
   const [draft, setDraft] = useState(value);
@@ -28,10 +40,7 @@ function WorldList({ label, value, defaults, worlds, error, onSave, onPreview }:
     <div class="wlist">
       <WorldPicker multi label={label} worlds={worlds} selected={draft} defaults={defaults} onChange={setDraft} onPreview={onPreview} />
       {(bad || error) && <p class="errmsg" role="alert">{bad || error}</p>}
-      <div class="acts">
-        <Button kind="primary" disabled={!!bad || sameSet(draft, value)} onClick={() => onSave(draft)}>Save</Button>
-        <Button disabled={sameSet(value, defaults)} onClick={() => onSave(defaults)}>Reset to defaults</Button>
-      </div>
+      <ListActs dirty={!sameSet(draft, value)} bad={!!bad} isDefault={sameSet(value, defaults)} onSave={() => onSave(draft)} onReset={() => onSave(defaults)} />
     </div>
   );
 }
@@ -69,18 +78,42 @@ export function Worlds({ lw, setLw, worlds, unit }: { lw: LwSettings; setLw: (v:
       else setErr(errorText('generic', r.response.status, unit));
     } catch { setErr(errorText('generic', 'network', unit)); }
   };
-  const rot = lw.rotation ?? { mode: 'fixed' as const, fixed_world: 'skyline', pool: [], seasons: { winter: [], spring: [], summer: [], autumn: [] } };
-  const save = (target: Parameters<typeof withRotation>[1], ids: string[]) => void put({ rotation: withRotation(rot, target, ids) });
+  const rot = lw.rotation ?? { mode: 'fixed' as const, fixed_world: 'skyline', pool: [], seasons: { winter: [], spring: [], summer: [], autumn: [] }, worlds_in_a_row: 1 };
+  // The stepper's taps are collected into one write, made against the rotation as it is then.
+  const rotRef = useRef(rot);
+  rotRef.current = rot;
+  const [, redraw] = useState(0);
+  const putRef = useRef(put);
+  putRef.current = put;
+  const [row] = useState(() => pending<number>((worlds_in_a_row) => putRef.current({ rotation: { ...rotRef.current, worlds_in_a_row } }), () => redraw((n) => n + 1)));
+  useEffect(() => () => row.flush(), [row]);
+  const inRow = row.value() ?? rot.worlds_in_a_row ?? 1;
+  /** A rotation save carries a count still waiting, so neither write undoes the other. */
+  const putRot = (next: typeof rot) => {
+    const waiting = row.take();
+    void put({ rotation: waiting === undefined ? next : { ...next, worlds_in_a_row: waiting } });
+  };
+  const save = (target: Parameters<typeof withRotation>[1], ids: string[]) => putRot(withRotation(rot, target, ids));
   const errOf = (field: string) => (rotErr?.field === `rotation.${field}` ? rotErr.message : undefined);
   return (
     <Group title="Worlds">
       <div class="pad">
-        <Select label="World rotation" value={rot.mode} onChange={(e) => void put({ rotation: { ...rot, mode: e.currentTarget.value as typeof rot.mode } })} helper="Changes at the start of each home loop.">
+        <Select label="World rotation" value={rot.mode} onChange={(e) => putRot({ ...rot, mode: e.currentTarget.value as typeof rot.mode })} helper="Changes at the start of each home loop, or after each world with several in a row.">
           <option value="fixed">One world</option>
           <option value="daily_shuffle">Different each day</option>
           <option value="season">By season</option>
           <option value="random_loop">Different each loop</option>
         </Select>
+        {rot.mode === 'random_loop' && (
+          <>
+            <div class="acts wrow">
+              <span>Worlds in a row</span>
+              <Stepper label="Worlds in a row" unit="" verbs={['Fewer', 'More']} value={inRow} min={1} max={20} step={1} onChange={(v) => row.set(v)} />
+            </div>
+            <p class="help">How many worlds play before the loop moves on. Each stays for Weather's duration in the Home loop.</p>
+            {errOf('worlds_in_a_row') && <p class="errmsg" role="alert">{errOf('worlds_in_a_row')}</p>}
+          </>
+        )}
         {shown && (
           <div class="acts wshown">
             <span role="status">Previewing {shown.name}</span>

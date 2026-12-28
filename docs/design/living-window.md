@@ -169,9 +169,15 @@ trait World { fn id(&self)->WorldId; fn init(rng)->State;
 - `fixed`: uses `fixed_world`, default `skyline`.
 - `daily_shuffle`: one world per local day, drawn from a shuffled bag over `pool`.
 - `season`: lists for winter, spring, summer and autumn. Seasons follow meteorological months, with the hemisphere taken from the latitude. Shuffle daily within the list.
-- `random_loop`: a new world at every Home loop, never the same one twice in a row.
+- `random_loop`: a new world at every Home loop, never the same one twice in a row. `worlds_in_a_row` (1-20, default 1) makes a Weather turn show that many different worlds, each for Weather's Home loop duration. A new-photo or print insert comes in between two of them. Changing the number alone draws no new world.
 
-The bag lives in RAM only. Worlds change only at the Home loop boundary, with a 500 ms full-frame dissolve.
+The bag lives in RAM only. By itself the world changes at the Home loop boundary (and inside a Weather turn of several worlds), with a 500 ms full-frame dissolve.
+
+**Manual steps** work in every mode, also while paused (the new world stays paused; a loop boundary, date change or rotation settings edit under a pause changes nothing, and night, laundry, ride or a `show` returns to the held scene).
+- Previous returns through a history of 32; Next then goes forward again before drawing. A new draw or a rotation settings change forgets what was stepped back from. With nothing to return to, either takes another world of the list.
+- A step gives the world Weather's full duration, and brings Weather up if something else shows. In a turn of several worlds it takes the place of the showing one.
+- `fixed` steps through `pool` in order and returns to `fixed_world` at the next loop. Daily and seasonal modes keep a stepped world for the rest of the day.
+- In every mode, a list with no other world steps through all worlds; the next loop returns to the list.
 
 ### 3.x Converted worlds
 
@@ -256,7 +262,7 @@ Rules:
 | `GET/PUT /lw/settings` | `LwSettings`. Persisted in `settings.json`; the only SD write. |
 | `GET /lw/catalog` | Worlds, scenes, events, test cards, playlists. |
 | `POST /lw/control` | `{action: next_scene \| show{scene, world?, state_override?, hold_s} \| trigger_event{id} \| pause_events{on, minutes?} (deprecated alias of `POST /display/pause`) \| test_card{id, hold_s} \| release}`. |
-| `POST /display/pause` | `{on, minutes?}` (1-1440; omit for no limit). Pauses the whole display: playlists hold their page, the Living Window holds its scene and world and starts no events. Notifications still show, then the held item returns, still paused. `POST /display/step` still moves one item and keeps the pause. `DisplayStatus` carries `paused` and `paused_until` (unix s, absent for an open pause, never in the past). `LwStatus.events_paused_until` is deprecated and mirrors `paused_until`. RAM only: a restart clears it. |
+| `POST /display/pause` | `{on, minutes?}` (1-1440; omit for no limit). Pauses the whole display: playlists hold their page, the Living Window holds its scene and world and starts no events. Notifications still show, then the held item returns, still paused. `POST /display/step` still moves one item and keeps the pause. Its `target: auto` moves the world while the Weather scene shows one, else the scene; `scene` and `world` say which. All answer 409 while an alert takes over. `DisplayStatus` carries `paused` and `paused_until` (unix s, absent for an open pause, never in the past). `LwStatus.events_paused_until` is deprecated and mirrors `paused_until`. RAM only: a restart clears it. |
 
 `/state` adds `boot_id`, `lw:{rev, scene, world, playlist, render_us}` and `time`.
 
@@ -419,7 +425,7 @@ GET /lw/time -> {"synced": true, "source": "ntp|ptp|none", "state": "ok|unsynced
 - `clock{h12,seconds,lead0,colon}`
 - `time{primary[≤4], backup[≤8], dhcp_backups=true}`: seeded time1 / time2–4.google.com (see §7)
 - `temp_unit: auto|c|f` (default auto: follows HA's unit system, re-pushed on change; `/lw/state` carries `units{temp}`)
-- `rotation{mode,fixed_world,pool[],seasons{}}`: modes fixed (default, `skyline`), daily_shuffle, pool, seasons. Each list holds at most as many ids as there are known worlds. Omitted from settings.json while default; `GET/PUT /lw/settings` always return it. Rotation progress is RAM-only.
+- `rotation{mode,fixed_world,pool[],seasons{},worlds_in_a_row}`: modes fixed (default, `skyline`), daily_shuffle, pool, seasons. Each list holds at most as many ids as there are known worlds. Omitted from settings.json while default; `GET/PUT /lw/settings` always return it. Rotation progress is RAM-only.
 - `night{enabled=true,start,end,brightness_pct=15}`: `enabled=false` never enters Night on its own; an explicit night force still works. Exposed as a web toggle and an HA switch.
 - `gallery{palette: fixed|adaptive, dither: bayer|fs}`: since v0.1.35 it also holds the photo look (presets `natural` and others), tone map, tone curve, fine-tuning, feature downscale and blue-noise dither. The Natural look uses the Hable tone curve (v0.1.43). Photo look presets and the Living Window gap controls arrived in v0.1.42.
 - `images{allowed_hosts[]}`

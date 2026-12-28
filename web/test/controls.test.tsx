@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { render } from 'preact-render-to-string';
-import { Slider, Toggle } from '../src/components/controls';
+import { Slider, TextField, Toggle } from '../src/components/controls';
 import { hexToRgb, rgbToHex } from '../src/components/ColourPicker';
 import { cleanCode } from '../src/components/CodeInput';
 import { QuotaBar } from '../src/components/misc';
@@ -35,4 +35,10 @@ test('Toggle and Slider link reason via aria-describedby', () => {
   expect(t).toMatch(/aria-describedby="([^"]+)"[\s\S]*id="\1"/);
   const s = render(<Slider value={5} min={1} max={100} onInput={() => {}} onCommit={() => {}} disabled reason="Why" label="B" />);
   expect(s).toMatch(/aria-describedby="([^"]+)"[\s\S]*id="\1"/);
+});
+
+test('the show/hide button shares a box with the input, not the label', () => {
+  const h = render(<TextField label="Password" end={<button type="button" aria-label="Show password" />} />);
+  expect(h).toMatch(/<div class="inwrap"><input[^>]*><button[^>]*aria-label="Show password"[^>]*><\/button><\/div>/);
+  expect(h.indexOf('</label>')).toBeLessThan(h.indexOf('class="inwrap"'));
 });

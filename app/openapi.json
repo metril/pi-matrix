@@ -6,7 +6,7 @@
     "license": {
       "name": "Proprietary"
     },
-    "version": "0.1.79"
+    "version": "0.1.80"
   },
   "servers": [
     {
@@ -6289,6 +6289,13 @@
                 "skyline"
               ]
             }
+          },
+          "worlds_in_a_row": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many different worlds one Weather turn of the Home loop shows in `random_loop`, each\nfor Weather's duration (1-20, default 1). Other modes ignore it.",
+            "default": 1,
+            "minimum": 0
           }
         }
       },
@@ -6588,7 +6595,8 @@
                   "aurora",
                   "skyline"
                 ]
-              }
+              },
+              "worlds_in_a_row": 1
             }
           },
           "site": {
@@ -9058,7 +9066,7 @@
           },
           "target": {
             "$ref": "#/components/schemas/StepTarget",
-            "description": "Default `auto`: a showing notification (next dismisses it), else the playlist page, else the Living Window scene."
+            "description": "Default `auto`: a showing notification (next dismisses it), else the playlist page, else\nthe Living Window: the world while the Weather scene shows one, otherwise the scene.\nNothing moves (409) while an alert takes over."
           }
         }
       },

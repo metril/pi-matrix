@@ -2093,6 +2093,13 @@ export interface components {
              *     }
              */
             seasons: components["schemas"]["LwSeasons"];
+            /**
+             * Format: int32
+             * @description How many different worlds one Weather turn of the Home loop shows in `random_loop`, each
+             *     for Weather's duration (1-20, default 1). Other modes ignore it.
+             * @default 1
+             */
+            worlds_in_a_row: number;
         };
         /**
          * @description How the world changes (always at a Home loop boundary).
@@ -2359,7 +2366,8 @@ export interface components {
              *           "aurora",
              *           "skyline"
              *         ]
-             *       }
+             *       },
+             *       "worlds_in_a_row": 1
              *     }
              */
             rotation: components["schemas"]["LwRotation"];
@@ -3441,7 +3449,11 @@ export interface components {
         StepDir: "next" | "prev";
         StepReq: {
             direction: components["schemas"]["StepDir"];
-            /** @description Default `auto`: a showing notification (next dismisses it), else the playlist page, else the Living Window scene. */
+            /**
+             * @description Default `auto`: a showing notification (next dismisses it), else the playlist page, else
+             *     the Living Window: the world while the Weather scene shows one, otherwise the scene.
+             *     Nothing moves (409) while an alert takes over.
+             */
             target?: components["schemas"]["StepTarget"];
         };
         /**

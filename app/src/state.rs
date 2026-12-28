@@ -131,7 +131,8 @@ pub enum LwCtlError {
 #[derive(Serialize, Deserialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum StepTarget {
-    /// Whatever is showing: a notification, a playlist page or a Living Window scene.
+    /// Whatever is showing: a notification, a playlist page, or a Living Window world (on the
+    /// Weather scene) or scene.
     #[default]
     Auto,
     Page,
@@ -1403,9 +1404,9 @@ impl AppState {
     pub fn display_step(&self, dir: StepDir, target: StepTarget) -> Result<StepAck, StepError> {
         let cfg = self.settings.get_arc();
         let enabled = cfg.living_window.enabled;
-        let (source, playlist) = {
+        let (source, playlist, lw) = {
             let l = lock(&self.live);
-            (l.display.source, l.display.playlist.clone())
+            (l.display.source, l.display.playlist.clone(), l.lw.clone())
         };
         if source == Source::Override {
             return Err(StepError);
@@ -1417,7 +1418,26 @@ impl AppState {
             let req = if dir == StepDir::Next { next } else { prev };
             self.lw_control(req).map_err(|_| StepError)
         };
+        // As last published; before the first frame nothing is known and the step is accepted.
+        let weather = lw.as_ref().is_some_and(|s| s.scene == "weather");
+        let lone_scene = lw.as_ref().is_some_and(|s| s.loop_len == Some(1));
+        // A takeover hides the loop: a step would move what nobody sees.
+        let alert = lw.as_ref().is_some_and(|s| s.scene == "alert");
+        let world = || -> Result<StepAck, StepError> {
+            if alert {
+                return Err(StepError);
+            }
+            lwc(LwControlReq::NextWorld, LwControlReq::PrevWorld)?;
+            Ok(StepAck {
+                target: "world".into(),
+                playlist: playlist.clone(),
+                ..StepAck::default()
+            })
+        };
         let scene = || -> Result<StepAck, StepError> {
+            if lone_scene || alert {
+                return Err(StepError);
+            }
             lwc(LwControlReq::NextScene, LwControlReq::PrevScene)?;
             Ok(StepAck {
                 target: "scene".into(),
@@ -1427,19 +1447,7 @@ impl AppState {
         };
         match target {
             StepTarget::Scene if on_lw => scene(),
-            StepTarget::World if on_lw => {
-                let fixed = cfg.living_window.rotation.mode == crate::models::LwRotationMode::Fixed;
-                // The Director ignores a previous-world request with no history.
-                if fixed {
-                    return Err(StepError);
-                }
-                lwc(LwControlReq::NextWorld, LwControlReq::PrevWorld)?;
-                Ok(StepAck {
-                    target: "world".into(),
-                    playlist,
-                    ..StepAck::default()
-                })
-            }
+            StepTarget::World if on_lw => world(),
             StepTarget::Scene | StepTarget::World => Err(StepError),
             StepTarget::Page | StepTarget::Auto => {
                 if target == StepTarget::Page && source == Source::Notification {
@@ -1474,6 +1482,7 @@ impl AppState {
                             ..StepAck::default()
                         })
                     }
+                    StepResult::Lw if target == StepTarget::Auto && weather => world(),
                     StepResult::Lw if target == StepTarget::Auto => scene(),
                     _ => Err(StepError),
                 }
