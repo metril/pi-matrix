@@ -170,6 +170,8 @@ impl FlashGuard {
 pub struct StripMotion {
     t0: Option<Instant>,
     t: f32,
+    /// Like `t` but never wound back, for the noise.
+    clock: f64,
     colour: Smoother,
     rng: Prng,
     /// Brightness of the watched rows and `MAX_FALL` either side, `HIST` frames.
@@ -198,7 +200,8 @@ pub struct StripMotion {
     /// Direction of the last clear flow; drift and gusts follow it.
     dir: f32,
     /// Distance drifted by fog and cloud bands, LEDs.
-    drift: f32,
+    /// `f64`: it grows for as long as the bar runs.
+    drift: f64,
     arrive: [f32; STRIP_LEDS],
     /// Brightest colour of each LED's columns, scaled to full.
     tint: Lin,
@@ -226,6 +229,7 @@ impl StripMotion {
         StripMotion {
             t0: None,
             t: 0.0,
+            clock: 0.0,
             colour: Smoother::default(),
             rng: Prng::default(),
             hist,
@@ -275,16 +279,20 @@ fn gauss(d: f32) -> f32 {
 }
 
 /// Smooth value noise in [0, 1].
-fn noise(x: f32, y: f32) -> f32 {
+fn noise(x: f64, y: f64) -> f32 {
     let (xi, yi) = (x.floor(), y.floor());
     let at = |dx: i32, dy: i32| {
-        let mut h = (xi as i32 + dx).wrapping_mul(374_761_393) as u32
-            ^ (yi as i32 + dy).wrapping_mul(668_265_263) as u32;
+        let mut h = (xi as i64 as i32)
+            .wrapping_add(dx)
+            .wrapping_mul(374_761_393) as u32
+            ^ (yi as i64 as i32)
+                .wrapping_add(dy)
+                .wrapping_mul(668_265_263) as u32;
         h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
         (h >> 16) as f32 / 65535.0
     };
     let ease = |v: f32| v * v * (3.0 - 2.0 * v);
-    let (u, v) = (ease(x - xi), ease(y - yi));
+    let (u, v) = (ease((x - xi) as f32), ease((y - yi) as f32));
     let lo = at(0, 0) + (at(1, 0) - at(0, 0)) * u;
     let hi = at(0, 1) + (at(1, 1) - at(0, 1)) * u;
     lo + (hi - lo) * v
@@ -344,10 +352,13 @@ impl StripMotion {
         }
         let dt = (t - self.t).clamp(0.0, 0.25);
         self.t = t;
+        self.clock += f64::from(dt);
         self.colour.step(now, COLOUR_TAU_MS, bar);
         let rows = (rows.0.min(PANEL_H - 1), rows.1.clamp(rows.0, PANEL_H - 1));
         if rows != self.rows {
             (self.rows, self.held) = (rows, 0);
+            // What the old rows showed says nothing about the new ones.
+            self.forget_movement();
         }
         if self.held == 0 || t - self.hist_t[self.head] >= SAMPLE_S - 0.004 {
             self.look(px);
@@ -374,7 +385,7 @@ impl StripMotion {
             self.dir = self.vel.signum();
         }
         self.phase = (self.phase + self.vel * dt).rem_euclid(CREST_LEN);
-        self.drift += self.dir * 4.0 * dt;
+        self.drift += f64::from(self.dir * 4.0 * dt);
         for (p, to) in self.pour.iter_mut().zip(&self.pour_to) {
             *p += (to * alive - *p) * a;
             if *p < 0.02 && *to * alive == 0.0 {
@@ -407,6 +418,11 @@ impl StripMotion {
         {
             *v -= REBASE_S;
         }
+    }
+
+    fn forget_movement(&mut self) {
+        (self.vel_to, self.conf_to, self.seen) = (0.0, 0.0, [0.0; 3]);
+        (self.falling, self.pour_to) = ([0.0; STRIP_LEDS], [0.0; STRIP_LEDS]);
     }
 
     /// Takes a new picture sample and reads movement, arrivals and tints off it.
@@ -447,10 +463,8 @@ impl StripMotion {
         }
         // A cut or a flash is not movement: start over from this frame.
         if jumped * 5 > n * 2 {
-            (self.held, self.vel_to, self.conf_to) = (1, 0.0, 0.0);
-            self.seen = [0.0; 3];
-            self.falling = [0.0; STRIP_LEDS];
-            self.pour_to = [0.0; STRIP_LEDS];
+            self.held = 1;
+            self.forget_movement();
             self.arrive = [0.0; STRIP_LEDS];
             return;
         }
@@ -553,6 +567,7 @@ impl StripMotion {
         let y0 = self.rows.0.max(self.top + MAX_FALL);
         let y1 = self.rows.1.min(self.bottom.saturating_sub(MAX_FALL));
         if y1 < y0 {
+            (self.falling, self.pour_to) = ([0.0; STRIP_LEDS], [0.0; STRIP_LEDS]);
             return;
         }
         let mut err = [[0u16; N]; PANEL_W];
@@ -655,7 +670,8 @@ impl StripMotion {
         if self.flash < 0.01 {
             self.flash = 0.0;
         }
-        if !storm {
+        // A dissolve or a sliding banner changes the brightness by itself.
+        if !storm || hint.is_some_and(|h| !h.settled) {
             self.slow_mean = -1.0;
             return;
         }
@@ -736,6 +752,12 @@ impl StripMotion {
         }
     }
 
+    /// A sine of wavelength `len` LEDs drifting at `speed` times the drift, seen at LED `x`.
+    fn wave(&self, x: f32, speed: f64, len: f64, offset: f32) -> f32 {
+        let turns = ((f64::from(x) - speed * self.drift) / len).rem_euclid(1.0);
+        (TAU * turns as f32 + offset).sin()
+    }
+
     fn compose(&mut self, k: f32, wind: f32, bar: &mut [[u8; 3]; STRIP_LEDS]) {
         let (t, w) = (self.t, self.w);
         // How much of each movement layer is on.
@@ -774,14 +796,14 @@ impl StripMotion {
             let lift = top.powf(deep.sqrt()) / top;
             *c = bar[i].map(|v| (f32::from(v) / 255.0 / top).powf(deep) * top * lift * base);
             if w.cloud > 0.0 {
-                let wave = (TAU * (x - 1.25 * self.drift) / 29.0).sin();
+                let wave = self.wave(x, 1.25, 29.0, 0.0);
                 let shade = 1.0 - 0.5 * k * w.cloud * wave.max(0.0);
                 *c = c.map(|v| v * shade);
                 mix(c, [0.8, 0.85, 0.95], 0.35 * k * w.cloud * (-wave).max(0.0));
             }
             if w.fog > 0.0 {
-                let a = (TAU * (x - self.drift) / 27.0).sin();
-                let b = (TAU * (x - 0.55 * self.drift) / 41.0 + 2.0).sin();
+                let a = self.wave(x, 1.0, 27.0, 0.0);
+                let b = self.wave(x, 0.55, 41.0, 2.0);
                 let band = ((a + b) * 0.45 + 0.5).clamp(0.0, 1.0);
                 let shade = 1.0 - 0.55 * k * w.fog * (1.0 - band);
                 *c = c.map(|v| v * shade);
@@ -790,8 +812,9 @@ impl StripMotion {
             let pour = self.pour[i] * dry;
             if w.sun > 0.0 {
                 // Smooth noise that wanders: no two patches alike, nothing repeats.
-                let a = noise(x * 0.23 + 0.6 * (t * 0.31).sin(), t * 0.8);
-                let b = noise(x * 0.47 - t * 0.5, t * 1.4 + 9.0);
+                let (at, ck) = (f64::from(x), self.clock);
+                let a = noise(at * 0.23 + 0.6 * (ck * 0.31).sin(), ck * 0.8);
+                let b = noise(at * 0.47 - ck * 0.5, ck * 1.4 + 9.0);
                 let s = ((0.65 * a + 0.35 * b - 0.3) * 2.4).clamp(0.0, 1.0);
                 // Under the sun; elsewhere the picture keeps its own colours.
                 let near = 0.05 + 0.95 * gauss((x - self.sun_at) / 10.0);
@@ -808,7 +831,7 @@ impl StripMotion {
             }
             if pour > 0.0 {
                 // A restless froth under the pulses, so it never just blinks.
-                let n = noise(x * 0.7, t * 5.0);
+                let n = noise(f64::from(x) * 0.7, self.clock * 5.0);
                 let shade = 1.0 - 0.3 * k * pour * (1.0 - n);
                 *c = c.map(|v| v * shade);
                 mix(c, foam[i], 0.55 * k * pour * n * n);
@@ -937,6 +960,7 @@ mod tests {
             sky: Some(sky),
             wind: 8.0,
             tod: Tod::Day,
+            settled: true,
         }
     }
 
@@ -1165,7 +1189,7 @@ mod tests {
     fn fall(t: f32, rows: f32) -> Vec<[u8; 3]> {
         let off = (t * rows).floor() as i32;
         frame(|x, y| {
-            if (60..90).contains(&x) && noise(x as f32, (y as i32 - off) as f32) > 0.6 {
+            if (60..90).contains(&x) && noise(x as _, (y as i32 - off) as _) > 0.6 {
                 [220, 245, 250]
             } else {
                 [20, 130, 140]
@@ -1275,6 +1299,109 @@ mod tests {
                 assert!(p[2] > p[0], "{i} {p:?}");
             }
         }
+    }
+
+    /// A storm world dissolving in from a darker picture is not lightning; a real flash
+    /// right after it still is.
+    #[test]
+    fn a_dissolve_into_a_storm_is_not_lightning() {
+        let go = |sky| {
+            let mut m = StripMotion::default();
+            let t0 = Instant::now();
+            (0..180u32)
+                .map(|n| {
+                    let t = n as f32 / 60.0;
+                    let v = if (2.5..2.65).contains(&t) {
+                        175
+                    } else {
+                        60 + (((t - 1.0) * 2.0).clamp(0.0, 1.0) * 105.0) as u8
+                    };
+                    let mut f = frame(|_, _| [v, v, v]);
+                    f[45 * PANEL_W + 3 + (t * 10.0) as usize % 5] = [100, 100, 100];
+                    let mut bar = crate::strip_sample::sample(&f, ROWS, SampleMethod::Vivid, 1.0);
+                    let mut h = hint(sky);
+                    h.settled = !(1.0..1.5).contains(&t);
+                    m.step(
+                        t0 + Duration::from_secs_f32(t),
+                        &f,
+                        ROWS,
+                        Some(&h),
+                        75,
+                        &mut bar,
+                    );
+                    luma(&bar)
+                })
+                .collect::<Vec<_>>()
+        };
+        // The same rain either way: only a flash can tell them apart.
+        let (storm, rain) = (go(Sky::Storm), go(Sky::Rain));
+        for n in 0..148 {
+            assert!(
+                (storm[n] - rain[n]).abs() < 1.0,
+                "{n}: {} {}",
+                storm[n],
+                rain[n]
+            );
+        }
+        let lit = (150..160).map(|n| storm[n] - rain[n]).fold(0.0, f32::max);
+        assert!(lit > 30.0, "{lit}");
+    }
+
+    #[test]
+    fn a_change_of_rows_forgets_what_the_old_ones_showed() {
+        let mut m = StripMotion::default();
+        let t0 = Instant::now();
+        let go = |m: &mut StripMotion, n: u32, rows| {
+            let t = n as f32 / 60.0;
+            let mut bar = [[60; 3]; STRIP_LEDS];
+            let at = t0 + Duration::from_secs_f32(t);
+            m.step(at, &fall(t, 20.0), rows, None, 75, &mut bar);
+        };
+        for n in 0..180 {
+            go(&mut m, n, ROWS);
+        }
+        assert!(m.pouring().iter().any(|v| *v > 0.5));
+        // Three rows at the bottom edge: too few to look for falling in.
+        for n in 180..360 {
+            go(&mut m, n, (61, 63));
+        }
+        assert!(m.pouring().iter().all(|v| *v == 0.0), "{:?}", m.pouring());
+    }
+
+    #[test]
+    fn fog_still_drifts_after_weeks() {
+        let mut m = StripMotion {
+            drift: 3.0e7,
+            ..StripMotion::default()
+        };
+        let out = run(&mut m, 4.0, 60, 75, Some(hint(Sky::Fog)), |t| {
+            grey((t * 10.0) as usize)
+        });
+        let v = out[120..].iter().map(|b| b[10][1]);
+        let spread = v.clone().max().unwrap_or(0) - v.min().unwrap_or(0);
+        assert!(spread > 10, "{spread}");
+    }
+
+    #[test]
+    fn winding_the_clock_back_does_not_make_the_sun_jump() {
+        let mut m = StripMotion::default();
+        let t0 = Instant::now();
+        let mut at = |s: f64| {
+            let f = grey((s * 10.0) as usize);
+            let mut bar = [[90; 3]; STRIP_LEDS];
+            let now = t0 + Duration::from_secs_f64(s);
+            m.step(now, &f, ROWS, Some(&hint(Sky::Clear)), 75, &mut bar);
+            bar
+        };
+        at(0.0);
+        let bars: Vec<Bar> = (0..360).map(|n| at(1020.0 + f64::from(n) / 60.0)).collect();
+        // Around 1024 s (frame 240), well after the sun has eased in.
+        let step = bars[180..]
+            .windows(2)
+            .flat_map(|w| (0..STRIP_LEDS).map(move |i| w[1][i][0].abs_diff(w[0][i][0])))
+            .max()
+            .unwrap_or(0);
+        assert!(step < 20, "{step}");
     }
 
     #[test]

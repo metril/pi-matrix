@@ -26,6 +26,7 @@ use super::scenes::{air::AirView, energy::EnergyView};
 use super::sched::{self, P1Kind, Plan, Sched};
 use super::sky::HailShower;
 use super::world::{world_events, Sky, Tod, WorldIn, WORLD_IDS};
+use super::MotionHint;
 use super::{testcards, LwControl, LwInputs, LwMode, LwOut, LwPlaylist, LwStatus, Wall};
 use crate::models::{LwClock, LwColon, LwRotation};
 use crate::render::{Frame, STRIP_LEDS};
@@ -153,6 +154,8 @@ pub struct Director {
     tk_scene: Option<(u64, f64, Box<dyn Scene>)>,
     /// P1 banner: (banner number, start time).
     ban: Option<(u64, f64)>,
+    /// The banner is sliding in or out.
+    sliding: bool,
     seq_seen: Option<u64>,
     /// Set on the first frame: the control pending then is the baseline and is not replayed.
     primed: bool,
@@ -471,6 +474,7 @@ impl Director {
             data_scene: None,
             tk_scene: None,
             ban: None,
+            sliding: false,
             seq_seen: None,
             primed: false,
             over: None,
@@ -699,8 +703,11 @@ impl Director {
         for (d, s) in cells.iter_mut().zip(&strip) {
             *d = *s;
         }
-        let motion =
-            (sel == Sel::Weather && self.strip_rows.is_some()).then(|| self.weather.motion_hint());
+        let settled = self.trans.is_none() && !self.sliding;
+        let motion = (sel == Sel::Weather && self.strip_rows.is_some()).then(|| MotionHint {
+            settled,
+            ..self.weather.motion_hint()
+        });
         let lw = LwOut {
             motion,
             strip: Some(cells),
@@ -1106,6 +1113,10 @@ impl Director {
                 None
             }
         };
+        self.sliding = banner.as_ref().is_some_and(|b| {
+            let age = self.t - b.t0;
+            age < banner::SLIDE_S || (age > b.dur - banner::SLIDE_S && age < b.dur)
+        });
         let corner = plan.corner.filter(|_| *sel == Sel::Night);
         let base: &mut dyn Scene = match (sel, &mut other, &mut self.alm) {
             (Sel::Almanac, _, Some((_, a))) => a.as_mut(),
@@ -1279,6 +1290,34 @@ mod tests {
         let (o, _) = run(&mut d, later, wall(23, 0), &i, &AUTO);
         assert_eq!(d.status().scene, "night");
         assert_eq!(o.motion, None);
+    }
+
+    #[test]
+    fn the_motion_hint_is_unsettled_while_a_dissolve_runs() {
+        let t0 = Instant::now();
+        let i = inputs(1, true, None);
+        let mut d = Director::new();
+        let settled = |o: LwOut| o.motion.map(|h| h.settled);
+        assert_eq!(
+            settled(run(&mut d, t0, wall(12, 0), &i, &AUTO).0),
+            Some(true)
+        );
+        d.start_dissolve();
+        let during = t0 + Duration::from_millis(100);
+        assert_eq!(
+            settled(run(&mut d, during, wall(12, 0), &i, &AUTO).0),
+            Some(false)
+        );
+        let mut t = during;
+        for _ in 0..10 {
+            t += Duration::from_millis(100);
+            run(&mut d, t, wall(12, 0), &i, &AUTO);
+        }
+        let after = t + Duration::from_millis(100);
+        assert_eq!(
+            settled(run(&mut d, after, wall(12, 0), &i, &AUTO).0),
+            Some(true)
+        );
     }
 
     #[test]

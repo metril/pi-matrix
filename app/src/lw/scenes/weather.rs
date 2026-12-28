@@ -286,6 +286,7 @@ impl Weather {
             sky: (!NO_SKY.contains(&self.id)).then_some(sky),
             wind: o.wind as f32,
             tod: o.tod,
+            settled: true,
         }
     }
     /// The running event of the mounted world.

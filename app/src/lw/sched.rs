@@ -650,6 +650,8 @@ impl Sched {
         if self.gal_order != *rows {
             if !self.gal_order.is_empty() {
                 self.gal_from = refind(&self.gal_order, self.gal_from, rows);
+                // The showing row moves too, or a repeated row resumes from the wrong one.
+                self.gal_at = self.gal_at.map(|i| refind(&self.gal_order, i, rows));
             }
             self.gal_order.clone_from(rows);
         }
@@ -2306,6 +2308,20 @@ mod tests {
         assert_eq!(s.p3, None);
         assert_eq!(i.data.images.0.gallery_shown().unwrap().0, rev);
         assert_eq!(turns(&mut s, t0, &i, 26..100), ["a", "M"]);
+    }
+
+    #[test]
+    fn a_row_added_above_keeps_the_place_of_the_repeated_row_showing() {
+        let t0 = Instant::now();
+        let mut i = gallery_inp(t0, &["M", "a", "M", "b"], true);
+        let mut s = started(&i);
+        assert_eq!(turns(&mut s, t0, &i, 0..105), ["M", "a", "M"]);
+        // Mid-way through the second Mosaic turn.
+        i.settings.gallery_order = rows(&["x", "M", "a", "M", "b"]);
+        i.rev += 1;
+        work(&i);
+        let next = turns(&mut s, t0, &i, 105..160);
+        assert_eq!(next.last().map(String::as_str), Some("b"), "{next:?}");
     }
 
     #[test]

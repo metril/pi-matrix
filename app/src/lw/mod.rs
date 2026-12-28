@@ -126,6 +126,8 @@ pub struct MotionHint {
     /// Wind speed, mph (0-40).
     pub wind: f32,
     pub tod: world::Tod,
+    /// No dissolve or banner slide is running, so a jump in brightness is the world's own.
+    pub settled: bool,
 }
 
 /// Published at 1 Hz; shown in `/state`.
