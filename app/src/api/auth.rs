@@ -281,14 +281,6 @@ impl Pairing {
         state.clear_panel_override();
         Ok(())
     }
-
-    /// Runs `f` with the pairing lock held, telling it whether a pairing code is live.
-    /// Holding the lock keeps `pair_start` from interleaving with `f`.
-    pub(crate) fn with_live<R>(&self, f: impl FnOnce(bool) -> R) -> R {
-        let p = lock(&self.0);
-        let live = matches!(&p.code, Some((_, until)) if Instant::now() < *until);
-        f(live)
-    }
 }
 
 pub(super) fn bearer_in(h: &HeaderMap) -> Option<String> {

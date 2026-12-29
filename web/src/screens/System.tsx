@@ -10,7 +10,7 @@ import { client } from '../lib/api';
 import { setToken } from '../lib/auth';
 import { errorText } from '../lib/copy';
 import { countryOptions } from '../lib/country';
-import { changeNetwork, createLoader } from '../lib/network';
+import { changeNetwork } from '../lib/network';
 import { TS } from '../lib/format';
 import { lines, putLw, type LwSettings } from '../lib/lw';
 import { AppCtx, useApp, useUnitName } from '../lib/store';
@@ -44,12 +44,12 @@ export function ptpText(p: Ptp): string {
 
 type Target = 'app' | 'os';
 
-function Channel({ title, target, c, unit, fallback, onInstalling }: { title: string; target: Target; c: ChannelStatus; unit: string; fallback: string; onInstalling: () => void }) {
+function Channel({ title, target, c, unit, fallback, checked, onInstalling }: { title: string; target: Target; c: ChannelStatus; unit: string; fallback: string; checked: boolean; onInstalling: () => void }) {
   const [ask, setAsk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const st = useContext(AppCtx);
-  const v = updateView(c, fallback, unit);
+  const v = updateView(c, fallback, unit, checked);
   const inst = c.installed || fallback;
   const install = async () => {
     setBusy(true);
@@ -129,12 +129,13 @@ function Updates({ unit, installed }: { unit: string; installed: string }) {
     setChecking(false);
   };
   const busy = (t: Target) => () => setU({ ...u, [t]: { ...u[t], state: 'installing' } });
+  const checked = u.last_check_ok != null;
   return (
     <Group title="Updates">
-      <Channel title="App" target="app" c={u.app} unit={unit} fallback={installed} onInstalling={busy('app')} />
-      <Channel title="OS" target="os" c={u.os} unit={unit} fallback="" onInstalling={busy('os')} />
+      <Channel title="App" target="app" c={u.app} unit={unit} fallback={installed} checked={checked} onInstalling={busy('app')} />
+      <Channel title="OS" target="os" c={u.os} unit={unit} fallback="" checked={checked} onInstalling={busy('os')} />
       <div class="pad acts"><Button busy={checking} onClick={() => void check()}>Check for updates</Button>{result && <span class="muted" role="status">{result}</span>}</div>
-      <Row label="Install updates nightly"><Toggle label="Install updates nightly" checked={u.auto} disabled={u.app.state === 'unsupported' && u.os.state === 'unsupported'} reason="Not available on this system" onChange={(a) => void auto(a)} /></Row>
+      <Row label="Install updates nightly" secondary={u.auto ? 'Checks and installs around 03:00' : 'Only checks when you press Check for updates'}><Toggle label="Install updates nightly" checked={u.auto} disabled={u.app.state === 'unsupported' && u.os.state === 'unsupported'} reason="Not available on this system" onChange={(a) => void auto(a)} /></Row>
     </Group>
   );
 }
@@ -153,14 +154,13 @@ function primaryNote(n: Net): string {
   const other = n.primary === 'wifi' ? 'ethernet' : 'wifi';
   const [p, o] = [n.primary, other].map((i) => n.connections.find((c) => c.interface === i));
   if (o?.in_use && !p?.connected) return `${CONN[n.primary]} is not connected, so ${CONN[other]} is in use.`;
-  if (o?.in_use) return `${CONN[other]} is in use${n.internet_check ? `: ${CONN[n.primary]} has no internet` : ''}.`;
+  if (o?.in_use) return `${CONN[other]} is in use.`;
   if (!o?.connected) return `No fallback: ${CONN[other]} is not connected.`;
   return `${CONN[other]} takes over if ${CONN[n.primary]} is lost.`;
 }
 
 export function NetworkView({ n, unit, host, busy, onChange }: { n: Net; unit: string; host: string; busy?: boolean; onChange: (p: NetPriority) => void }) {
   const wifi = n.connections.find((c) => c.interface === 'wifi');
-  const want = { primary: n.primary, internet_check: n.internet_check };
   const reason = n.can_choose ? undefined : 'Needs OS 0.7.6';
   // The connection a switch would leave you without from another subnet.
   const spare = n.connections.find((c) => (n.connections.some((o) => o.in_use) ? !c.in_use : c.interface !== n.primary) && c.interface !== 'none');
@@ -173,13 +173,10 @@ export function NetworkView({ n, unit, host, busy, onChange }: { n: Net; unit: s
         </Row>
       ))}
       <div class="pad">
-        <SegField label="Primary connection" name="net-primary" options={[['ethernet', 'Ethernet'], ['wifi', 'Wi-Fi']]} value={n.primary} disabled={!n.can_choose || busy} reason={reason} onChange={(primary) => onChange({ ...want, primary })} />
+        <SegField label="Primary connection" name="net-primary" options={[['ethernet', 'Ethernet'], ['wifi', 'Wi-Fi']]} value={n.primary} disabled={!n.can_choose || busy} reason={reason} onChange={(primary) => onChange({ primary })} />
         <p class="help two" role="status">{primaryNote(n)}</p>
         <p class="help two">From another subnet, only the address in use is sure to work.{spare && spare.interface !== 'none' && ` ${CONN[spare.interface]}: ${spare.ipv4 ?? 'no address'}.`}</p>
       </div>
-      <Row label="Switch when there's no internet" secondary={`Also switch when a connection is up but has no internet. ${cap1(unit)} then contacts nmcheck.gnome.org about once a minute.`}>
-        <Toggle label="Switch when there's no internet" checked={n.internet_check} disabled={!n.can_choose || busy} reason={reason} onChange={(internet_check) => onChange({ ...want, internet_check })} />
-      </Row>
       <div class="pad">
         {!wifi?.connected && !wifi?.saved_ssid && <p class="help">To add Wi-Fi as a fallback, open Change network settings, turn on Use Wi-Fi and enter your network.</p>}
         <p class="help">Each connection has its own address. In Home Assistant, use {host}.local rather than an address.</p>
@@ -191,31 +188,28 @@ export function NetworkView({ n, unit, host, busy, onChange }: { n: Net; unit: s
 function Network({ unit }: { unit: string }) {
   const st = useContext(AppCtx);
   const host = useApp((s) => s.health?.hostname) || 'pi-matrix';
-  const [n, setN] = useState<Net | null>(null);
-  // What the sheet was opened with: a later poll must not change what counts as edited.
+  const n = useApp((s) => s.full?.network ?? null);
+  // What the sheet was opened with: a later event must not change what counts as edited.
   const [sheet, setSheet] = useState<Net | null>(null);
   const [busy, setBusy] = useState(false);
   const [countries] = useState(() => countryOptions(globalThis.navigator?.language ?? 'en'));
-  const [{ load, poll }] = useState(() => createLoader(() => client.GET('/system/network').then((r) => r.data), setN, () => document.hidden));
-  useEffect(() => {
-    void load();
-    // Failover and the internet check happen on their own.
-    const t = setInterval(() => void poll(), 10_000);
-    return () => clearInterval(t);
-  }, []);
   const change = async (current: Net, p: NetPriority) => {
     setBusy(true);
     await changeNetwork(p, {
       current,
       unit,
-      set: (v) => setN((o) => o && { ...o, ...v }),
+      set: (v) => {
+        const full = st.get().full;
+        if (full?.network) st.set({ full: { ...full, network: { ...full.network, ...v } } });
+      },
       put: (body) => client.PUT('/system/network/primary', { body }).then((r) => r.response.status),
-      reload: load,
+      get: () => client.GET('/system/network').then((r) => r.data),
+      events: st.netSeq,
       toast: (toast) => st.set({ toast }),
     });
     setBusy(false);
   };
-  const close = () => { setSheet(null); void load(); };
+  const close = () => setSheet(null);
   const country = n?.country ? (countries.find(([c]) => c === n.country)?.[1] ?? n.country) : 'Not set';
   return (
     <Group title="Network and time">
@@ -349,15 +343,9 @@ function TimeServers({ unit }: { unit: string }) {
   const [ptpOn, setPtpOn] = useState(false);
   const [dom, setDom] = useState('0');
   const [tr, setTr] = useState<PtpTransport>('udpv4');
-  const [ptp, setPtp] = useState<Ptp | null>(null);
+  const ptp: Ptp | null = useApp((s) => s.full?.time?.ptp ?? null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const loadPtp = () => void client.GET('/lw/time').then((r) => { if (r.data) setPtp(r.data.ptp ?? null); }).catch(() => {});
-  useEffect(() => {
-    loadPtp();
-    const id = setInterval(loadPtp, 5000);
-    return () => clearInterval(id);
-  }, []);
   useEffect(() => {
     void client.GET('/lw/settings').then((r) => {
       if (!r.data) return;
@@ -379,7 +367,7 @@ function TimeServers({ unit }: { unit: string }) {
     setErr('');
     try {
       const r = await putLw({ time: { primary: lines(pri), backup: lines(bak), dhcp_backups: dhcp, ptp: { ...lw.time.ptp, enabled: ptpOn, domain: domN, transport: tr } } });
-      if (r.data) { setLw(r.data); loadPtp(); st.set({ toast: 'Time servers saved' }); }
+      if (r.data) { setLw(r.data); st.set({ toast: 'Time servers saved' }); }
       else if (r.response.status === 422) setErr('Use up to 4 main and 8 backup host names or IP addresses, and a PTP domain from 0 to 127.');
       else setErr(errorText('generic', r.response.status, unit));
     } catch { setErr(errorText('generic', 'network', unit)); }

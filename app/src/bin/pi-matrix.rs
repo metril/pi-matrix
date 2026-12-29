@@ -239,6 +239,15 @@ fn main() {
     let os = OsPaths::from_env();
     pi_matrix::lw::chrony::use_ops(ops.clone(), os.clone());
     pi_matrix::lw::ptp::spawn(&state, ops.clone());
+    {
+        // Off the start path: it asks the helper to reload NetworkManager.
+        let (ops, os) = (ops.clone(), os.clone());
+        std::thread::spawn(move || {
+            if let Err(e) = pi_matrix::system::retire_internet_check(&os, &*ops) {
+                eprintln!("pi-matrix: cannot turn the internet check off: {e}");
+            }
+        });
+    }
     let app_dir = os.app.clone();
     let (confirm_ops, confirm_paths) = (ops.clone(), os.clone());
     let updater = pi_matrix::update::Updater::spawn(state.clone(), ops.clone(), os.clone());
@@ -264,7 +273,7 @@ fn main() {
         updater,
     };
     let parts = router_parts(state.clone(), cfg, want_tls);
-    let (watcher, tls) = (parts.watcher, parts.tls);
+    let (watcher, tls, net) = (parts.watcher, parts.tls, parts.net);
     let (app, tls_app) = if tls_l.is_some() {
         (parts.http, Some(parts.https))
     } else {
@@ -286,6 +295,10 @@ fn main() {
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let res = rt.block_on(async {
         watcher.spawn();
+        tokio::spawn(pi_matrix::netwatch::listen(
+            pi_matrix::netwatch::SystemBus,
+            net,
+        ));
         let l = tokio::net::TcpListener::from_std(main_l)?;
         tokio::spawn(async {
             loop {

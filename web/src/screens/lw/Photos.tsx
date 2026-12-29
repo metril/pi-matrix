@@ -4,8 +4,8 @@ import { ConfirmInline } from '../../components/ConfirmInline';
 import { Sheet } from '../../components/Sheet';
 import { client } from '../../lib/api';
 import { errorText } from '../../lib/copy';
-import { GDEF, lines, putLw, useLw, useLwState, type Gallery, type Looks, type LwSettings } from '../../lib/lw';
-import { AppCtx } from '../../lib/store';
+import { GDEF, lines, putLw, useLw, type Gallery, type Looks, type LwSettings } from '../../lib/lw';
+import { AppCtx, useApp } from '../../lib/store';
 import { PhotoOrder } from './PhotoOrder';
 import { mosaicText } from './Status';
 
@@ -131,7 +131,7 @@ function Connection({ lw, setLw, unit, done }: P & { done: () => void }) {
 export function Photos({ lw, setLw, unit, looks = [] }: P & { looks?: Looks }) {
   const st = useContext(AppCtx);
   const { put, err } = useLw(setLw, unit);
-  const m = useLwState()?.mosaic;
+  const m = useApp((s) => s.full?.lw_live?.mosaic);
   const [edit, setEdit] = useState(false);
   const g = lw.gallery;
   const setG = (p: Partial<Gallery>) => void put({ gallery: { ...g, ...p } });

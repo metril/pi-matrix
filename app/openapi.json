@@ -6,7 +6,7 @@
     "license": {
       "name": "Proprietary"
     },
-    "version": "0.1.81"
+    "version": "0.1.82"
   },
   "servers": [
     {
@@ -3530,7 +3530,7 @@
             }
           },
           "409": {
-            "description": "Already installing, previous update not yet confirmed, or nothing newer",
+            "description": "Already installing, previous update not yet confirmed, nothing newer, or the check before the install failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -4345,6 +4345,46 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Same JSON as `GET /system/network`; sent when it changes.",
+            "required": [
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/NetworkStatus",
+                "description": "Same JSON as `GET /system/network`; sent when it changes."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "network"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Light, now playing or the Mosaic client changed.",
+            "required": [
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/LwLive",
+                "description": "Light, now playing or the Mosaic client changed."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "lw_live"
+                ]
+              }
+            }
           }
         ],
         "description": "Adjacently tagged (`{\"type\": ..., \"data\": ...}`) because `Fans` carries an Option."
@@ -4508,7 +4548,8 @@
           "library_revision",
           "update",
           "boot_id",
-          "time"
+          "time",
+          "lw_live"
         ],
         "properties": {
           "boot_id": {
@@ -4544,8 +4585,22 @@
               }
             ]
           },
+          "lw_live": {
+            "$ref": "#/components/schemas/LwLive"
+          },
           "lw_settings": {
             "description": "The `GET /lw/settings` view (Mosaic key redacted)."
+          },
+          "network": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NetworkStatus",
+                "description": "Null until the first read after a start."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "panel": {
             "$ref": "#/components/schemas/PanelSettings"
@@ -5818,6 +5873,41 @@
           }
         }
       },
+      "LwLive": {
+        "type": "object",
+        "description": "The Living Window inputs the web UI shows; the rest is in `GET /lw/state`.",
+        "properties": {
+          "lux": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Ambient light, in whole lux."
+          },
+          "media": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LwTrack"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mosaic": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LwMosaicLive",
+                "description": "Null while no Mosaic client runs."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "LwLook": {
         "type": "string",
         "description": "Photo look presets, owned by the unit.",
@@ -5947,6 +6037,27 @@
             "type": "boolean",
             "description": "Read-only: whether a key is stored (ignored on a PUT).",
             "default": false
+          }
+        }
+      },
+      "LwMosaicLive": {
+        "type": "object",
+        "required": [
+          "connected",
+          "state"
+        ],
+        "properties": {
+          "connected": {
+            "type": "boolean"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string"
           }
         }
       },
@@ -7339,6 +7450,21 @@
           "hable"
         ]
       },
+      "LwTrack": {
+        "type": "object",
+        "required": [
+          "title",
+          "artist"
+        ],
+        "properties": {
+          "artist": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "LwUnits": {
         "type": "object",
         "description": "Units pushed by Home Assistant.",
@@ -7777,19 +7903,13 @@
       "NetPriority": {
         "type": "object",
         "required": [
-          "primary",
-          "internet_check"
+          "primary"
         ],
         "properties": {
-          "internet_check": {
-            "type": "boolean",
-            "description": "Also switch away from a connection that is up but has no internet."
-          },
           "primary": {
             "$ref": "#/components/schemas/Primary"
           }
-        },
-        "additionalProperties": false
+        }
       },
       "NetworkSettings": {
         "type": "object",
@@ -7811,13 +7931,12 @@
           "interface",
           "connections",
           "primary",
-          "internet_check",
           "can_choose"
         ],
         "properties": {
           "can_choose": {
             "type": "boolean",
-            "description": "Whether this OS can change `primary` and `internet_check`."
+            "description": "Whether this OS can change `primary`."
           },
           "connections": {
             "type": "array",
@@ -7835,9 +7954,6 @@
           "interface": {
             "$ref": "#/components/schemas/NetInterface",
             "description": "`interface`, `ssid`, `signal_pct` and `ipv4` describe the connection in use."
-          },
-          "internet_check": {
-            "type": "boolean"
           },
           "ipv4": {
             "type": [
@@ -9532,7 +9648,7 @@
       },
       "UpdateSettings": {
         "type": "object",
-        "description": "Nightly (03:xx) automatic OS update.",
+        "description": "Nightly (03:xx) update check and install. Off: releases are looked up only when asked for.",
         "properties": {
           "auto": {
             "type": "boolean",
@@ -9561,14 +9677,14 @@
           },
           "auto": {
             "type": "boolean",
-            "description": "Install updates nightly (OS first, then app)."
+            "description": "Check for and install updates nightly (OS first, then app)."
           },
           "last_check_ok": {
             "type": [
               "boolean",
               "null"
             ],
-            "description": "Whether the last release check worked; absent before any check."
+            "description": "Whether the last release check worked; absent before any check. Checks run at night while `auto`\nis on and when asked for, so the channels may hold nothing or old information."
           },
           "os": {
             "$ref": "#/components/schemas/ChannelStatus"

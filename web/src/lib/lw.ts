@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from 'preact/hooks';
+import { useContext, useState } from 'preact/hooks';
 import { client } from './api';
 import { errorText } from './copy';
 import { AppCtx } from './store';
@@ -9,7 +9,7 @@ export type Worlds = components['schemas']['LwWorldInfo'][];
 export type Looks = components['schemas']['LwLookInfo'][];
 export type Cards = components['schemas']['LwCardInfo'][];
 export type Gallery = LwSettings['gallery'];
-export type LwState = components['schemas']['LwStateView'];
+export type LwLive = components['schemas']['LwLive'];
 
 // Re-read the settings right before writing so another editor's change is not reverted.
 export async function putLw(patch: Partial<LwSettings>) {
@@ -29,36 +29,6 @@ export const GDEF: Partial<Gallery> = {
   look: 'pixel_art', palette: 'adaptive', colors: 24, dither: 'bayer', dither_strength: 1, shadow_gamma: 0.85, floor_day: 0.4, floor_night: 0.2, landscape_threshold: 1.2,
 };
 export const FDEF = { day: 0.5, night: 0.22, chroma_boost: 1.6, spread: 0, adaptive: false, lux_low: 3, lux_high: 25 };
-
-/** One shared 5 s poll of /lw/state for every subscriber; idle with none, skipped while the tab is hidden. */
-let cur: LwState | null = null;
-let timer: ReturnType<typeof setInterval> | undefined;
-const subs = new Set<(s: LwState) => void>();
-export const lwPoll = () => {
-  if (document.hidden) return;
-  void client.GET('/lw/state').then((r) => { if (r.data && subs.size) { cur = r.data; subs.forEach((f) => f(r.data!)); } }).catch(() => {});
-};
-export function watchLw(f: (s: LwState) => void): () => void {
-  subs.add(f);
-  if (cur) f(cur);
-  if (subs.size === 1) {
-    lwPoll();
-    timer = setInterval(lwPoll, 5000);
-    document.addEventListener('visibilitychange', lwPoll);
-  }
-  return () => {
-    subs.delete(f);
-    if (subs.size) return;
-    clearInterval(timer);
-    document.removeEventListener('visibilitychange', lwPoll);
-    cur = null;
-  };
-}
-export function useLwState(): LwState | null {
-  const [s, set] = useState(cur);
-  useEffect(() => watchLw(set), []);
-  return s;
-}
 
 /** Instant-apply saver: PUT a patch, toast, surface the error under the section. */
 export function useLw(setLw: (v: LwSettings) => void, unit: string) {

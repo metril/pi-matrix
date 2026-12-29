@@ -101,17 +101,25 @@ The root helper writes the choice as a NetworkManager drop-in to
 `/var/lib/pi-matrix-os/nm-primary.conf` and `/run/NetworkManager/conf.d/`, reloads NetworkManager
 and runs `nmcli device modify` on the connected devices, so neither connection is taken down (IPv6
 addresses are renewed for a few seconds). A failed change restores the previous one. At boot
-`os-init` reads only the two values from the persisted file and generates the drop-in; if they are
-invalid it writes none. An OS
-rollback to a release before 0.7.6 ignores it (Ethernet first).
+`os-init` reads only the value from the persisted file and generates the drop-in; if it is
+invalid it writes none. An OS rollback to a release before 0.7.6 ignores it (Ethernet first).
 
-"Switch when there's no internet" (off by default) turns on NetworkManager's connectivity check:
-every 60 s each connection fetches `http://nmcheck.gnome.org/check_network_status.txt`, and one
-that fails gets 20000 added to its default route metric.
+There is no internet check: NetworkManager's connectivity check is off (a stored setting that had it
+on is rewritten at boot), and systemd-resolved has no public fallback DNS servers. The unit reaches
+the internet only for internet NTP, fetching images, and updates.
 
 Each connection has its own address; use `<hostname>.local`. There is no source routing: replies to
 a client outside the unit's subnets leave by the primary, so from another subnet or VLAN only the
 address of the connection in use is sure to work.
+
+## Setup hotspot
+
+With no uplink for 60 s the unit opens the `setup-ap` Wi-Fi; an uplink closes it. With a saved
+Wi-Fi it is closed again after 10 min to retry, once no station is connected. Nothing polls:
+`pi-matrix-setup-ap.service` evaluates once whenever `/run/pi-matrix-os/setup-ap.dirty` appears
+(`pi-matrix-setup-ap.path`). The NetworkManager dispatcher, `pi-matrix-net-events@route` and
+`@station` (`ip monitor`, `iw event`), a udev rule for a late `wlan0` and two one-shot timers
+create it. `/run/pi-matrix-os/setup-ap.json` is `root:pi-matrix` 0640.
 
 ## Tests
 

@@ -40,7 +40,7 @@ trusted network.
 
 ## Setup
 
-While `setup-ap.json` exists, the panels show the hotspot name, password and a 6-digit setup code
+The app watches that file with inotify. While `setup-ap.json` exists, the panels show the hotspot name, password and a 6-digit setup code
 (unless a pairing code is live). `GET /setup` (open) serves a small form that posts to
 `POST /api/v1/setup`, which accepts Wi-Fi, country, hostname and time zone with a bearer token or
 the setup code. Replies 202; the change is applied half a second later. 5 wrong codes make a new
@@ -49,10 +49,13 @@ path redirects (302) to `/setup` for captive portal detection.
 
 `PUT`/`DELETE /api/v1/system/ssh-key` (token required) install or remove the SSH authorized keys.
 
-`GET /api/v1/system/network` lists the Ethernet and Wi-Fi connections and which is in use.
-`PUT /api/v1/system/network/primary` (`{"primary":"wifi","internet_check":false}`, token required)
-chooses the primary; it needs OS 0.7.6 (409 before that). A failed change restores the previous
-choice. See `os/README.md`.
+`GET /api/v1/system/network` lists the Ethernet and Wi-Fi connections and which is in use. Changes
+are pushed on `/events` (`network`, also in `full`): the app listens to NetworkManager's D-Bus
+signals and reads the state once per burst, so nothing polls.
+`PUT /api/v1/system/network/primary` (`{"primary":"wifi"}`, token required) chooses the primary; it
+needs OS 0.7.6 (409 before that). A failed change restores the previous choice. There is no
+internet check: NetworkManager's is always off (an `internet_check` field from older clients is
+ignored). See `os/README.md`.
 
 Note: on Ethernet there is no setup mode and the form has no token; `POST /api/v1/setup` then needs
 a bearer token. The setup page itself is served without one. This is accepted for now.

@@ -1,0 +1,9 @@
+[Unit]
+Description=Pi Matrix setup hotspot retry timer (armed by setup-ap, fires once)
+StartLimitIntervalSec=0
+
+[Timer]
+OnActiveSec=600s
+AccuracySec=1s
+RemainAfterElapse=no
+Unit=pi-matrix-setup-ap-kick.service

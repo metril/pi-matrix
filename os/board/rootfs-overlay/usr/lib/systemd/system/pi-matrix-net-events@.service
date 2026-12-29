@@ -1,0 +1,9 @@
+[Unit]
+Description=Pi Matrix %i events for the setup hotspot
+After=pi-matrix-os-init.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/pi-matrix/net-events %i
+Restart=always
+RestartSec=5

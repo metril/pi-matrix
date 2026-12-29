@@ -98,7 +98,11 @@ pub struct Opts {
     pub allow_loopback: bool,
     pub resolver: Option<Resolver>,
     pub own: Option<Vec<std::net::IpAddr>>,
+    /// Called after the status changed.
+    pub on_status: Option<OnStatus>,
 }
+
+pub type OnStatus = Arc<dyn Fn() + Send + Sync>;
 
 /// What `/lw/state` shows. Never contains the key.
 #[derive(Clone, PartialEq, Debug)]
@@ -113,16 +117,35 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-type Shared = Arc<Mutex<Status>>;
+struct Watched {
+    status: Mutex<Status>,
+    on_status: Option<OnStatus>,
+}
+
+type Shared = Arc<Watched>;
+
+fn update(st: &Shared, f: impl FnOnce(&mut Status)) {
+    let changed = {
+        let mut g = lock(&st.status);
+        let before = g.clone();
+        f(&mut g);
+        *g != before
+    };
+    if let (true, Some(cb)) = (changed, &st.on_status) {
+        cb();
+    }
+}
 
 fn set(st: &Shared, state: &'static str, connected: bool) {
-    let mut g = lock(st);
-    g.state = state;
-    g.connected = connected;
+    update(st, |g| {
+        g.state = state;
+        g.connected = connected;
+    });
 }
 
 fn fail(st: &Shared, e: impl Into<String>) {
-    lock(st).last_error = Some(e.into());
+    let e = e.into();
+    update(st, |g| g.last_error = Some(e));
 }
 
 /// A running client; dropping it stops the task.
@@ -143,11 +166,14 @@ struct Env {
 
 impl Mosaic {
     pub fn spawn(cfg: MosaicCfg, store: Arc<ImageStore>, opts: Opts) -> Mosaic {
-        let status = Arc::new(Mutex::new(Status {
-            state: "connecting",
-            connected: false,
-            last_error: None,
-        }));
+        let status = Arc::new(Watched {
+            status: Mutex::new(Status {
+                state: "connecting",
+                connected: false,
+                last_error: None,
+            }),
+            on_status: opts.on_status.clone(),
+        });
         let (stop, rx) = watch::channel(false);
         let (c, s) = (cfg.clone(), status.clone());
         let env = Env {
@@ -182,7 +208,7 @@ impl Mosaic {
     }
 
     pub fn status(&self) -> Status {
-        lock(&self.status).clone()
+        lock(&self.status.status).clone()
     }
 }
 
@@ -767,6 +793,7 @@ mod tests {
                 },
                 allow_loopback: true,
                 resolver: Some(resolver),
+                on_status: None,
                 own: Some(vec![]),
             },
         )

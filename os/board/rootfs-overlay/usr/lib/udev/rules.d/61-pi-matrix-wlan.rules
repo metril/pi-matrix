@@ -1,0 +1,2 @@
+# wlan0 can appear after the setup hotspot's offline grace has passed.
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="wlan0", RUN+="/bin/touch /run/pi-matrix-os/setup-ap.dirty"

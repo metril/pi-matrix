@@ -1,58 +1,81 @@
 import { expect, test } from 'vitest';
 import { errorText } from '../src/lib/copy';
-import { changeNetwork, createLoader } from '../src/lib/network';
+import { changeNetwork } from '../src/lib/network';
+import { createStore } from '../src/lib/store';
 
-type N = { primary: 'ethernet' | 'wifi'; internet_check: boolean };
-const old: N = { primary: 'ethernet', internet_check: false };
+type N = { primary: 'ethernet' | 'wifi'; ipv4?: string };
+const old: N = { primary: 'ethernet' };
 
-function run(status: number | 'network', reload: N | null) {
-  let n = old;
+/** A store holding `old`, with a PUT that ends with `status`; `pushed` arrives while it runs. */
+function run(status: number | 'network', fresh: N | 'network', pushed?: N, late?: N) {
+  const st = createStore();
+  st.apply({ type: 'full', data: { stats: {}, network: old } } as never);
+  const net = () => st.get().full?.network as unknown as N;
   const seen: string[] = [];
   const toasts: string[] = [];
-  const done = changeNetwork({ primary: 'wifi', internet_check: false }, {
-    current: n,
+  const set = (p: Partial<N>) => {
+    st.set({ full: { ...st.get().full!, network: { ...net(), ...p } as never } });
+    seen.push(net().primary);
+  };
+  const done = changeNetwork({ primary: 'wifi' }, {
+    current: net(),
     unit: 'unit',
-    set: (p) => { n = { ...n, ...p }; seen.push(n.primary); },
-    put: async () => { seen.push('put'); if (status === 'network') throw new Error('down'); return status; },
-    reload: async () => { if (reload) n = reload; seen.push('reload'); },
+    set,
+    put: async () => {
+      seen.push('put');
+      if (pushed) st.apply({ type: 'network', data: pushed } as never);
+      if (status === 'network') throw new Error('down');
+      return status;
+    },
+    get: async () => {
+      seen.push('get');
+      if (late) st.apply({ type: 'network', data: late } as never);
+      if (fresh === 'network') throw new Error('down');
+      return fresh as never;
+    },
+    events: st.netSeq,
     toast: (t) => toasts.push(t),
   });
-  return done.then(() => ({ n, seen, toasts }));
+  return done.then(() => ({ n: net(), seen, toasts }));
 }
 
-test('the choice shows at once and is then re-read', async () => {
-  const r = await run(204, { primary: 'wifi', internet_check: false });
-  expect(r.seen).toEqual(['wifi', 'put', 'reload']);
+test('the choice shows at once', async () => {
+  const r = await run(204, 'network');
+  expect(r.seen).toEqual(['wifi', 'put']);
   expect(r.toasts).toEqual([]);
 });
 
-test('a failure says so and goes back to the old choice, even if the re-read fails', async () => {
+test('after a failure the unit is asked once and its answer shown', async () => {
   for (const s of [500, 503, 'network'] as const) {
-    const r = await run(s, null);
-    expect(r.n).toEqual(old);
-    expect(r.seen).toEqual(['wifi', 'put', 'ethernet', 'reload']);
+    const r = await run(s, { primary: 'wifi', ipv4: 'x' });
+    expect(r.n).toEqual({ primary: 'wifi', ipv4: 'x' });
+    expect(r.seen).toEqual(['wifi', 'put', 'get', 'wifi']);
     expect(r.toasts).toEqual([errorText('primary', s, 'unit')]);
   }
   expect(errorText('primary', 503, 'unit')).toContain('helper unavailable');
 });
 
-test('the poll skips a hidden page and a load in flight; only the newest answer counts', async () => {
-  const pending: ((v: number) => void)[] = [];
-  const got: number[] = [];
-  let hidden = true;
-  const l = createLoader(() => new Promise<number>((r) => pending.push(r)), (v) => got.push(v), () => hidden);
-  void l.poll();
-  expect(pending.length).toBe(0);
-  hidden = false;
-  const a = l.poll();
-  void l.poll();
-  expect(pending.length).toBe(1);
-  const b = l.load();
-  expect(pending.length).toBe(2);
-  pending[1]!(2);
-  pending[0]!(1);
-  await Promise.all([a, b]);
-  expect(got).toEqual([2]);
-  void l.poll();
-  expect(pending.length).toBe(3);
+test('the old choice returns only when the unit cannot be asked and pushed nothing', async () => {
+  expect((await run('network', 'network')).n).toEqual(old);
+  // A lost reply: the change happened and was pushed while the PUT was waiting.
+  const pushed: N = { primary: 'wifi', ipv4: 'y' };
+  expect((await run('network', 'network', pushed)).n).toEqual(pushed);
+  expect((await run('network', pushed, pushed)).n).toEqual(pushed);
+});
+
+test('an event that arrives while the unit is being asked beats its answer', async () => {
+  const late: N = { primary: 'wifi', ipv4: 'new' };
+  expect((await run(500, { primary: 'ethernet', ipv4: 'stale' }, undefined, late)).n).toEqual(late);
+  expect((await run(500, 'network', undefined, late)).n).toEqual(late);
+});
+
+test('network and time arrive as events, and full catches up', () => {
+  const st = createStore();
+  st.apply({ type: 'full', data: { stats: {}, network: null, time: {} } } as never);
+  st.apply({ type: 'network', data: { primary: 'wifi' } } as never);
+  expect(st.get().full?.network?.primary).toBe('wifi');
+  st.apply({ type: 'time', data: { ptp: { state: 'ptp' } } } as never);
+  expect(st.get().full?.time.ptp?.state).toBe('ptp');
+  st.apply({ type: 'full', data: { stats: {}, network: { primary: 'ethernet' }, time: {} } } as never);
+  expect(st.get().full?.network?.primary).toBe('ethernet');
 });

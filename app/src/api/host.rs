@@ -14,8 +14,6 @@ use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-const IP_TTL: Duration = Duration::from_secs(30);
-
 /// Host part of a `Host` header value (port and IPv6 brackets removed), lowercased.
 pub(crate) fn host_of(v: &str) -> String {
     let v = v.trim();
@@ -134,24 +132,60 @@ fn search_domains() -> Vec<String> {
     out
 }
 
-#[derive(Default)]
-pub(crate) struct OwnIps(Mutex<Option<Cached>>);
+/// The shortest time between two reads forced by rejected names.
+const REREAD_GAP: Duration = Duration::from_millis(500);
 
-type Cached = (Instant, Vec<IpAddr>, Vec<String>);
+#[derive(Default)]
+pub(crate) struct OwnIps {
+    cache: Mutex<Option<Cached>>,
+    forced: Mutex<Option<(Instant, Addresses)>>,
+}
+
+type Addresses = (Vec<IpAddr>, Vec<String>);
+type Cached = (u64, Addresses);
 
 impl OwnIps {
-    /// Own addresses and search domains, refreshed at most every `IP_TTL`.
-    fn get(&self) -> (Vec<IpAddr>, Vec<String>) {
-        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        match &*g {
-            Some((t, v, d)) if t.elapsed() < IP_TTL => (v.clone(), d.clone()),
+    /// Own addresses and search domains. Kept until the network changes; read every time
+    /// while changes are not heard (`generation` is `None`).
+    fn get(&self, generation: Option<u64>, read: impl FnOnce() -> Addresses) -> Addresses {
+        let Some(g) = generation else {
+            return read();
+        };
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        match &*c {
+            Some((at, v)) if *at == g => v.clone(),
             _ => {
-                let (v, d) = (interface_ips(), search_domains());
-                *g = Some((Instant::now(), v.clone(), d.clone()));
-                (v, d)
+                let v = read();
+                *c = Some((g, v.clone()));
+                v
             }
         }
     }
+
+    /// A new read for a name the kept one rejects (resolv.conf can be written after
+    /// NetworkManager's signal). One at a time, and at most one per `REREAD_GAP`.
+    fn reread(&self, generation: Option<u64>, read: impl FnOnce() -> Addresses) -> Addresses {
+        let mut last = self.forced.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, v)) = &*last {
+            if at.elapsed() < REREAD_GAP {
+                return v.clone();
+            }
+        }
+        let v = read();
+        if let Some(g) = generation {
+            *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((g, v.clone()));
+        }
+        *last = Some((Instant::now(), v.clone()));
+        v
+    }
+}
+
+fn read_own() -> Addresses {
+    (interface_ips(), search_domains())
+}
+
+fn own(c: &Shared) -> (Vec<IpAddr>, Vec<String>) {
+    c.own_ips.get(c.net.generation(), read_own)
 }
 
 /// Hostname and own addresses, for a self-signed certificate.
@@ -163,7 +197,7 @@ pub(crate) fn self_names(c: &Shared) -> (String, Vec<IpAddr>) {
 /// `<hostname>.local`, `<hostname>.<search domain>`, `network.allowed_hosts` and own IPs.
 pub(crate) fn candidates(c: &Shared) -> Vec<String> {
     let name = crate::system::current_hostname(&c.cfg.os);
-    let (ips, search) = c.own_ips.get();
+    let (ips, search) = own(c);
     let mut out = vec![name.clone(), format!("{name}.local")];
     out.extend(search.iter().map(|d| format!("{name}.{d}")));
     out.extend(c.extra_hosts.iter().cloned());
@@ -235,7 +269,7 @@ pub(crate) async fn check(State(c): State<Shared>, req: Request, next: Next) -> 
             let c2 = c.clone();
             let ok = tokio::task::spawn_blocking(move || {
                 let name = crate::system::current_hostname(&c2.cfg.os);
-                let (ips, search) = c2.own_ips.get();
+                let (ips, search) = own(&c2);
                 let mut extra = c2.extra_hosts.clone();
                 extra.extend(
                     c2.state
@@ -246,7 +280,10 @@ pub(crate) async fn check(State(c): State<Shared>, req: Request, next: Next) -> 
                         .iter()
                         .cloned(),
                 );
-                allowed(&host, &name, &extra, &ips, &search)
+                allowed(&host, &name, &extra, &ips, &search) || {
+                    let (ips, search) = c2.own_ips.reread(c2.net.generation(), read_own);
+                    allowed(&host, &name, &extra, &ips, &search)
+                }
             })
             .await
             .unwrap_or(false);
@@ -283,6 +320,39 @@ mod tests {
         assert!(!ok("lyssa.attacker.com") && !ok("evil.example.net"));
         assert!(!ok("notlyssa.example.net") && !ok("x.lyssa.example.net"));
         assert!(!ok("evil.example") && !ok("192.168.1.6") && !ok(""));
+    }
+
+    #[test]
+    fn own_addresses_are_cached_only_while_changes_are_heard() {
+        let c = OwnIps::default();
+        let n = std::cell::Cell::new(0);
+        let ask = |g| {
+            c.get(g, || {
+                n.set(n.get() + 1);
+                (Vec::new(), Vec::new())
+            });
+            n.get()
+        };
+        assert_eq!((ask(None), ask(None)), (1, 2));
+        assert_eq!((ask(Some(1)), ask(Some(1)), ask(Some(2))), (3, 3, 4));
+    }
+
+    #[test]
+    fn a_rejected_name_rereads_at_most_once_per_gap() {
+        let c = OwnIps::default();
+        let n = std::cell::Cell::new(0);
+        let read = || {
+            n.set(n.get() + 1);
+            (Vec::new(), vec![format!("d{}", n.get())])
+        };
+        assert_eq!(c.get(Some(1), read).1, ["d1"]);
+        for _ in 0..50 {
+            assert_eq!(c.reread(Some(1), read).1, ["d2"]);
+        }
+        assert_eq!(c.get(Some(1), read).1, ["d2"], "the fresh read is kept");
+        std::thread::sleep(REREAD_GAP);
+        assert_eq!(c.reread(Some(1), read).1, ["d3"]);
+        assert!(REREAD_GAP <= std::time::Duration::from_secs(1));
     }
 
     #[test]

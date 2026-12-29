@@ -17,13 +17,12 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use utoipa::ToSchema;
 
-const TICK: Duration = Duration::from_millis(500);
-const SHOW: Duration = Duration::from_secs(10);
 const APPLY_DELAY: Duration = Duration::from_millis(500);
 const MAX_WRONG: u32 = 5;
 const WRONG_BUDGET: usize = 20;
@@ -33,17 +32,22 @@ const WRONG_WINDOW: Duration = Duration::from_secs(3600);
 struct SetupState {
     /// Some while the setup hotspot is up.
     code: Option<String>,
+    ap: Option<SetupAp>,
     wrong: u32,
     /// Wrong guesses over the last hour; survives code changes.
     wrongs: VecDeque<Instant>,
 }
 
 #[derive(Default)]
-pub(crate) struct Setup(Mutex<SetupState>);
+pub(crate) struct Setup {
+    state: Mutex<SetupState>,
+    /// The last network status read failed.
+    read_failing: AtomicBool,
+}
 
 impl Setup {
     pub(crate) fn active(&self) -> bool {
-        lock(&self.0).code.is_some()
+        lock(&self.state).code.is_some()
     }
 }
 
@@ -58,75 +62,106 @@ fn clean(s: &str) -> String {
         .collect()
 }
 
-/// One watcher step: follow `setup-ap.json` and keep the setup screen up.
-pub(crate) fn tick(c: &Shared) {
+/// Puts the setup screen up (or takes it down) to match the state. A live pairing code is a
+/// timed override above it, so the screen returns by itself when the code ends.
+fn show(c: &Shared, s: &SetupState) {
+    c.state.set_setup_screen(
+        s.ap.as_ref()
+            .zip(s.code.as_ref())
+            .map(|(ap, code)| Content::Text {
+                text: format!(
+                    "WiFi {}\npw {}\ncode {code}",
+                    clean(&ap.ssid),
+                    clean(&ap.psk)
+                ),
+                color: Rgb {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                },
+            }),
+    );
+}
+
+/// Follow `setup-ap.json`.
+fn sync(c: &Shared) {
     let ap = read_setup_ap(&c.cfg.os);
-    match ap {
-        Some(SetupAp { ssid, psk }) => {
-            let code = {
-                let mut s = lock(&c.setup.0);
-                if s.code.is_none() {
-                    s.code = Some(new_code());
-                    s.wrong = 0;
-                }
-                s.code.clone().unwrap_or_default()
-            };
-            c.pairing.with_live(|live| {
-                if !live {
-                    c.state.set_panel_override(
-                        Content::Text {
-                            text: format!("WiFi {}\npw {}\ncode {code}", clean(&ssid), clean(&psk)),
-                            color: Rgb {
-                                r: 255,
-                                g: 255,
-                                b: 255,
-                            },
-                        },
-                        SHOW,
-                    );
-                }
-            });
-        }
-        None => {
-            let was = lock(&c.setup.0).code.take().is_some();
-            if was {
-                // A live pairing code owns the panel; its own clear handles the rest.
-                c.pairing.with_live(|live| {
-                    if !live {
-                        c.state.clear_panel_override();
-                    }
-                });
+    let mut s = lock(&c.setup.state);
+    if ap.is_none() {
+        s.code = None;
+    } else if s.code.is_none() {
+        s.code = Some(new_code());
+        s.wrong = 0;
+    }
+    s.ap = ap;
+    show(c, &s);
+}
+
+/// What follows a network change: the certificate's name, then the status. False when the
+/// status could not be read; the last one stays. Without NetworkManager there is nothing to
+/// ask: its return is a change of its own.
+fn refresh(c: &Shared) -> bool {
+    // resolv.conf may have been written after the signal that started this.
+    c.net.bump();
+    let (name, ips) = super::host::self_names(c);
+    if let Err(e) = c.tls.ensure_hostname(&name, &ips) {
+        eprintln!("tls: cannot regenerate certificate: {e}");
+    }
+    if c.net.nm_absent() {
+        return true;
+    }
+    // Retries can go on for long: only the first failure and the recovery are logged.
+    match network_status(&c.cfg.os, &*c.cfg.ops) {
+        Ok(n) => {
+            if c.setup.read_failing.swap(false, SeqCst) {
+                eprintln!("network status: read again");
             }
+            c.state.set_network(n);
+            true
+        }
+        Err(e) => {
+            if !c.setup.read_failing.swap(true, SeqCst) {
+                eprintln!("network status: {e}; retrying");
+            }
+            false
         }
     }
 }
 
-/// Polls the setup hotspot file every 500 ms. Spawn it from inside the tokio runtime.
+async fn blocking<T: Default + Send + 'static>(c: Shared, f: fn(&Shared) -> T) -> T {
+    tokio::task::spawn_blocking(move || f(&c))
+        .await
+        .unwrap_or_default()
+}
+
+/// Follows the setup hotspot file and network changes. Spawn it from inside the tokio runtime.
 pub struct SetupWatcher(pub(crate) Shared);
 
 impl SetupWatcher {
-    pub fn spawn(self) -> tokio::task::JoinHandle<()> {
+    pub fn spawn(self) {
+        let c = self.0;
+        if let Some(rx) = c.net.take() {
+            let state = c.state.clone();
+            c.net.on_strength(move |pct| state.set_wifi_signal(pct));
+            let c = c.clone();
+            tokio::spawn(crate::netwatch::debounce(
+                rx,
+                crate::netwatch::DEBOUNCE,
+                crate::netwatch::MAX_WAIT,
+                move || blocking(c.clone(), refresh),
+            ));
+        }
         tokio::spawn(async move {
-            let mut t = tokio::time::interval(TICK);
-            t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let mut n = 0u32;
-            loop {
-                t.tick().await;
-                let c = self.0.clone();
-                n = n.wrapping_add(1);
-                let _ = tokio::task::spawn_blocking(move || {
-                    tick(&c);
-                    // A self-signed certificate follows a changed hostname (every ~10 s).
-                    if n.is_multiple_of(20) {
-                        let (name, ips) = super::host::self_names(&c);
-                        if let Err(e) = c.tls.ensure_hostname(&name, &ips) {
-                            eprintln!("tls: cannot regenerate certificate: {e}");
-                        }
-                    }
-                })
-                .await;
+            let dir = c.cfg.os.run.clone();
+            let each = c.clone();
+            let watched =
+                crate::dirwatch::watch(dir, "setup-ap.json", move || blocking(each.clone(), sync))
+                    .await;
+            if let Err(e) = watched {
+                eprintln!("setup: {e}");
+                blocking(c, sync).await;
             }
-        })
+        });
     }
 }
 
@@ -149,7 +184,7 @@ fn authorize(c: &Shared, h: &HeaderMap, code: Option<&str>) -> Result<(), ApiErr
     if has_bearer && code.is_none() {
         return Err(ApiError::Status(StatusCode::UNAUTHORIZED));
     }
-    let mut s = lock(&c.setup.0);
+    let mut s = lock(&c.setup.state);
     let Some(live) = s.code.clone() else {
         return Err(ApiError::Status(StatusCode::UNAUTHORIZED));
     };
@@ -168,6 +203,7 @@ fn authorize(c: &Shared, h: &HeaderMap, code: Option<&str>) -> Result<(), ApiErr
     if s.wrong >= MAX_WRONG {
         s.code = Some(new_code());
         s.wrong = 0;
+        show(c, &s);
     }
     Err(ApiError::Status(StatusCode::FORBIDDEN))
 }
@@ -213,10 +249,11 @@ pub async fn post_setup(
     need_helper(&c)?;
     {
         // The code is single use in effect: a fresh one follows every accepted request.
-        let mut st = lock(&c.setup.0);
+        let mut st = lock(&c.setup.state);
         if st.code.is_some() {
             st.code = Some(new_code());
             st.wrong = 0;
+            show(&c, &st);
         }
     }
     let c2 = c.clone();
@@ -225,7 +262,10 @@ pub async fn post_setup(
         let res = tokio::task::spawn_blocking(move || {
             // One apply at a time: overlapping nmcli sequences would corrupt each other.
             let _g = lock(&c2.apply);
-            apply_setup(&r, &c2.cfg.os, &*c2.cfg.ops)
+            let res = apply_setup(&r, &c2.cfg.os, &*c2.cfg.ops);
+            // Country, time zone and hostname are not NetworkManager signals.
+            c2.net.changed();
+            res
         })
         .await;
         match res {
@@ -321,8 +361,9 @@ pub async fn get_ssh_key(State(c): State<Shared>) -> Result<Json<SshStatus>, Api
 pub async fn get_network(State(c): State<Shared>) -> Result<Json<NetworkStatus>, ApiError> {
     tokio::task::spawn_blocking(move || network_status(&c.cfg.os, &*c.cfg.ops))
         .await
+        .map_err(|e| ApiError::Server(e.to_string()))?
         .map(Json)
-        .map_err(|e| ApiError::Server(e.to_string()))
+        .map_err(ApiError::Server)
 }
 
 #[utoipa::path(put, path = "/system/network/primary", tag = "system", security(("bearer" = [])),
@@ -344,7 +385,9 @@ pub async fn put_network_primary(
     let res = tokio::task::spawn_blocking(move || {
         // Not during a setup's nmcli sequence.
         let _g = lock(&c.apply);
-        set_network_priority(&n, &c.cfg.os, &*c.cfg.ops)
+        let res = set_network_priority(&n, &c.cfg.os, &*c.cfg.ops);
+        c.net.changed();
+        res
     });
     match res.await {
         Ok(Ok(())) => Ok(StatusCode::NO_CONTENT),

@@ -1,0 +1,7 @@
+[Unit]
+Description=Pi Matrix setup hotspot timer event
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/bin/touch /run/pi-matrix-os/setup-ap.dirty

@@ -1,0 +1,26 @@
+#!/bin/sh
+# net-events route|station: blocks on kernel notifications and marks setup-ap for re-evaluation.
+# Exits when the monitor does; systemd restarts it, and the start-up mark covers what was missed.
+set -u
+run=${PIM_ROOT:-}/run/pi-matrix-os
+
+mark() { : >"$run/setup-ap.dirty"; }
+offline() { case $(cat "$run/setup-ap.state/key" 2>/dev/null) in 1/*) return 1 ;; esac; return 0; }
+
+case ${1:-} in
+  route)
+    mark
+    ip -o monitor route address | while IFS= read -r l; do
+      case $l in
+        *Deleted*) mark ;;
+        # Router advertisements refresh routes all the time: additions matter only while offline.
+        *default*) if offline; then mark; fi ;;
+      esac
+    done ;;
+  station)
+    mark
+    iw event | while IFS= read -r l; do
+      case $l in *'del station'*) mark ;; esac
+    done ;;
+  *) echo "usage: $0 route|station" >&2; exit 2 ;;
+esac
