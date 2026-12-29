@@ -161,6 +161,7 @@ pub async fn restore(
         .await
         .map_err(|e| ApiError::Server(e.to_string()))?;
     drop(f);
+    let updater = c.cfg.updater.clone();
     tokio::task::spawn_blocking(move || {
         let _g = guard;
         let _s = staged;
@@ -173,6 +174,8 @@ pub async fn restore(
     })
     .await
     .map_err(|e| ApiError::Server(e.to_string()))??;
+    // The restored settings may switch automatic updates on.
+    updater.wake();
     Ok(StatusCode::NO_CONTENT)
 }
 

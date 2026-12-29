@@ -131,7 +131,7 @@ pub enum UpdateError {
     OsFirst,
     /// The unit's helper cannot install this OS; it needs a manual install once.
     ManualInstall,
-    /// No release information is held and the check for it failed.
+    /// The check before the install failed, and nothing newer is known.
     CheckFailed,
 }
 
@@ -433,6 +433,11 @@ impl Nightly {
         Next::Wait(Some(n.next))
     }
 
+    /// The clock was stepped: retry times counted on the old one mean nothing.
+    fn clock_stepped(&mut self) {
+        self.retry = None;
+    }
+
     fn failed(&mut self, now: i64, day: i32) {
         let tries = match self.retry {
             Some((d, t, _)) if d == day => t.saturating_add(1),
@@ -518,8 +523,9 @@ impl Waiter {
         }
     }
 
-    /// Sets the timer `secs` from now (`None` disarms it).
-    fn arm(&self, secs: Option<i64>) {
+    /// Sets the timer `secs` from now (`None` disarms it). True if the clock was stepped since the
+    /// last sleep, so `secs` may be wrong.
+    fn arm(&self, secs: Option<i64>) -> bool {
         // SAFETY: the structs are plain data, zero is valid, and both calls only use our own.
         unsafe {
             let mut it: libc::itimerspec = std::mem::zeroed();
@@ -530,19 +536,29 @@ impl Waiter {
             let flags = libc::TFD_TIMER_ABSTIME | libc::TFD_TIMER_CANCEL_ON_SET;
             let set =
                 || libc::timerfd_settime(self.timer.as_raw_fd(), flags, &it, std::ptr::null_mut());
-            // An unread clock step fails the first call with ECANCELED.
-            if set() < 0 && set() < 0 {
+            if set() >= 0 {
+                return false;
+            }
+            // An unread clock step fails the call with ECANCELED; the next one arms the timer.
+            let stepped = std::io::Error::last_os_error().raw_os_error() == Some(libc::ECANCELED);
+            if set() < 0 {
                 eprintln!(
                     "pi-matrix: update timer: {}",
                     std::io::Error::last_os_error()
                 );
             }
+            stepped
         }
     }
 
     /// Sleeps for at most `secs` (`None`: until an event).
     fn wait(&self, secs: Option<i64>) -> Woke {
-        self.arm(secs);
+        if self.arm(secs) {
+            return Woke {
+                clock_stepped: true,
+                ..Woke::default()
+            };
+        }
         let mut fds = [
             self.timer.as_raw_fd(),
             self.wake.0.as_raw_fd(),
@@ -609,6 +625,8 @@ pub struct UpdaterOpts {
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// Whether the clock is synchronised; `None` uses the unit's time status.
     pub synced: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// Makes libc read the time zone again.
+    pub reread_zone: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Default for UpdaterOpts {
@@ -616,6 +634,7 @@ impl Default for UpdaterOpts {
         Self {
             now: Arc::new(unix_now),
             synced: None,
+            reread_zone: Arc::new(crate::pages::refresh_timezone),
         }
     }
 }
@@ -636,6 +655,7 @@ struct Inner {
     book: Mutex<Book>,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
     synced: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    reread_zone: Arc<dyn Fn() + Send + Sync>,
     /// `None` if the updater thread could not be set up (or is not needed).
     wake: Option<Arc<Wake>>,
     /// How often the updater thread has gone to sleep, and until when.
@@ -702,6 +722,8 @@ struct Book {
     etags: HashMap<String, (String, String)>,
     /// When the last release check worked.
     last_check: Option<Instant>,
+    /// Whether the last `rauc status` worked, so `os.failed` can be trusted.
+    rauc_ok: bool,
     nightly: Nightly,
     /// App release that needs a newer OS than the running one; skipped by the nightly run.
     app_needs_os: Option<String>,
@@ -777,6 +799,7 @@ impl Updater {
             book: Mutex::default(),
             now: opts.now,
             synced: opts.synced,
+            reread_zone: opts.reread_zone,
             wake,
             parked: Default::default(),
             flight: SingleFlight::default(),
@@ -799,6 +822,7 @@ fn run(weak: Weak<Inner>, waiter: Waiter) {
         let Some(i) = weak.upgrade() else { return };
         let until = i.step();
         let secs = until.map(|t| t - (i.now)());
+        let reread_zone = i.reread_zone.clone();
         {
             let mut p = lock(&i.parked.0);
             *p = (p.0 + 1, until);
@@ -807,12 +831,12 @@ fn run(weak: Weak<Inner>, waiter: Waiter) {
         drop(i);
         let woke = waiter.wait(secs);
         if woke.zone_changed {
-            crate::pages::refresh_timezone();
+            reread_zone();
         }
         if woke.clock_stepped {
             // Retry times counted on the old clock mean nothing now.
             if let Some(i) = weak.upgrade() {
-                lock(&i.book).nightly.retry = None;
+                lock(&i.book).nightly.clock_stepped();
             }
         }
     }
@@ -887,6 +911,14 @@ impl Inner {
             lock(&self.book).nightly.done = Some(night.day);
             // OS first: a newer app may need it (`min_os`), and the reboot ends the run anyway.
             for t in [UpdateTarget::Os, UpdateTarget::App] {
+                // Switched off while checking or installing.
+                if !self.state.update_status().auto {
+                    break;
+                }
+                // Without rauc's word a rolled-back OS would look installable.
+                if t == UpdateTarget::Os && !lock(&self.book).rauc_ok {
+                    continue;
+                }
                 if self.wanted(t) && !self.installing.swap(true, SeqCst) && self.start_install(t) {
                     break;
                 }
@@ -894,19 +926,13 @@ impl Inner {
         }
     }
 
-    /// `latest` is `None` for a channel nothing is known about.
-    fn latest(&self, t: UpdateTarget) -> Option<String> {
-        self.state.update_status().chan(t).latest.clone()
-    }
-
     /// Why a user's install of `t` cannot start, checking for releases first unless just done.
     fn precheck(&self, t: UpdateTarget) -> Result<(), UpdateError> {
         let fresh = lock(&self.book)
             .last_check
             .is_some_and(|c| c.elapsed() < REUSE_CHECK);
-        if !fresh && !self.refresh() && self.latest(t).is_none() {
-            return Err(UpdateError::CheckFailed);
-        }
+        // A failed check leaves older information, good enough to install from but not to rule it out.
+        let checked = fresh || self.refresh();
         if t == UpdateTarget::App && self.wanted(UpdateTarget::Os) {
             return Err(UpdateError::OsFirst);
         }
@@ -914,15 +940,22 @@ impl Inner {
             return Err(UpdateError::ManualInstall);
         }
         if !self.newer(t) {
-            return Err(UpdateError::NothingNewer);
+            return Err(if checked {
+                UpdateError::NothingNewer
+            } else {
+                UpdateError::CheckFailed
+            });
         }
         Ok(())
     }
 
     fn rauc_status(&self) -> Option<String> {
-        self.ops
+        let r = self
+            .ops
             .output(&["rauc", "status", "--output-format=json"])
-            .ok()
+            .ok();
+        lock(&self.book).rauc_ok = r.is_some();
+        r
     }
 
     /// Publish which versions were rolled back, from local state only.
@@ -1597,6 +1630,24 @@ mod tests {
             .unwrap();
         let log = String::from_utf8_lossy(&out.stdout).into_owned();
         assert!(out.status.success() && log.contains("1 passed"), "{log}");
+    }
+
+    #[test]
+    fn a_clock_step_drops_the_retry_time() {
+        let mut n = Nightly::default();
+        n.failed(NIGHT.start, NIGHT.day);
+        n.clock_stepped();
+        assert_eq!(n.next(NIGHT.start, true, NIGHT), Next::Run);
+    }
+
+    #[test]
+    fn the_timer_fires() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = Waiter::new(Arc::new(Wake::new().unwrap()), dir.path()).unwrap();
+        let start = Instant::now();
+        let woke = w.wait(Some(1));
+        assert!(start.elapsed() >= Duration::from_millis(900));
+        assert!(!woke.clock_stepped && !woke.zone_changed);
     }
 
     #[test]

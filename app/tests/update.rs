@@ -1,11 +1,12 @@
 mod common;
 use common::*;
+use pi_matrix::helper::Req;
 use pi_matrix::state::Event;
 use pi_matrix::system::{FakeOps, SystemOps};
 use pi_matrix::update::night_of;
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// OS 0.8.0 and app 99.0.0 are newer than the test OS (0.7.2) and this crate.
@@ -38,6 +39,7 @@ fn clock_opts(now: &Arc<AtomicI64>, synced: &Arc<AtomicBool>) -> UpdaterOpts {
     UpdaterOpts {
         now: Arc::new(move || now.load(SeqCst)),
         synced: Some(Arc::new(move || synced.load(SeqCst))),
+        ..UpdaterOpts::default()
     }
 }
 
@@ -274,7 +276,7 @@ async fn unconfirmed_slot_refuses_install() {
     let body: Value = r.json().await.unwrap();
     assert_eq!(body["error"], "previous update not yet confirmed");
     parked(&s, 0);
-    assert_eq!(installs(&s), 0);
+    assert_eq!((curl_calls(&s), installs(&s)), (1, 0));
 }
 
 #[tokio::test]
@@ -325,6 +327,8 @@ async fn rollback_is_reported_and_not_retried_nightly() {
     let t = s.token().await;
     parked(&s, 0);
     assert_eq!(get(&s, &t).await["os"]["failed"], "0.8.0");
+    // The nightly run did check, and still installed no rolled-back OS.
+    assert_eq!(get(&s, &t).await["os"]["latest"], "0.8.0");
     assert_eq!(installs(&s), 0);
 }
 
@@ -630,11 +634,132 @@ async fn failed_nightly_check_retries_then_waits_for_the_next_night() {
 }
 
 #[tokio::test]
-async fn a_time_zone_change_wakes_it() {
-    let (s, _, _) = night_srv(HDR, clock(12)).await;
+async fn a_time_zone_change_wakes_it_and_rereads_the_zone() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = reads.clone();
+    let mut opts = at(12);
+    opts.reread_zone = Arc::new(move || {
+        count.fetch_add(1, SeqCst);
+    });
+    let s = start_full(
+        |f| f,
+        |_, os| {
+            std::fs::write(&os.os_release, "VERSION_ID=\"v0.7.2\"\n").unwrap();
+            std::fs::create_dir_all(&os.state).unwrap();
+        },
+        opts,
+    )
+    .await;
     let (n, _) = parked(&s, 0);
-    std::os::unix::fs::symlink("x", s.os.state.join("localtime")).unwrap();
+    assert_eq!(reads.load(SeqCst), 0);
+    // The helper's own verb: a temporary link renamed over `localtime`.
+    let req = Req::Timezone {
+        name: "Europe/Berlin".into(),
+    };
+    s.ops.privileged(&req, &s.os).unwrap();
     parked(&s, n);
+    assert_eq!(reads.load(SeqCst), 1);
+}
+
+#[tokio::test]
+async fn restoring_a_backup_with_auto_on_wakes_it() {
+    let (s, _, _) = night_srv(HDR, clock(12)).await;
+    let t = s.token().await;
+    let (n, _) = parked(&s, 0);
+    let tar = s
+        .http
+        .get(s.url("/system/backup"))
+        .bearer_auth(&t)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    set_auto(&s, &t, false).await;
+    let (n, until) = parked(&s, n);
+    assert_eq!(until, None);
+    let r = s
+        .http
+        .post(s.url("/system/restore"))
+        .bearer_auth(&t)
+        .header("content-type", "application/x-tar")
+        .body(tar)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let (_, until) = parked(&s, n);
+    assert_eq!(until, Some(night_of(clock(12)).next));
+}
+
+/// Calls `hook` before every `curl`.
+struct OnCurl(Arc<FakeOps>, Hook);
+
+type Hook = Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>;
+
+impl SystemOps for OnCurl {
+    fn run(&self, argv: &[&str]) -> Result<(), String> {
+        self.0.run(argv)
+    }
+    fn output(&self, argv: &[&str]) -> Result<String, String> {
+        if let (true, Some(f)) = (argv[0] == "curl", self.1.get()) {
+            f();
+        }
+        self.0.output(argv)
+    }
+}
+
+#[tokio::test]
+async fn auto_switched_off_during_the_nightly_check_installs_nothing() {
+    let now = Arc::new(AtomicI64::new(clock(12)));
+    let hook: Hook = Arc::default();
+    let h = hook.clone();
+    let s = start_full(
+        move |f| Arc::new(OnCurl(f, h)),
+        |ops, os| {
+            std::fs::write(&os.os_release, "VERSION_ID=\"v0.7.2\"\n").unwrap();
+            let mut o = ops.outputs.lock().unwrap();
+            o.push(("curl".into(), Ok(HDR.into())));
+            o.push(("rauc".into(), Ok(rauc(false))));
+        },
+        clock_opts(&now, &Arc::new(AtomicBool::new(true))),
+    )
+    .await;
+    let (n, _) = parked(&s, 0);
+    let updater = s.updater.clone();
+    let _ = hook.set(Box::new(move || {
+        updater
+            .patch_settings(json!({"auto": false}))
+            .expect("settings");
+    }));
+    now.store(clock(3), SeqCst);
+    s.updater.wake();
+    parked(&s, n);
+    assert_eq!((curl_calls(&s), installs(&s)), (1, 0));
+}
+
+#[tokio::test]
+async fn no_nightly_os_install_without_rauc_status() {
+    let (s, now, _) = night_srv(HDR, clock(12)).await;
+    let (n, _) = parked(&s, 0);
+    s.ops.outputs.lock().unwrap()[1].1 = Err("no rauc".into());
+    now.store(clock(3), SeqCst);
+    s.updater.wake();
+    parked(&s, n);
+    assert_eq!((curl_calls(&s), installs(&s)), (1, 0));
+}
+
+#[tokio::test]
+async fn a_failed_check_is_not_nothing_newer() {
+    let s = srv_os(true, HDR, false, 12, "0.8.0").await;
+    let t = s.token().await;
+    until_latest(&s, &t).await;
+    set_curl(&s, Err("offline".into()));
+    check(&s, &t).await;
+    let r = post(&s, &t, Some(json!({"target": "os"}))).await;
+    assert_eq!(r.status(), 409);
+    assert!(r.text().await.unwrap().contains("couldn't check"));
 }
 
 #[tokio::test]
