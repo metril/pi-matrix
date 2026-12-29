@@ -1,13 +1,14 @@
 [Unit]
 Description=Pi Matrix setup hotspot
-After=NetworkManager.service
+After=NetworkManager.service pi-matrix-os-init.service
 Wants=NetworkManager.service
+# A burst of network events starts this often.
+StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+Type=oneshot
 ExecStart=/usr/libexec/pi-matrix/setup-ap
-Restart=always
-RestartSec=2
+TimeoutStartSec=180
 
 [Install]
 WantedBy=multi-user.target

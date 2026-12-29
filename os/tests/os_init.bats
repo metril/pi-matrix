@@ -67,12 +67,38 @@ prio() { # write the persisted file from printf arguments, then run os-init
   grep -qx 'hostname pi-matrix-ef12' "$STUB_LOG" # the boot carries on
 }
 
-@test "connection_priority_is_regenerated_from_the_two_values" {
-  for f in "$T"/fixtures/nm-primary/*.conf; do
-    prio '%s\n[main]\nplugins=nonsense\n' "$(head -n1 "$f")"
-    cmp "$conf" "$f"
-    rm "$conf"
+@test "connection_priority_is_regenerated_without_internet_check" {
+  stored=$PIM_ROOT/var/lib/pi-matrix-os/nm-primary.conf
+  for p in ethernet wifi; do
+    for c in false true; do
+      prio '# pi-matrix: primary=%s internet_check=%s\n[main]\nplugins=nonsense\n' "$p" "$c"
+      cmp "$conf" "$T/fixtures/nm-primary/$p-false.conf"
+      run ! grep -q 'nmcheck\|uri=\|enabled=true' "$conf"
+      [ "$(head -n1 "$stored")" = "# pi-matrix: primary=$p internet_check=false" ]
+      rm "$conf"
+    done
   done
+}
+
+@test "stored_internet_check_true_is_rewritten" {
+  cp "$T/fixtures/nm-primary/wifi-true.conf" "$PIM_ROOT/var/lib/pi-matrix-os/nm-primary.conf"
+  init
+  cmp "$PIM_ROOT/var/lib/pi-matrix-os/nm-primary.conf" "$T/fixtures/nm-primary/wifi-false.conf"
+}
+
+@test "connectivity_check_disabled_in_static_config" {
+  grep -A1 -x '\[connectivity\]' "$T/../board/rootfs-overlay/etc/NetworkManager/conf.d/pi-matrix.conf" | grep -qx 'enabled=false'
+  run ! grep -rq 'nmcheck' "$T/../board/rootfs-overlay"
+}
+
+@test "run_dir_created_for_the_app_to_watch" {
+  init
+  [ "$status" -eq 0 ]
+  [ "$(stat -c %a "$PIM_ROOT/run/pi-matrix-os")" = 755 ]
+}
+
+@test "resolved_has_no_public_fallback_dns" {
+  grep -qx 'FallbackDNS=' "$T/../board/rootfs-overlay/etc/systemd/resolved.conf.d/fallback.conf"
 }
 
 @test "connection_priority_garbage_writes_nothing" {
