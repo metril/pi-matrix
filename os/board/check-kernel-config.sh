@@ -9,6 +9,7 @@ for o in PREEMPT_RT NO_HZ_FULL RCU_NOCB_CPU CPU_ISOLATION BCM2835_WDT SENSORS_RA
   grep -qx "CONFIG_$o=y" "$cfg" || bad+=("CONFIG_$o (want =y)")
 done
 # Absent or "is not set" are both fine; anything else is wrong.
+if grep -q '^CONFIG_MODULE_COMPRESS=' "$cfg"; then bad+=("CONFIG_MODULE_COMPRESS (want not set)"); fi
 if grep -q '^CONFIG_SND_BCM2835=' "$cfg"; then bad+=("CONFIG_SND_BCM2835 (want not set)"); fi
 if grep -q "^CONFIG_CMDLINE=." "$cfg" && ! grep -qx 'CONFIG_CMDLINE=""' "$cfg"; then bad+=("CONFIG_CMDLINE (want empty)"); fi
 

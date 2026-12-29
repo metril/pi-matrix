@@ -34,3 +34,6 @@ CONFIG_NF_TABLES=y
 CONFIG_NF_TABLES_INET=y
 CONFIG_NFT_CT=y
 CONFIG_IPV6=y
+# Modules stay uncompressed (EROFS compresses them): Buildroot's kmod and host depmod have no xz support,
+# so xz modules give an empty index and nothing loads, Wi-Fi included.
+# CONFIG_MODULE_COMPRESS is not set

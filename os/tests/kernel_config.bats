@@ -64,3 +64,10 @@ CFG
   run "$CHECK" "$BATS_TEST_TMPDIR/.config"
   [ "$status" -eq 0 ]
 }
+
+@test "compressed_modules_fail" {
+  { good; echo 'CONFIG_MODULE_COMPRESS=y'; } >"$BATS_TEST_TMPDIR/.config"
+  run "$CHECK" "$BATS_TEST_TMPDIR/.config"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *MODULE_COMPRESS* ]]
+}
