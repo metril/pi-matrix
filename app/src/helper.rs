@@ -105,9 +105,11 @@ pub enum Req {
     ChronySources {
         content: Option<String>,
     },
-    /// Primary connection and internet check (NetworkManager drop-in). Since OS 0.7.6.
+    /// Primary connection (NetworkManager drop-in). Since OS 0.7.6.
     NetworkPriority {
         primary: Primary,
+        /// Ignored: older apps send it, and helpers before this one require it.
+        #[serde(default)]
         internet_check: bool,
     },
     /// `ptp4l.conf`, `ptp.env` or `chrony.env` in the run dir.
@@ -372,14 +374,8 @@ pub fn run_local(r: &Req, p: &OsPaths, deadline: Duration) -> Result<String, Str
                     .output_deadline(&["chronyc", "reload", "sources"], Duration::from_secs(10));
             }
         }
-        Req::NetworkPriority {
-            primary,
-            internet_check,
-        } => {
-            let n = NetPriority {
-                primary: *primary,
-                internet_check: *internet_check,
-            };
+        Req::NetworkPriority { primary, .. } => {
+            let n = NetPriority { primary: *primary };
             crate::system::apply_priority(&n, p, &|a| {
                 crate::system::CommandOps.output_deadline(a, Duration::from_secs(20))
             })?;

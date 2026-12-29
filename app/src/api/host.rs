@@ -12,9 +12,6 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use std::net::IpAddr;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
-
-const IP_TTL: Duration = Duration::from_secs(30);
 
 /// Host part of a `Host` header value (port and IPv6 brackets removed), lowercased.
 pub(crate) fn host_of(v: &str) -> String {
@@ -137,21 +134,34 @@ fn search_domains() -> Vec<String> {
 #[derive(Default)]
 pub(crate) struct OwnIps(Mutex<Option<Cached>>);
 
-type Cached = (Instant, Vec<IpAddr>, Vec<String>);
+type Cached = (u64, Vec<IpAddr>, Vec<String>);
 
 impl OwnIps {
-    /// Own addresses and search domains, refreshed at most every `IP_TTL`.
-    fn get(&self) -> (Vec<IpAddr>, Vec<String>) {
-        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        match &*g {
-            Some((t, v, d)) if t.elapsed() < IP_TTL => (v.clone(), d.clone()),
+    /// Own addresses and search domains. Kept until the network changes; read every time
+    /// while changes are not heard (`generation` is `None`).
+    fn get(
+        &self,
+        generation: Option<u64>,
+        read: impl FnOnce() -> (Vec<IpAddr>, Vec<String>),
+    ) -> (Vec<IpAddr>, Vec<String>) {
+        let Some(g) = generation else {
+            return read();
+        };
+        let mut c = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match &*c {
+            Some((at, v, d)) if *at == g => (v.clone(), d.clone()),
             _ => {
-                let (v, d) = (interface_ips(), search_domains());
-                *g = Some((Instant::now(), v.clone(), d.clone()));
+                let (v, d) = read();
+                *c = Some((g, v.clone(), d.clone()));
                 (v, d)
             }
         }
     }
+}
+
+fn own(c: &Shared) -> (Vec<IpAddr>, Vec<String>) {
+    c.own_ips
+        .get(c.net.generation(), || (interface_ips(), search_domains()))
 }
 
 /// Hostname and own addresses, for a self-signed certificate.
@@ -163,7 +173,7 @@ pub(crate) fn self_names(c: &Shared) -> (String, Vec<IpAddr>) {
 /// `<hostname>.local`, `<hostname>.<search domain>`, `network.allowed_hosts` and own IPs.
 pub(crate) fn candidates(c: &Shared) -> Vec<String> {
     let name = crate::system::current_hostname(&c.cfg.os);
-    let (ips, search) = c.own_ips.get();
+    let (ips, search) = own(c);
     let mut out = vec![name.clone(), format!("{name}.local")];
     out.extend(search.iter().map(|d| format!("{name}.{d}")));
     out.extend(c.extra_hosts.iter().cloned());
@@ -235,7 +245,7 @@ pub(crate) async fn check(State(c): State<Shared>, req: Request, next: Next) -> 
             let c2 = c.clone();
             let ok = tokio::task::spawn_blocking(move || {
                 let name = crate::system::current_hostname(&c2.cfg.os);
-                let (ips, search) = c2.own_ips.get();
+                let (ips, search) = own(&c2);
                 let mut extra = c2.extra_hosts.clone();
                 extra.extend(
                     c2.state
@@ -283,6 +293,21 @@ mod tests {
         assert!(!ok("lyssa.attacker.com") && !ok("evil.example.net"));
         assert!(!ok("notlyssa.example.net") && !ok("x.lyssa.example.net"));
         assert!(!ok("evil.example") && !ok("192.168.1.6") && !ok(""));
+    }
+
+    #[test]
+    fn own_addresses_are_cached_only_while_changes_are_heard() {
+        let c = OwnIps::default();
+        let n = std::cell::Cell::new(0);
+        let ask = |g| {
+            c.get(g, || {
+                n.set(n.get() + 1);
+                (Vec::new(), Vec::new())
+            });
+            n.get()
+        };
+        assert_eq!((ask(None), ask(None)), (1, 2));
+        assert_eq!((ask(Some(1)), ask(Some(1)), ask(Some(2))), (3, 3, 4));
     }
 
     #[test]

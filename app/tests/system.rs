@@ -454,6 +454,13 @@ async fn until(what: &str, f: impl Fn() -> bool) {
     }
 }
 
+/// Every command but the watcher's network read.
+fn changes(s: &Srv) -> Vec<Vec<String>> {
+    let mut c = calls(&s.ops);
+    c.retain(|c| c.last().map(String::as_str) != Some("status"));
+    c
+}
+
 async fn setup_mode(s: &Srv) -> String {
     fs::write(s.os.run.join("setup-ap.json"), AP).unwrap();
     until("setup screen", || screen(s).is_some()).await;
@@ -531,7 +538,7 @@ async fn setup_wrong_code_403_nothing_run() {
     let b = json!({"code": wrong, "wifi": {"ssid": "home", "psk": "password1"}});
     assert_eq!(post(&s, b).await, 403);
     tokio::time::sleep(Duration::from_millis(900)).await;
-    assert!(calls(&s.ops).is_empty());
+    assert!(changes(&s).is_empty());
 }
 
 #[tokio::test]
@@ -582,7 +589,7 @@ async fn setup_invalid_hostname_422_nothing_written() {
     assert_eq!(r.status(), 422);
     assert_eq!(r.json::<Value>().await.unwrap()["field"], "hostname");
     tokio::time::sleep(Duration::from_millis(900)).await;
-    assert!(calls(&s.ops).is_empty());
+    assert!(changes(&s).is_empty());
     assert!(!s.os.state.join("hostname").exists());
 }
 
@@ -1086,11 +1093,10 @@ fn priority_is_saved_and_applied_without_reconnecting() {
     let (_d, p) = paths();
     routes(&p, &[("eth0", 100, 3), ("wlan0", 600, 3)]);
     let n = network_status(&p, &Nm::new(BOTH));
-    assert_eq!((n.primary, n.internet_check), (Primary::Ethernet, false));
+    assert_eq!(n.primary, Primary::Ethernet);
     let ops = Nm::new(BOTH);
     let want = NetPriority {
         primary: Primary::Wifi,
-        internet_check: false,
     };
     set_network_priority(&want, &p, &ops).unwrap();
     assert_eq!(read_priority(&p), want);
@@ -1122,28 +1128,34 @@ fn priority_is_saved_and_applied_without_reconnecting() {
 }
 
 #[test]
-fn internet_check_alone_only_reloads() {
+fn a_stored_internet_check_is_switched_off_once() {
     let (_d, p) = paths();
-    // Already at the chosen metrics (one penalised).
-    routes(&p, &[("eth0", 20100, 3), ("wlan0", 600, 3)]);
+    routes(&p, &[("eth0", 600, 3), ("wlan0", 100, 3)]);
+    fs::create_dir_all(&p.state).unwrap();
+    let state = p.state.join("nm-primary.conf");
+    fs::write(&state, "# pi-matrix: primary=wifi internet_check=true\n").unwrap();
     let ops = Nm::new(BOTH);
-    let want = NetPriority {
-        primary: Primary::Ethernet,
-        internet_check: true,
-    };
-    set_network_priority(&want, &p, &ops).unwrap();
-    assert!(ops.calls("device modify").is_empty());
+    retire_internet_check(&p, &ops).unwrap();
+    let conf = fs::read_to_string(&state).unwrap();
+    assert!(conf.starts_with("# pi-matrix: primary=wifi internet_check=false\n"));
+    assert!(conf.contains("[connectivity]\nenabled=false\n"), "{conf}");
     assert_eq!(ops.calls("general reload conf").len(), 1);
-    assert_eq!(read_priority(&p), want);
-    let conf = fs::read_to_string(p.nm_conf.join("50-pi-matrix-primary.conf")).unwrap();
-    for s in [
-        "enabled=true\n",
-        "uri=http://nmcheck.gnome.org/check_network_status.txt\n",
-        "response=NetworkManager is online\n",
-        "interval=60\n",
-    ] {
-        assert!(conf.contains(s), "{s} in {conf}");
-    }
+    retire_internet_check(&p, &ops).unwrap();
+    assert_eq!(ops.calls("general reload conf").len(), 1);
+}
+
+/// The root helper is part of the OS and may be older or newer than the app.
+#[test]
+fn the_priority_verb_stays_compatible_both_ways() {
+    use pi_matrix::helper::Req;
+    let sent = serde_json::to_value(Req::NetworkPriority {
+        primary: Primary::Wifi,
+        internet_check: false,
+    })
+    .unwrap();
+    assert_eq!(sent["internet_check"], false, "older helpers require it");
+    let old = r#"{"verb":"network_priority","primary":"wifi","internet_check":true}"#;
+    assert!(serde_json::from_str::<Req>(old).is_ok());
 }
 
 #[test]
@@ -1152,7 +1164,6 @@ fn setup_hotspot_is_left_alone() {
     let ops = Nm::new("eth0:ethernet:connected\nap0:wifi:connected\n");
     let want = NetPriority {
         primary: Primary::Wifi,
-        internet_check: false,
     };
     set_network_priority(&want, &p, &ops).unwrap();
     let m = ops.calls("device modify");
@@ -1165,29 +1176,21 @@ fn drop_in_matches_what_os_init_generates() {
     let fixtures =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../os/tests/fixtures/nm-primary");
     for (primary, name) in [(Primary::Ethernet, "ethernet"), (Primary::Wifi, "wifi")] {
-        for internet_check in [false, true] {
-            let (_d, p) = paths();
-            let n = NetPriority {
-                primary,
-                internet_check,
-            };
-            set_network_priority(&n, &p, &Nm::new(BOTH)).unwrap();
-            let f = fixtures.join(format!("{name}-{internet_check}.conf"));
-            assert_eq!(
-                fs::read_to_string(p.nm_conf.join("50-pi-matrix-primary.conf")).unwrap(),
-                fs::read_to_string(f).unwrap()
-            );
-        }
+        let (_d, p) = paths();
+        set_network_priority(&NetPriority { primary }, &p, &Nm::new(BOTH)).unwrap();
+        let f = fixtures.join(format!("{name}-false.conf"));
+        assert_eq!(
+            fs::read_to_string(p.nm_conf.join("50-pi-matrix-primary.conf")).unwrap(),
+            fs::read_to_string(f).unwrap()
+        );
     }
 }
 
 const OLD: NetPriority = NetPriority {
     primary: Primary::Ethernet,
-    internet_check: true,
 };
 const NEWP: NetPriority = NetPriority {
     primary: Primary::Wifi,
-    internet_check: false,
 };
 
 fn priority_files(p: &OsPaths) -> [Option<String>; 2] {

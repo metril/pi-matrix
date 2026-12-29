@@ -675,7 +675,7 @@ async fn network_primary_put() {
     let put = |b: serde_json::Value| s.http.put(&url).bearer_auth(&t).json(&b).send();
     for bad in [
         serde_json::json!({ "primary": "usb", "internet_check": true }),
-        serde_json::json!({ "primary": "wifi" }),
+        serde_json::json!({ "internet_check": true }),
         serde_json::json!({ "primary": "wifi", "internet_check": true, "uri": "http://x" }),
     ] {
         assert_eq!(put(bad).await.unwrap().status(), 422);
@@ -692,7 +692,14 @@ async fn network_primary_put() {
         .await
         .unwrap();
     assert_eq!(v["primary"], "wifi");
-    assert_eq!(v["internet_check"], true);
+    assert!(v.get("internet_check").is_none());
+    assert_eq!(
+        put(serde_json::json!({ "primary": "wifi" }))
+            .await
+            .unwrap()
+            .status(),
+        204
+    );
     assert_eq!(v["can_choose"], true);
     assert_eq!(v["connections"].as_array().unwrap().len(), 2);
     std::fs::write(&s.os.os_release, "VERSION_ID=0.7.5\n").unwrap();
@@ -731,7 +738,7 @@ async fn network_primary_waits_for_a_running_setup() {
         .http
         .put(s.url("/system/network/primary"))
         .bearer_auth(&t)
-        .json(&serde_json::json!({ "primary": "wifi", "internet_check": false }))
+        .json(&serde_json::json!({ "primary": "wifi" }))
         .send()
         .await
         .unwrap();
@@ -1285,4 +1292,30 @@ async fn allowed_hosts_setting_extends_the_host_allowlist() {
     );
     assert_eq!(get("matrix.example.org:80").await, 200);
     assert_eq!(get("lyssa.attacker.com").await, 421);
+}
+
+#[tokio::test]
+async fn network_status_is_pushed_and_follows_the_primary() {
+    let s = start().await;
+    std::fs::write(&s.os.os_release, "VERSION_ID=0.7.6\n").unwrap();
+    let primary = || s.state.snapshot().network.map(|n| n.primary);
+    let until = |want| async move {
+        let t = std::time::Instant::now();
+        while primary() != Some(want) {
+            assert!(t.elapsed() < std::time::Duration::from_secs(5), "{want:?}");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    until(pi_matrix::system::Primary::Ethernet).await;
+    let t = s.token().await;
+    let r = s
+        .http
+        .put(s.url("/system/network/primary"))
+        .bearer_auth(&t)
+        .json(&serde_json::json!({ "primary": "wifi" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    until(pi_matrix::system::Primary::Wifi).await;
 }

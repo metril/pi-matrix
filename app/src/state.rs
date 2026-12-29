@@ -25,6 +25,7 @@ use crate::power::{PowerEstimate, PowerStatus};
 use crate::render::Frame;
 use crate::settings::{SettingsError, SettingsStore};
 use crate::stats::{Stats, StatsReader};
+use crate::system::NetworkStatus;
 use crate::update::UpdateStatus;
 use axum::extract::ws::Utf8Bytes;
 use serde::{Deserialize, Serialize};
@@ -58,6 +59,51 @@ pub struct FullState {
     pub lw: Option<LwStatus>,
     /// The `GET /lw/settings` view (Mosaic key redacted).
     pub lw_settings: Option<Value>,
+    /// Null until the first read after a start.
+    pub network: Option<NetworkStatus>,
+    pub lw_live: LwLive,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct LwTrack {
+    pub title: String,
+    pub artist: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
+pub struct LwMosaicLive {
+    pub connected: bool,
+    pub state: String,
+    pub last_error: Option<String>,
+}
+
+/// The Living Window inputs the web UI shows; the rest is in `GET /lw/state`.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq, Default)]
+pub struct LwLive {
+    /// Ambient light, in whole lux.
+    pub lux: Option<f64>,
+    pub media: Option<LwTrack>,
+    /// Null while no Mosaic client runs.
+    pub mosaic: Option<LwMosaicLive>,
+}
+
+/// Wi-Fi signal changes below this many points are not news.
+const SIGNAL_STEP: u8 = 5;
+
+/// Keeps the previous signal readings that `new` differs from only slightly.
+fn steady_signal(prev: &NetworkStatus, new: &mut NetworkStatus) {
+    let keep = |old: Option<u8>, new: &mut Option<u8>| {
+        if old
+            .zip(*new)
+            .is_some_and(|(o, n)| o.abs_diff(n) < SIGNAL_STEP)
+        {
+            *new = old;
+        }
+    };
+    keep(prev.signal_pct, &mut new.signal_pct);
+    for (o, n) in prev.connections.iter().zip(&mut new.connections) {
+        keep(o.signal_pct, &mut n.signal_pct);
+    }
 }
 
 /// Minimum gap between `time` events that differ only in offsets or ages.
@@ -69,6 +115,8 @@ fn time_key_changed(a: &TimeStatus, b: &TimeStatus) -> bool {
         || a.state != b.state
         || a.synced != b.synced
         || a.server != b.server
+        || a.ptp.enabled != b.ptp.enabled
+        || a.ptp.available != b.ptp.available
         || a.ptp.state != b.ptp.state
         || a.ptp.port_state != b.ptp.port_state
         || a.ptp.gm_identity != b.ptp.gm_identity
@@ -324,6 +372,10 @@ pub enum Event {
     /// The Living Window scene, world, playlist or loop position changed; `None` once it
     /// stops running (disabled), so a client drops the last status.
     Lw(Option<LwStatus>),
+    /// Same JSON as `GET /system/network`; sent when it changes.
+    Network(NetworkStatus),
+    /// Light, now playing or the Mosaic client changed.
+    LwLive(LwLive),
 }
 
 /// Why `AppState::delete_media` failed.
@@ -449,9 +501,13 @@ struct Live {
     /// Last published `Event::Time` and when.
     time_pub: (TimeStatus, Instant),
     lw: Option<LwStatus>,
+    lw_live: LwLive,
+    network: Option<NetworkStatus>,
 }
 
 pub struct AppState {
+    /// For the callbacks of background clients.
+    me: Weak<AppState>,
     pub settings: SettingsStore,
     pub fans: FanClient,
     pub stats: StatsReader,
@@ -464,6 +520,8 @@ pub struct AppState {
     bus: broadcast::Sender<Arc<Msg>>,
     live: Mutex<Live>,
     over: Mutex<Option<Override>>,
+    /// The setup screen: shown whenever no timed override is up, until cleared.
+    screen: Mutex<Option<(Content, Instant)>>,
     /// Serialises setters (update + publish + fan push) so events and pushes stay ordered.
     order: Mutex<()>,
     stop: AtomicBool,
@@ -661,8 +719,11 @@ impl AppState {
             time: TimeStatus::default(),
             time_pub: (TimeStatus::default(), Instant::now()),
             lw: None,
+            lw_live: LwLive::default(),
+            network: None,
         };
-        Arc::new(AppState {
+        Arc::new_cyclic(|me| AppState {
+            me: me.clone(),
             settings,
             fans,
             stats,
@@ -674,6 +735,7 @@ impl AppState {
             bus: broadcast::channel(QUEUE).0,
             live: Mutex::new(live),
             over: Mutex::new(None),
+            screen: Mutex::new(None),
             order: Mutex::new(()),
             stop: AtomicBool::new(false),
             reinit_s: 0.into(),
@@ -711,6 +773,8 @@ impl AppState {
                 ..l.update.clone()
             },
             boot_id: self.boot_id.clone(),
+            network: l.network.clone(),
+            lw_live: l.lw_live.clone(),
             time: l.time.clone(),
             lw: l.lw.clone(),
             lw_settings: Some(crate::api::lw_settings_view(&s.living_window)),
@@ -1068,6 +1132,57 @@ impl AppState {
         *lock(&self.over) = None;
     }
 
+    /// Show `content` whenever no timed override is up, until `None`. Unchanged content
+    /// keeps its start, so scrolling text does not jump back.
+    pub fn set_setup_screen(&self, content: Option<Content>) {
+        let mut s = lock(&self.screen);
+        match content {
+            Some(c) if s.as_ref().is_some_and(|(o, _)| *o == c) => {}
+            c => *s = c.map(|c| (c, Instant::now())),
+        }
+    }
+
+    /// Keeps the network status and publishes `Event::Network` if it is news.
+    pub fn set_network(&self, mut n: NetworkStatus) {
+        let mut l = lock(&self.live);
+        if let Some(prev) = &l.network {
+            steady_signal(prev, &mut n);
+            if *prev == n {
+                return;
+            }
+        }
+        l.network = Some(n.clone());
+        self.publish(Event::Network(n));
+    }
+
+    /// Publishes `Event::LwLive` if what it carries changed.
+    pub(crate) fn sync_lw_live(&self) {
+        // Lock order: `lw`, then `live`.
+        let rt = lock(&self.lw);
+        let raw = rt.data.raw();
+        let now = LwLive {
+            lux: raw.ambient.flatten().and_then(|a| a.lux).map(f64::round),
+            media: raw.media.flatten().map(|m| LwTrack {
+                title: m.title,
+                artist: m.artist,
+            }),
+            mosaic: rt
+                .mosaic
+                .as_ref()
+                .map(Mosaic::status)
+                .map(|m| LwMosaicLive {
+                    connected: m.connected,
+                    state: m.state.into(),
+                    last_error: m.last_error,
+                }),
+        };
+        let mut l = lock(&self.live);
+        if l.lw_live != now {
+            l.lw_live = now.clone();
+            self.publish(Event::LwLive(now));
+        }
+    }
+
     /// Replace settings, library and persistent media with validated backup content.
     pub(crate) fn restore(
         &self,
@@ -1249,7 +1364,10 @@ impl AppState {
         let mut rt = lock(&self.lw);
         Arc::make_mut(&mut rt.data).apply(snap, Instant::now(), replace);
         rt.rev += 1;
-        Ok(rt.rev)
+        let rev = rt.rev;
+        drop(rt);
+        self.sync_lw_live();
+        Ok(rev)
     }
 
     /// Queue an image for `slot` (RAM only); returns the revision it will have.
@@ -1373,7 +1491,17 @@ impl AppState {
                 rt.mosaic = Some(Mosaic::spawn(
                     c,
                     rt.data.images.0.clone(),
-                    MosaicOpts::default(),
+                    MosaicOpts {
+                        on_status: Some({
+                            let me = self.me.clone();
+                            Arc::new(move || {
+                                if let Some(s) = me.upgrade() {
+                                    s.sync_lw_live();
+                                }
+                            })
+                        }),
+                        ..MosaicOpts::default()
+                    },
                 ));
             }
         }
@@ -1384,6 +1512,7 @@ impl AppState {
                 .get_or_insert_with(|| Pipeline::start(store.clone()));
         }
         drop(rt);
+        self.sync_lw_live();
         if lw.enabled && store.set_gallery_opts(lw.gallery) {
             // Re-quantise the held photo off the caller's thread.
             let _ = std::thread::Builder::new()
@@ -1795,6 +1924,7 @@ impl EngineInputs for AppState {
                 None => None,
             }
         };
+        let over = over.or_else(|| lock(&self.screen).clone());
         // A test card or `show` held by the LW slot (expired ones are dropped here).
         let lw_ovr = {
             let mut rt = lock(&self.lw);
@@ -2352,6 +2482,85 @@ mod tests {
 
     const T: Duration = Duration::from_millis(500);
 
+    fn status(signal: u8, ip: &str) -> NetworkStatus {
+        serde_json::from_value(serde_json::json!({
+            "interface": "wifi", "ssid": "s", "signal_pct": signal, "ipv4": ip,
+            "country": null, "timezone": null, "primary": "wifi", "can_choose": true,
+            "connections": [{ "interface": "wifi", "connected": true, "in_use": true,
+                "ipv4": ip, "ssid": "s", "signal_pct": signal, "saved_ssid": "s" }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn network_events_only_on_real_changes() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let sub = s.subscribe();
+        assert!(matches!(sub.recv_timeout(T), Some(Event::Full(f)) if f.network.is_none()));
+        for n in [
+            status(60, "10.0.0.2"),
+            status(60, "10.0.0.2"),
+            status(63, "10.0.0.2"),
+            status(66, "10.0.0.2"),
+            status(66, "10.0.0.3"),
+        ] {
+            s.set_network(n);
+        }
+        let got: Vec<_> = sub
+            .try_iter()
+            .filter_map(|e| match e {
+                Event::Network(n) => Some((n.signal_pct, n.connections[0].signal_pct, n.ipv4)),
+                _ => None,
+            })
+            .collect();
+        let want = |p: u8, ip: &str| (Some(p), Some(p), Some(ip.to_string()));
+        assert_eq!(
+            got,
+            [
+                want(60, "10.0.0.2"),
+                want(66, "10.0.0.2"),
+                want(66, "10.0.0.3")
+            ]
+        );
+        assert_eq!(s.snapshot().network, Some(status(66, "10.0.0.3")));
+    }
+
+    #[test]
+    fn lw_live_follows_pushed_blocks() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let sub = s.subscribe();
+        let push = |v: serde_json::Value| {
+            s.lw_push(&serde_json::from_value(v).unwrap(), false)
+                .unwrap();
+        };
+        push(serde_json::json!({ "ambient": { "lux": 12.2 } }));
+        push(serde_json::json!({ "ambient": { "lux": 12.4 } }));
+        push(serde_json::json!({ "media": { "title": "t", "artist": "a" } }));
+        let got: Vec<_> = sub
+            .try_iter()
+            .filter_map(|e| match e {
+                Event::LwLive(l) => Some((l.lux, l.media.map(|m| m.title))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(got, [(Some(12.0), None), (Some(12.0), Some("t".into()))]);
+    }
+
+    #[test]
+    fn a_ptp_setting_or_availability_change_is_published_at_once() {
+        let a = TimeStatus::default();
+        for f in [
+            (|t: &mut TimeStatus| t.ptp.enabled = true) as fn(&mut TimeStatus),
+            |t| t.ptp.available = true,
+        ] {
+            let mut b = a.clone();
+            f(&mut b);
+            assert!(time_key_changed(&a, &b));
+        }
+    }
+
     #[test]
     fn subscribe_gets_full_first() {
         let d = tempfile::tempdir().unwrap();
@@ -2721,6 +2930,26 @@ mod tests {
         assert!(
             matches!(sub.recv_timeout(T), Some(Event::Display(st)) if st.source == Source::Content)
         );
+    }
+
+    #[test]
+    fn setup_screen_stays_under_timed_overrides_until_cleared() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        let solid = |r| Content::Solid {
+            color: Rgb { r, g: 0, b: 0 },
+        };
+        s.set_setup_screen(Some(solid(1)));
+        let t0 = s.frame_inputs().t0;
+        s.set_setup_screen(Some(solid(1)));
+        assert_eq!(s.frame_inputs().t0, t0);
+        assert_eq!(s.frame_inputs().shown, Drawable::Content(solid(1)));
+        s.set_panel_override(solid(2), Duration::from_millis(20));
+        assert_eq!(s.frame_inputs().shown, Drawable::Content(solid(2)));
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(s.frame_inputs().shown, Drawable::Content(solid(1)));
+        s.set_setup_screen(None);
+        assert_ne!(s.frame_inputs().shown, Drawable::Content(solid(1)));
     }
 
     #[test]

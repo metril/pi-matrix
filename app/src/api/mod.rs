@@ -75,6 +75,7 @@ pub(crate) struct Ctx {
     /// Extra allowed `Host` names (`PI_MATRIX_ALLOWED_HOSTS`).
     pub extra_hosts: Vec<String>,
     pub own_ips: host::OwnIps,
+    pub net: Arc<crate::netwatch::Handle>,
     pub tls: Arc<crate::tls::TlsStore>,
     /// Port the HTTPS listener answers on (for the port-80 redirect).
     pub tls_port: u16,
@@ -275,6 +276,8 @@ pub struct Parts {
     /// Port 80: like `https`, but sends browsers to HTTPS (see `host::redirect`).
     pub http: Router,
     pub watcher: SetupWatcher,
+    /// Tell it about network changes (`netwatch::listen` does).
+    pub net: Arc<crate::netwatch::Handle>,
     pub tls: Arc<crate::tls::TlsStore>,
 }
 
@@ -303,6 +306,7 @@ pub fn router_parts(state: Arc<AppState>, cfg: ApiConfig, tls_port: u16) -> Part
             }
         },
     );
+    let net = crate::netwatch::Handle::new();
     let ctx: Shared = Arc::new(Ctx {
         state,
         cfg,
@@ -321,6 +325,7 @@ pub fn router_parts(state: Arc<AppState>, cfg: ApiConfig, tls_port: u16) -> Part
             .filter(|h| !h.is_empty())
             .collect(),
         own_ips: Default::default(),
+        net: net.clone(),
         tls: tls.clone(),
         tls_port,
     });
@@ -461,6 +466,7 @@ pub fn router_parts(state: Arc<AppState>, cfg: ApiConfig, tls_port: u16) -> Part
         https: build(false),
         http: build(true),
         watcher: SetupWatcher(ctx),
+        net,
         tls,
     }
 }

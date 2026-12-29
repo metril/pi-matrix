@@ -75,14 +75,8 @@ pub trait SystemOps: Send + Sync {
     fn privileged(&self, r: &crate::helper::Req, p: &OsPaths) -> Result<String, String> {
         match r {
             // Its commands go through these ops, so a fake never reaches the real nmcli.
-            crate::helper::Req::NetworkPriority {
-                primary,
-                internet_check,
-            } => {
-                let n = NetPriority {
-                    primary: *primary,
-                    internet_check: *internet_check,
-                };
+            crate::helper::Req::NetworkPriority { primary, .. } => {
+                let n = NetPriority { primary: *primary };
                 apply_priority(&n, p, &|a| {
                     self.output_deadline(a, std::time::Duration::from_secs(20))
                 })
@@ -627,7 +621,7 @@ pub fn ssh_status(p: &OsPaths, ops: &dyn SystemOps) -> Result<SshStatus, String>
     })
 }
 
-#[derive(Serialize, ToSchema, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum NetInterface {
     Ethernet,
@@ -645,14 +639,27 @@ pub enum Primary {
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Copy, Debug, Default, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "PriorityBody")]
 pub struct NetPriority {
     pub primary: Primary,
-    /// Also switch away from a connection that is up but has no internet.
-    pub internet_check: bool,
 }
 
-#[derive(Serialize, ToSchema, Clone, Debug, PartialEq)]
+/// Older clients also send `internet_check`; it is accepted and ignored.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PriorityBody {
+    primary: Primary,
+    #[serde(default, rename = "internet_check")]
+    _internet_check: Option<serde::de::IgnoredAny>,
+}
+
+impl From<PriorityBody> for NetPriority {
+    fn from(b: PriorityBody) -> Self {
+        Self { primary: b.primary }
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
 pub struct NetConnection {
     pub interface: NetInterface,
     pub connected: bool,
@@ -665,7 +672,7 @@ pub struct NetConnection {
     pub saved_ssid: Option<String>,
 }
 
-#[derive(Serialize, ToSchema, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq)]
 pub struct NetworkStatus {
     /// `interface`, `ssid`, `signal_pct` and `ipv4` describe the connection in use.
     pub interface: NetInterface,
@@ -677,8 +684,7 @@ pub struct NetworkStatus {
     /// Ethernet, then Wi-Fi.
     pub connections: Vec<NetConnection>,
     pub primary: Primary,
-    pub internet_check: bool,
-    /// Whether this OS can change `primary` and `internet_check`.
+    /// Whether this OS can change `primary`.
     pub can_choose: bool,
 }
 
@@ -691,7 +697,6 @@ const METRIC_PRIMARY: u32 = 100;
 const METRIC_FALLBACK: u32 = 600;
 /// Added by NetworkManager to the default route of a connection without internet.
 const METRIC_PENALTY: u32 = 20000;
-const CHECK_URI: &str = "http://nmcheck.gnome.org/check_network_status.txt";
 const HOTSPOT_IP: &str = "10.42.0.1";
 
 pub fn can_choose(p: &OsPaths) -> bool {
@@ -721,10 +726,8 @@ fn priority_conf(n: &NetPriority) -> String {
         Primary::Ethernet => "ethernet",
         Primary::Wifi => "wifi",
     };
-    let mut s = format!(
-        "# pi-matrix: primary={primary} internet_check={}\n",
-        n.internet_check
-    );
+    // The first line's form is read by older apps and by os-init.
+    let mut s = format!("# pi-matrix: primary={primary} internet_check=false\n");
     for (name, i) in [
         ("ethernet", NetInterface::Ethernet),
         ("wifi", NetInterface::Wifi),
@@ -734,24 +737,32 @@ fn priority_conf(n: &NetPriority) -> String {
             "\n[connection-pim-{name}]\nmatch-device=type:{name}\nipv4.route-metric={m}\nipv6.route-metric={m}\n"
         );
     }
-    s += &if n.internet_check {
-        format!("\n[connectivity]\nenabled=true\nuri={CHECK_URI}\nresponse=NetworkManager is online\ninterval=60\n")
-    } else {
-        "\n[connectivity]\nenabled=false\n".into()
-    };
+    // The app never reaches the internet, so NetworkManager must not check for it.
+    s += "\n[connectivity]\nenabled=false\n";
     s
 }
 
-pub fn read_priority(p: &OsPaths) -> NetPriority {
+fn priority_head(p: &OsPaths) -> String {
     let s = fs::read_to_string(p.state.join(PRIORITY_STATE)).unwrap_or_default();
-    let head = s.lines().next().unwrap_or_default();
+    s.lines().next().unwrap_or_default().to_string()
+}
+
+/// A unit that had the removed internet check on is switched off, keeping its primary.
+pub fn retire_internet_check(p: &OsPaths, ops: &dyn SystemOps) -> Result<(), String> {
+    if !priority_head(p).ends_with(" internet_check=true") {
+        return Ok(());
+    }
+    set_network_priority(&read_priority(p), p, ops)
+}
+
+pub fn read_priority(p: &OsPaths) -> NetPriority {
+    let head = priority_head(p);
     NetPriority {
         primary: if head.contains(" primary=wifi ") {
             Primary::Wifi
         } else {
             Primary::Ethernet
         },
-        internet_check: head.ends_with(" internet_check=true"),
     }
 }
 
@@ -763,7 +774,8 @@ pub fn set_network_priority(
     ops.privileged(
         &crate::helper::Req::NetworkPriority {
             primary: n.primary,
-            internet_check: n.internet_check,
+            // Still required by older helpers.
+            internet_check: false,
         },
         p,
     )
@@ -836,7 +848,7 @@ fn activate_priority(
     cmd: &Cmd,
     modified: &mut Vec<(String, NetInterface)>,
 ) -> Result<(), String> {
-    // Picks up the connectivity check (NM adds or drops its penalty by itself) and the metric
+    // Picks up the connectivity setting (NM drops its penalty by itself) and the metric
     // defaults for later activations; active devices keep their metric until modified.
     cmd(&["nmcli", "general", "reload", "conf"])?;
     let devices = cmd(&["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device", "status"])?;
@@ -1017,10 +1029,7 @@ pub fn network_status(p: &OsPaths, ops: &dyn SystemOps) -> NetworkStatus {
     if let Some(i) = used {
         connections[i].in_use = true;
     }
-    let NetPriority {
-        primary,
-        internet_check,
-    } = read_priority(p);
+    let NetPriority { primary } = read_priority(p);
     // Without a default route, describe the primary if it is connected.
     let first = usize::from(primary == Primary::Wifi);
     let shown = used
@@ -1048,7 +1057,6 @@ pub fn network_status(p: &OsPaths, ops: &dyn SystemOps) -> NetworkStatus {
         timezone,
         connections,
         primary,
-        internet_check,
         can_choose,
     }
 }
