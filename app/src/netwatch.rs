@@ -15,8 +15,6 @@ pub const DEBOUNCE: Duration = Duration::from_millis(300);
 pub const MAX_WAIT: Duration = Duration::from_secs(2);
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(60);
-/// Failed reads retried after a change, 1 s doubling.
-const RETRIES: u32 = 5;
 /// A D-Bus call (or all of one set-up step) not done by then drops the connection, which also
 /// frees a full signal queue that could be holding back the reply.
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -90,7 +88,7 @@ impl Handle {
 }
 
 /// Runs `read` once at start, then once per burst of changes. A read that returns false is
-/// repeated by itself a few times, further apart each time, until one succeeds.
+/// repeated by itself, further apart each time up to a minute, until one succeeds.
 pub async fn debounce<F, Fut>(
     mut rx: mpsc::UnboundedReceiver<()>,
     quiet: Duration,
@@ -101,9 +99,8 @@ pub async fn debounce<F, Fut>(
     Fut: Future<Output = bool>,
 {
     let mut ok = read().await;
-    let mut retried = 0;
+    let mut wait = RETRY_FIRST;
     loop {
-        let retry = (!ok && retried < RETRIES).then(|| RETRY_FIRST * (1 << retried));
         tokio::select! {
             changed = rx.recv() => {
                 if changed.is_none() {
@@ -118,9 +115,9 @@ pub async fn debounce<F, Fut>(
                     }
                 }
                 while rx.try_recv().is_ok() {}
-                retried = 0;
+                wait = RETRY_FIRST;
             }
-            () = tokio::time::sleep(retry.unwrap_or_default()), if retry.is_some() => retried += 1,
+            () = tokio::time::sleep(wait), if !ok => wait = (wait * 2).min(RETRY_MAX),
         }
         ok = read().await;
     }
@@ -147,6 +144,16 @@ pub enum Signal {
 /// Active access point by wireless device path.
 pub type ActiveAps = HashMap<String, String>;
 
+/// What asking NetworkManager for its devices found.
+#[derive(Debug, PartialEq)]
+pub enum Devices {
+    Found(ActiveAps),
+    /// The bus has no NetworkManager.
+    Absent,
+    /// Any other error: it may well be there.
+    Unknown,
+}
+
 pub trait Bus: Send + Sync {
     type Session: Session;
     /// Connects and subscribes; `None` without a bus.
@@ -156,8 +163,7 @@ pub trait Bus: Send + Sync {
 pub trait Session: Send {
     /// `None` once the connection is lost.
     fn next(&mut self) -> impl Future<Output = Option<Signal>> + Send;
-    /// `None` when NetworkManager does not answer.
-    fn active_aps(&mut self) -> impl Future<Output = Option<ActiveAps>> + Send;
+    fn active_aps(&mut self) -> impl Future<Output = Devices> + Send;
 }
 
 /// What a signal calls for.
@@ -224,33 +230,43 @@ pub async fn listen<B: Bus>(bus: B, h: Arc<Handle>) {
     }
 }
 
+/// Takes in what was found. Nothing is cached until NetworkManager is known to be heard.
+fn found(h: &Handle, d: Devices) -> ActiveAps {
+    h.nm_absent.store(d == Devices::Absent, SeqCst);
+    h.set_live(matches!(d, Devices::Found(_)));
+    match d {
+        Devices::Found(aps) => aps,
+        _ => ActiveAps::new(),
+    }
+}
+
 /// One connection, until it is lost or a call hangs. True if it got as far as listening.
 async fn follow<S: Session>(mut s: S, h: &Handle) -> bool {
-    let Ok(found) = tokio::time::timeout(CALL_TIMEOUT, s.active_aps()).await else {
+    let Ok(d) = tokio::time::timeout(CALL_TIMEOUT, s.active_aps()).await else {
         return false;
     };
-    h.nm_absent.store(found.is_none(), SeqCst);
-    h.set_live(found.is_some());
-    let mut aps = found.unwrap_or_default();
+    let mut aps = found(h, d);
     h.changed();
     while let Some(sig) = s.next().await {
         if let Signal::Owner { up } = sig {
-            h.nm_absent.store(!up, SeqCst);
-            let found = if up {
-                let Ok(found) = tokio::time::timeout(CALL_TIMEOUT, s.active_aps()).await else {
+            let d = if up {
+                let Ok(d) = tokio::time::timeout(CALL_TIMEOUT, s.active_aps()).await else {
                     break;
                 };
-                found
+                d
             } else {
-                None
+                Devices::Absent
             };
+            aps = found(h, d);
+            // Its name is on the bus, whatever the query said.
+            h.nm_absent.store(!up, SeqCst);
             h.set_live(up);
-            aps = found.unwrap_or_default();
             h.changed();
             continue;
         }
         // Anything from NetworkManager shows that it is there.
         h.nm_absent.store(false, SeqCst);
+        h.set_live(true);
         match effect(&mut aps, &sig) {
             Effect::Nothing => {}
             Effect::Read => h.changed(),
@@ -359,6 +375,20 @@ impl SystemSession {
     }
 }
 
+/// The errors that say nobody owns NetworkManager's name.
+fn absent(e: &zbus::Error) -> bool {
+    use zbus::fdo::Error as Fdo;
+    match e {
+        zbus::Error::FDO(e) => matches!(**e, Fdo::ServiceUnknown(_) | Fdo::NameHasNoOwner(_)),
+        zbus::Error::MethodError(name, ..) => matches!(
+            name.as_str(),
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+        ),
+        _ => false,
+    }
+}
+
 impl Session for SystemSession {
     async fn next(&mut self) -> Option<Signal> {
         use futures_util::StreamExt;
@@ -371,13 +401,19 @@ impl Session for SystemSession {
         }
     }
 
-    async fn active_aps(&mut self) -> Option<ActiveAps> {
+    async fn active_aps(&mut self) -> Devices {
         let reply = self
             .conn
             .call_method(Some(NM), NM_PATH, Some(NM), "GetDevices", &())
-            .await
-            .ok()?;
-        let devices: Vec<zbus::OwnedObjectPath> = reply.body().deserialize().ok()?;
+            .await;
+        let reply = match reply {
+            Ok(r) => r,
+            Err(e) if absent(&e) => return Devices::Absent,
+            Err(_) => return Devices::Unknown,
+        };
+        let Ok(devices) = reply.body().deserialize::<Vec<zbus::OwnedObjectPath>>() else {
+            return Devices::Unknown;
+        };
         let mut aps = ActiveAps::new();
         for d in devices {
             let wireless = format!("{NM}.Device.Wireless");
@@ -388,7 +424,7 @@ impl Session for SystemSession {
                 }
             }
         }
-        Some(aps)
+        Devices::Found(aps)
     }
 }
 
@@ -514,7 +550,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_failed_read_is_retried_with_backoff_a_few_times() {
-        for (failures, reads) in [(2, 3), (100, 1 + RETRIES as usize)] {
+        // Reads at 0, 1, 3, 7, 15, 31, 63 s, then every 60 s until one succeeds.
+        for (failures, reads) in [(2, 3), (10, 11), (1000, 65)] {
             let h = Handle::new();
             let n = Arc::new(AtomicUsize::new(0));
             let c = n.clone();
@@ -547,16 +584,37 @@ mod tests {
         async fn next(&mut self) -> Option<Signal> {
             self.0.recv().await
         }
-        async fn active_aps(&mut self) -> Option<ActiveAps> {
+        async fn active_aps(&mut self) -> Devices {
             // The first call of a "hung" script never answers.
             if self.1.fetch_add(1, SeqCst) >= 100 && self.1.load(SeqCst) == 101 {
                 std::future::pending::<()>().await;
             }
-            Some(ActiveAps::from([(
+            // From 200 on, a script whose first call fails for no clear reason.
+            if self.1.load(SeqCst) == 201 {
+                return Devices::Unknown;
+            }
+            Devices::Found(ActiveAps::from([(
                 "d".into(),
                 format!("{NM_PATH}/AccessPoint/1"),
             )]))
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unclear_error_does_not_count_as_nm_being_gone() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let h = Handle::new();
+        let (n, _t) = counter(&h);
+        tokio::spawn(listen(
+            Fake(Mutex::new(vec![rx]), Arc::new(AtomicUsize::new(200))),
+            h.clone(),
+        ));
+        tokio::time::sleep(500 * MS).await;
+        assert_eq!((n.load(SeqCst), h.nm_absent()), (2, false));
+        assert_eq!(h.generation(), None);
+        tx.send(Signal::DeviceState).unwrap();
+        tokio::time::sleep(500 * MS).await;
+        assert!(h.generation().is_some(), "a signal shows it is there");
     }
 
     #[tokio::test(start_paused = true)]
@@ -677,6 +735,8 @@ mod tests {
                 .unwrap()
         };
         let mut session = subscribe(connect().await).await.unwrap();
+        // Nobody owns the name yet: the one error that means NetworkManager is gone.
+        assert_eq!(session.active_aps().await, Devices::Absent);
         let nm = connect().await;
         nm.request_name(NM).await.unwrap();
         let dev = format!("{NM_PATH}/Devices/2");

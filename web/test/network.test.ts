@@ -7,7 +7,7 @@ type N = { primary: 'ethernet' | 'wifi'; ipv4?: string };
 const old: N = { primary: 'ethernet' };
 
 /** A store holding `old`, with a PUT that ends with `status`; `pushed` arrives while it runs. */
-function run(status: number | 'network', fresh: N | 'network', pushed?: N) {
+function run(status: number | 'network', fresh: N | 'network', pushed?: N, late?: N) {
   const st = createStore();
   st.apply({ type: 'full', data: { stats: {}, network: old } } as never);
   const net = () => st.get().full?.network as unknown as N;
@@ -29,6 +29,7 @@ function run(status: number | 'network', fresh: N | 'network', pushed?: N) {
     },
     get: async () => {
       seen.push('get');
+      if (late) st.apply({ type: 'network', data: late } as never);
       if (fresh === 'network') throw new Error('down');
       return fresh as never;
     },
@@ -60,6 +61,12 @@ test('the old choice returns only when the unit cannot be asked and pushed nothi
   const pushed: N = { primary: 'wifi', ipv4: 'y' };
   expect((await run('network', 'network', pushed)).n).toEqual(pushed);
   expect((await run('network', pushed, pushed)).n).toEqual(pushed);
+});
+
+test('an event that arrives while the unit is being asked beats its answer', async () => {
+  const late: N = { primary: 'wifi', ipv4: 'new' };
+  expect((await run(500, { primary: 'ethernet', ipv4: 'stale' }, undefined, late)).n).toEqual(late);
+  expect((await run(500, 'network', undefined, late)).n).toEqual(late);
 });
 
 test('network and time arrive as events, and full catches up', () => {

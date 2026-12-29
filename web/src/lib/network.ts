@@ -29,7 +29,10 @@ export async function changeNetwork<N extends Priority>(p: Priority, { current, 
   }
   if (status !== 'network' && status < 300) return;
   toast(errorText('primary', status, unit));
+  const asked = events();
   const fresh = await get().catch(() => undefined);
+  // An event pushed meanwhile is newer than the answer.
+  if (events() !== asked) return;
   if (fresh) set(fresh);
-  else if (events() === seen) set({ primary: current.primary });
+  else if (asked === seen) set({ primary: current.primary });
 }

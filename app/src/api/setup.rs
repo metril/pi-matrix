@@ -17,6 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
@@ -38,11 +39,15 @@ struct SetupState {
 }
 
 #[derive(Default)]
-pub(crate) struct Setup(Mutex<SetupState>);
+pub(crate) struct Setup {
+    state: Mutex<SetupState>,
+    /// The last network status read failed.
+    read_failing: AtomicBool,
+}
 
 impl Setup {
     pub(crate) fn active(&self) -> bool {
-        lock(&self.0).code.is_some()
+        lock(&self.state).code.is_some()
     }
 }
 
@@ -81,7 +86,7 @@ fn show(c: &Shared, s: &SetupState) {
 /// Follow `setup-ap.json`.
 fn sync(c: &Shared) {
     let ap = read_setup_ap(&c.cfg.os);
-    let mut s = lock(&c.setup.0);
+    let mut s = lock(&c.setup.state);
     if ap.is_none() {
         s.code = None;
     } else if s.code.is_none() {
@@ -105,13 +110,19 @@ fn refresh(c: &Shared) -> bool {
     if c.net.nm_absent() {
         return true;
     }
+    // Retries can go on for long: only the first failure and the recovery are logged.
     match network_status(&c.cfg.os, &*c.cfg.ops) {
         Ok(n) => {
+            if c.setup.read_failing.swap(false, SeqCst) {
+                eprintln!("network status: read again");
+            }
             c.state.set_network(n);
             true
         }
         Err(e) => {
-            eprintln!("network status: {e}");
+            if !c.setup.read_failing.swap(true, SeqCst) {
+                eprintln!("network status: {e}; retrying");
+            }
             false
         }
     }
@@ -173,7 +184,7 @@ fn authorize(c: &Shared, h: &HeaderMap, code: Option<&str>) -> Result<(), ApiErr
     if has_bearer && code.is_none() {
         return Err(ApiError::Status(StatusCode::UNAUTHORIZED));
     }
-    let mut s = lock(&c.setup.0);
+    let mut s = lock(&c.setup.state);
     let Some(live) = s.code.clone() else {
         return Err(ApiError::Status(StatusCode::UNAUTHORIZED));
     };
@@ -238,7 +249,7 @@ pub async fn post_setup(
     need_helper(&c)?;
     {
         // The code is single use in effect: a fresh one follows every accepted request.
-        let mut st = lock(&c.setup.0);
+        let mut st = lock(&c.setup.state);
         if st.code.is_some() {
             st.code = Some(new_code());
             st.wrong = 0;

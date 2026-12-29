@@ -1365,8 +1365,8 @@ impl pi_matrix::netwatch::Session for TestSession {
     async fn next(&mut self) -> Option<pi_matrix::netwatch::Signal> {
         self.0.recv().await
     }
-    async fn active_aps(&mut self) -> Option<pi_matrix::netwatch::ActiveAps> {
-        Some(Default::default())
+    async fn active_aps(&mut self) -> pi_matrix::netwatch::Devices {
+        pi_matrix::netwatch::Devices::Found(Default::default())
     }
 }
 
