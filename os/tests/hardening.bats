@@ -120,3 +120,11 @@ pre_mf() {
   grep -qx 'kernel.sched_rt_runtime_us = 990000' "$T/../board/rootfs-overlay/usr/lib/sysctl.d/60-pi-matrix.conf"
   grep -q 'usr/lib/tmpfiles.d' "$T/../package/pi-matrix/pi-matrix.mk"
 }
+
+@test "fast_failover_sysctls_shipped" {
+  f="$T/../board/rootfs-overlay/usr/lib/sysctl.d/61-pi-matrix-net.conf"
+  for k in 'ipv4.conf.all.ignore_routes_with_linkdown = 1' 'ipv4.conf.*.ignore_routes_with_linkdown = 1' \
+    'ipv6.conf.*.ignore_routes_with_linkdown = 1' 'ipv4.conf.all.arp_ignore = 1' 'ipv4.conf.all.arp_announce = 2'; do
+    grep -qxF "net.$k" "$f"
+  done
+}
