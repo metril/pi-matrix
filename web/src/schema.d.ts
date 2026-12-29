@@ -1096,6 +1096,16 @@ export interface components {
             data: components["schemas"]["LwStatus"] | null;
             /** @enum {string} */
             type: "lw";
+        } | {
+            /** @description Same JSON as `GET /system/network`; sent when it changes. */
+            data: components["schemas"]["NetworkStatus"];
+            /** @enum {string} */
+            type: "network";
+        } | {
+            /** @description Light, now playing or the Mosaic client changed. */
+            data: components["schemas"]["LwLive"];
+            /** @enum {string} */
+            type: "lw_live";
         };
         FanMode: {
             /** @enum {string} */
@@ -1173,8 +1183,10 @@ export interface components {
             /** Format: int64 */
             library_revision: number;
             lw?: components["schemas"]["LwStatus"] | null;
+            lw_live: components["schemas"]["LwLive"];
             /** @description The `GET /lw/settings` view (Mosaic key redacted). */
             lw_settings?: unknown;
+            network?: components["schemas"]["NetworkStatus"] | null;
             panel: components["schemas"]["PanelSettings"];
             power: components["schemas"]["PowerStatus"];
             power_settings: components["schemas"]["PowerSettings"];
@@ -1765,6 +1777,16 @@ export interface components {
             /** @default null */
             wet: boolean | null;
         };
+        /** @description The Living Window inputs the web UI shows; the rest is in `GET /lw/state`. */
+        LwLive: {
+            /**
+             * Format: double
+             * @description Ambient light, in whole lux.
+             */
+            lux?: number | null;
+            media?: components["schemas"]["LwTrack"] | null;
+            mosaic?: components["schemas"]["LwMosaicLive"] | null;
+        };
         /**
          * @description Photo look presets, owned by the unit.
          * @enum {string}
@@ -1848,6 +1870,11 @@ export interface components {
              * @default false
              */
             has_api_key: boolean;
+        };
+        LwMosaicLive: {
+            connected: boolean;
+            last_error?: string | null;
+            state: string;
         };
         LwMosaicView: {
             connected: boolean;
@@ -2610,6 +2637,10 @@ export interface components {
          * @enum {string}
          */
         LwToneMap: "mantiuk_simple" | "reinhard" | "aces" | "hable";
+        LwTrack: {
+            artist: string;
+            title: string;
+        };
         /** @description Units pushed by Home Assistant. */
         LwUnits: {
             /** @description `c` or `f` (not `auto`). */
@@ -2809,8 +2840,6 @@ export interface components {
         /** @enum {string} */
         NetInterface: "ethernet" | "wifi" | "none";
         NetPriority: {
-            /** @description Also switch away from a connection that is up but has no internet. */
-            internet_check: boolean;
             primary: components["schemas"]["Primary"];
         };
         /** @description Network access to the unit's own API. */
@@ -2824,14 +2853,13 @@ export interface components {
             allowed_hosts: string[];
         };
         NetworkStatus: {
-            /** @description Whether this OS can change `primary` and `internet_check`. */
+            /** @description Whether this OS can change `primary`. */
             can_choose: boolean;
             /** @description Ethernet, then Wi-Fi. */
             connections: components["schemas"]["NetConnection"][];
             country?: string | null;
             /** @description `interface`, `ssid`, `signal_pct` and `ipv4` describe the connection in use. */
             interface: components["schemas"]["NetInterface"];
-            internet_check: boolean;
             ipv4?: string | null;
             primary: components["schemas"]["Primary"];
             /** Format: int32 */

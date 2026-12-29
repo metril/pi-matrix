@@ -1,10 +1,11 @@
 import { Button, Group, TextField } from '../../components/controls';
-import { useLw, useLwState, type LwSettings } from '../../lib/lw';
+import { useLw, type LwSettings } from '../../lib/lw';
+import { useApp } from '../../lib/store';
 
 export function Ride({ lw, setLw, unit }: { lw: LwSettings; setLw: (v: LwSettings) => void; unit: string }) {
   const { put, err } = useLw(setLw, unit);
   const ftp = lw.ride?.ftp_w ?? 200;
-  const est = useLwState()?.ride?.est_ftp_w;
+  const est = useApp((s) => s.full?.lw?.est_ftp_w);
   return (
     <Group title="Ride">
       <div class="pad">

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { render } from 'preact-render-to-string';
 import { LivingWindow } from '../src/screens/LivingWindow';
 import { Worlds } from '../src/screens/lw/Worlds';
@@ -8,8 +8,6 @@ import { Display } from '../src/screens/lw/Display';
 import { Ride } from '../src/screens/lw/Ride';
 import { Tools } from '../src/screens/lw/Tools';
 import { Status, lightText, mosaicText } from '../src/screens/lw/Status';
-import { watchLw } from '../src/lib/lw';
-import { client } from '../src/lib/api';
 import { AppCtx, createStore } from '../src/lib/store';
 import type { ComponentChildren } from 'preact';
 
@@ -60,10 +58,9 @@ test('status text', () => {
   expect(mosaicText(null)).toBe('No data yet');
   expect(mosaicText({ connected: true, state: 'connected' })).toBe('Connected');
   expect(mosaicText({ connected: false, state: 'auth_failed' })).toBe('Auth failed');
-  const s = { ambient: { lux: 240 } } as never;
-  expect(lightText(s, { adaptive: true, lux_low: 3, lux_high: 25 } as never)).toBe('Day, 240 lx');
-  expect(lightText({ ambient: { lux: 1.2 } } as never, { adaptive: true, lux_low: 3, lux_high: 25 } as never)).toBe('Night, 1 lx');
-  expect(lightText(s, { adaptive: false } as never)).toBe('By the clock');
+  expect(lightText(240, { adaptive: true, lux_low: 3, lux_high: 25 } as never)).toBe('Day, 240 lx');
+  expect(lightText(1.2, { adaptive: true, lux_low: 3, lux_high: 25 } as never)).toBe('Night, 1 lx');
+  expect(lightText(240, { adaptive: false } as never)).toBe('By the clock');
 });
 
 test('status card renders for on and off', () => {
@@ -78,36 +75,18 @@ test('screen is gated on api_version', () => {
   expect(h).toContain('needs a newer version');
 });
 
-// shared /lw/state poll lifecycle
-const doc = { hidden: false, addEventListener: vi.fn(), removeEventListener: vi.fn() };
-let calls = 0;
-beforeEach(() => {
+test('status, light and ride follow the pushed state, with no requests or timers', () => {
   vi.useFakeTimers();
-  calls = 0;
-  doc.hidden = false;
-  vi.stubGlobal('document', doc);
-  vi.spyOn(client, 'GET').mockImplementation((async () => { calls++; return { data: { rev: 1 } }; }) as never);
-});
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
-
-test('lw state polls every 5 s, shared, paused while hidden, stopped on unmount', async () => {
-  const a = watchLw(() => {});
-  const b = watchLw(() => {});
-  await vi.advanceTimersByTimeAsync(0);
-  expect(calls).toBe(1);
-  await vi.advanceTimersByTimeAsync(5000);
-  expect(calls).toBe(2);
-  doc.hidden = true;
-  await vi.advanceTimersByTimeAsync(10000);
-  expect(calls).toBe(2);
-  doc.hidden = false;
-  a();
-  await vi.advanceTimersByTimeAsync(5000);
-  expect(calls).toBe(3);
-  b();
-  await vi.advanceTimersByTimeAsync(20000);
-  expect(calls).toBe(3);
-  expect(doc.removeEventListener).toHaveBeenCalled();
+  const st = createStore();
+  st.apply({ type: 'full', data: { stats: {}, lw: { scene: 'weather', world: null }, lw_live: { lux: null, media: null, mosaic: null } } } as never);
+  const show = () => render(<AppCtx.Provider value={st}><Status lw={mk({}, {}, { adaptive: true, lux_low: 3, lux_high: 25 })} worlds={[]} /></AppCtx.Provider>);
+  expect(show()).toContain('By the clock');
+  st.apply({ type: 'lw_live', data: { lux: 240, media: { title: 'Song', artist: 'Band' }, mosaic: null } } as never);
+  has(show(), ['Day, 240 lx', 'Band - Song', 'Weather']);
+  st.apply({ type: 'lw_ride', data: { est_ftp_w: 210 } } as never);
+  expect(st.get().full?.lw?.est_ftp_w).toBe(210);
+  expect(vi.getTimerCount()).toBe(0);
+  vi.useRealTimers();
 });
 
 test('look presets, night window, clock and tools render', () => {

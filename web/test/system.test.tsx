@@ -97,18 +97,19 @@ test('updates group has a check button and summarises results', () => {
 const eth = { interface: 'ethernet', connected: true, in_use: true, ipv4: '192.0.2.10' };
 const wifi = { interface: 'wifi', connected: true, in_use: false, ipv4: '198.51.100.7', ssid: 'HomeNet', signal_pct: 72, saved_ssid: 'HomeNet' };
 function net(o: object = {}, busy = false) {
-  const n = { interface: 'ethernet', connections: [eth, wifi], primary: 'ethernet', internet_check: false, can_choose: true, ...o } as never;
+  const n = { interface: 'ethernet', connections: [eth, wifi], primary: 'ethernet', can_choose: true, ...o } as never;
   return render(<AppCtx.Provider value={createStore()}><NetworkView n={n} unit="unit" host="wall" busy={busy} onChange={() => {}} /></AppCtx.Provider>);
 }
 const off = { connected: false, in_use: false, ipv4: null, ssid: null, signal_pct: null };
 
 test('each connection has a status line and one is in use', () => {
   const h = net();
-  for (const t of ['Ethernet', '192.0.2.10', 'Wi-Fi', '198.51.100.7', 'HomeNet, 72', 'Primary connection', 'nmcheck.gnome.org', 'wall.local']) expect(h).toContain(t);
+  for (const t of ['Ethernet', '192.0.2.10', 'Wi-Fi', '198.51.100.7', 'HomeNet, 72', 'Primary connection', 'wall.local']) expect(h).toContain(t);
   // The chip keeps its place on both rows; only one is visible.
   expect(h.match(/In use/g)?.length).toBe(2);
   expect(h.match(/class="chip acc off"/g)?.length).toBe(1);
   expect(h).not.toContain('Needs OS');
+  expect(h).not.toContain('no internet');
 });
 
 test('a primary that is not connected says what is used instead', () => {
@@ -128,7 +129,7 @@ test('ethernet alone explains how to add a fallback', () => {
 test('an older OS shows why the choice is locked', () => {
   const h = net({ can_choose: false });
   expect(h).toContain('Needs OS 0.7.6');
-  expect(h.match(/<input[^>]*disabled/g)?.length).toBe(3);
+  expect(h.match(/<input[^>]*disabled/g)?.length).toBe(2);
 });
 
 test('another subnet is warned about, with the other address', () => {
@@ -140,6 +141,6 @@ test('another subnet is warned about, with the other address', () => {
 
 test('the OS reason is not given for a control locked while saving', () => {
   const h = net({}, true);
-  expect(h.match(/<input[^>]*disabled/g)?.length).toBe(3);
+  expect(h.match(/<input[^>]*disabled/g)?.length).toBe(2);
   expect(h).not.toContain('Needs OS');
 });

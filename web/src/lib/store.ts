@@ -20,6 +20,10 @@ export function applyEvent(s: FullState, e: Event): FullState {
     case 'fans': return { ...s, fans: e.data };
     case 'stats': return { ...s, stats: e.data };
     case 'lw': return { ...s, lw: e.data };
+    case 'lw_ride': return s.lw ? { ...s, lw: { ...s.lw, est_ftp_w: e.data.est_ftp_w } } : s;
+    case 'lw_live': return { ...s, lw_live: e.data };
+    case 'network': return { ...s, network: e.data };
+    case 'time': return { ...s, time: e.data };
     case 'power': return { ...s, power: e.data };
     case 'power_settings': return { ...s, power_settings: e.data };
     case 'display': return { ...s, display: e.data };

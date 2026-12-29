@@ -1,5 +1,6 @@
 import { Group, Row, SegField, Slider, TextField, Toggle } from '../../components/controls';
-import { FDEF, useLw, useLwState, type LwSettings } from '../../lib/lw';
+import { FDEF, useLw, type LwSettings } from '../../lib/lw';
+import { useApp } from '../../lib/store';
 
 type P = { lw: LwSettings; setLw: (v: LwSettings) => void; unit: string };
 type Fl = typeof FDEF;
@@ -7,7 +8,7 @@ const LUX: [keyof Fl, string, number][] = [['lux_low', 'Night below (lx)', 1], [
 
 export function Light({ lw, setLw, unit }: P) {
   const { put, err } = useLw(setLw, unit);
-  const lux = useLwState()?.ambient?.lux;
+  const lux = useApp((s) => s.full?.lw_live?.lux);
   const fl = { ...FDEF, ...lw.floor };
   const night = lw.night ?? { start: '21:30', end: '07:00', brightness_pct: 15 };
   const nOn = night.enabled !== false;
