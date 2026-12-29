@@ -152,3 +152,9 @@ test('the OS reason is not given for a control locked while saving', () => {
   expect(h.match(/<input[^>]*disabled/g)?.length).toBe(2);
   expect(h).not.toContain('Needs OS');
 });
+
+test('Show code stands out while no code is typed', () => {
+  const b = /<button[^>]*>Show code<\/button>/.exec(html())?.[0] ?? '';
+  expect(b).toContain('btn pri');
+  expect(b).not.toContain('disabled');
+});
