@@ -92,19 +92,35 @@ fn sync(c: &Shared) {
     show(c, &s);
 }
 
-/// What follows a network change: the certificate's name, then the status.
-fn refresh(c: &Shared) {
+/// What follows a network change: the certificate's name, then the status. False when the
+/// status could not be read; the last one stays. Without NetworkManager there is nothing to
+/// ask: its return is a change of its own.
+fn refresh(c: &Shared) -> bool {
     // resolv.conf may have been written after the signal that started this.
     c.net.bump();
     let (name, ips) = super::host::self_names(c);
     if let Err(e) = c.tls.ensure_hostname(&name, &ips) {
         eprintln!("tls: cannot regenerate certificate: {e}");
     }
-    c.state.set_network(network_status(&c.cfg.os, &*c.cfg.ops));
+    if c.net.nm_absent() {
+        return true;
+    }
+    match network_status(&c.cfg.os, &*c.cfg.ops) {
+        Ok(n) => {
+            c.state.set_network(n);
+            true
+        }
+        Err(e) => {
+            eprintln!("network status: {e}");
+            false
+        }
+    }
 }
 
-async fn blocking(c: Shared, f: fn(&Shared)) {
-    let _ = tokio::task::spawn_blocking(move || f(&c)).await;
+async fn blocking<T: Default + Send + 'static>(c: Shared, f: fn(&Shared) -> T) -> T {
+    tokio::task::spawn_blocking(move || f(&c))
+        .await
+        .unwrap_or_default()
 }
 
 /// Follows the setup hotspot file and network changes. Spawn it from inside the tokio runtime.
@@ -114,6 +130,8 @@ impl SetupWatcher {
     pub fn spawn(self) {
         let c = self.0;
         if let Some(rx) = c.net.take() {
+            let state = c.state.clone();
+            c.net.on_strength(move |pct| state.set_wifi_signal(pct));
             let c = c.clone();
             tokio::spawn(crate::netwatch::debounce(
                 rx,
@@ -332,8 +350,9 @@ pub async fn get_ssh_key(State(c): State<Shared>) -> Result<Json<SshStatus>, Api
 pub async fn get_network(State(c): State<Shared>) -> Result<Json<NetworkStatus>, ApiError> {
     tokio::task::spawn_blocking(move || network_status(&c.cfg.os, &*c.cfg.ops))
         .await
+        .map_err(|e| ApiError::Server(e.to_string()))?
         .map(Json)
-        .map_err(|e| ApiError::Server(e.to_string()))
+        .map_err(ApiError::Server)
 }
 
 #[utoipa::path(put, path = "/system/network/primary", tag = "system", security(("bearer" = [])),

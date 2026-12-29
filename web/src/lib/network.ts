@@ -2,25 +2,34 @@ import type { components } from '../schema.d.ts';
 import { errorText } from './copy';
 
 type Priority = components['schemas']['NetPriority'];
-type Change = {
+type Change<N> = {
   current: Priority;
   unit: string;
   set: (p: Priority) => void;
   put: (p: Priority) => Promise<number>;
+  /** Asks the unit for its state; undefined or a throw when it cannot say. */
+  get: () => Promise<N | undefined>;
+  /** Counts the pushed `network` and `full` events. */
+  events: () => number;
   toast: (text: string) => void;
 };
 
-/** Show the choice at once; on failure say why and put the old one back. The unit pushes what it did. */
-export async function changeNetwork(p: Priority, { current, unit, set, put, toast }: Change) {
+/**
+ * Show the choice at once. On failure say why and ask the unit what it has (the change may have
+ * happened all the same); put the old choice back only if it cannot say and pushed nothing.
+ */
+export async function changeNetwork<N extends Priority>(p: Priority, { current, unit, set, put, get, events, toast }: Change<N>) {
   set(p);
+  const seen = events();
   let status: number | 'network';
   try {
     status = await put(p);
   } catch {
     status = 'network';
   }
-  if (status === 'network' || status >= 300) {
-    set({ primary: current.primary });
-    toast(errorText('primary', status, unit));
-  }
+  if (status !== 'network' && status < 300) return;
+  toast(errorText('primary', status, unit));
+  const fresh = await get().catch(() => undefined);
+  if (fresh) set(fresh);
+  else if (events() === seen) set({ primary: current.primary });
 }

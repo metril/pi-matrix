@@ -100,6 +100,7 @@ const lost = (c: ConnStatus) => c.kind === 'reconnecting' || c.kind === 'down';
 export function createStore() {
   let s: AppState = { health: null, caps: null, full: null, conn: { kind: 'connecting' }, libRev: 0, toast: null, unauth: false, power: null };
   let wasLost = false;
+  let netEvents = 0;
   const subs = new Set<() => void>();
   const set = (p: Partial<AppState>) => {
     if (p.conn && lost(p.conn)) wasLost = true;
@@ -109,6 +110,8 @@ export function createStore() {
   return {
     get: () => s,
     set,
+    /** How many pushed events carried the network state. */
+    netSeq: () => netEvents,
     /** Session ended (token dropped): forget live data and any pending reconnect toast. */
     reset() {
       wasLost = false;
@@ -120,6 +123,7 @@ export function createStore() {
       return () => void subs.delete(fn);
     },
     apply(e: Event) {
+      if (e.type === 'network' || e.type === 'full') netEvents++;
       const t = e.type === 'stats' ? e.data.temp_c : e.type === 'full' ? e.data.stats.temp_c : null;
       if (t != null) tempHistory.push(t);
       if (e.type === 'full') {

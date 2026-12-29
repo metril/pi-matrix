@@ -25,7 +25,7 @@ use crate::power::{PowerEstimate, PowerStatus};
 use crate::render::Frame;
 use crate::settings::{SettingsError, SettingsStore};
 use crate::stats::{Stats, StatsReader};
-use crate::system::NetworkStatus;
+use crate::system::{NetInterface, NetworkStatus};
 use crate::update::UpdateStatus;
 use axum::extract::ws::Utf8Bytes;
 use serde::{Deserialize, Serialize};
@@ -1152,6 +1152,29 @@ impl AppState {
             }
         }
         l.network = Some(n.clone());
+        self.publish(Event::Network(n));
+    }
+
+    /// The active access point's strength, patched into the kept status without reading
+    /// anything; news only from `SIGNAL_STEP` points on.
+    pub fn set_wifi_signal(&self, pct: u8) {
+        let mut l = lock(&self.live);
+        let Some(n) = &mut l.network else { return };
+        let Some(c) = n
+            .connections
+            .iter_mut()
+            .find(|c| c.interface == NetInterface::Wifi && c.connected)
+        else {
+            return;
+        };
+        if c.signal_pct.is_some_and(|o| o.abs_diff(pct) < SIGNAL_STEP) {
+            return;
+        }
+        c.signal_pct = Some(pct);
+        if n.interface == NetInterface::Wifi {
+            n.signal_pct = Some(pct);
+        }
+        let n = n.clone();
         self.publish(Event::Network(n));
     }
 
@@ -2524,6 +2547,24 @@ mod tests {
             ]
         );
         assert_eq!(s.snapshot().network, Some(status(66, "10.0.0.3")));
+    }
+
+    #[test]
+    fn a_wifi_strength_change_patches_the_status() {
+        let d = tempfile::tempdir().unwrap();
+        let s = mk(d.path());
+        s.set_wifi_signal(10);
+        assert_eq!(s.snapshot().network, None);
+        s.set_network(status(60, "10.0.0.2"));
+        let sub = s.subscribe();
+        sub.recv_timeout(T);
+        s.set_wifi_signal(64);
+        s.set_wifi_signal(65);
+        let got: Vec<_> = sub
+            .try_iter()
+            .filter(|e| matches!(e, Event::Network(_)))
+            .collect();
+        assert_eq!(got, [Event::Network(status(65, "10.0.0.2"))]);
     }
 
     #[test]

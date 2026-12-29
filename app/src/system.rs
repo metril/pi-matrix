@@ -954,12 +954,18 @@ pub fn parse_ipv4(out: &str) -> Option<String> {
     (!ip.is_empty()).then(|| ip.to_string())
 }
 
-pub fn network_status(p: &OsPaths, ops: &dyn SystemOps) -> NetworkStatus {
+/// An error means "could not ask", never "nothing is connected".
+pub fn network_status(p: &OsPaths, ops: &dyn SystemOps) -> Result<NetworkStatus, String> {
     let dl = std::time::Duration::from_secs(3);
-    let ask = |argv: &[&str]| ops.output_deadline(argv, dl).ok();
-    let devices = ask(&["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device", "status"])
-        .map(|o| connected(&o))
-        .unwrap_or_default();
+    let ask = |argv: &[&str]| ops.output_deadline(argv, dl);
+    let devices = connected(&ask(&[
+        "nmcli",
+        "-t",
+        "-f",
+        "DEVICE,TYPE,STATE",
+        "device",
+        "status",
+    ])?);
     let routes = default_routes(p);
     let route_metric = |dev: &str| routes.iter().filter(|r| r.0 == dev).map(|r| r.1).min();
     let can_choose = can_choose(p);
@@ -967,52 +973,62 @@ pub fn network_status(p: &OsPaths, ops: &dyn SystemOps) -> NetworkStatus {
     let mut metrics = Vec::new();
     let mut connections: Vec<NetConnection> = [NetInterface::Ethernet, NetInterface::Wifi]
         .into_iter()
-        .map(|interface| {
+        .map(|interface| -> Result<NetConnection, String> {
             // Of several devices of a type, the one whose route wins.
             let dev = devices
                 .iter()
                 .filter(|d| d.1 == interface)
                 .min_by_key(|d| route_metric(&d.0).unwrap_or(u32::MAX));
-            let ipv4 = dev.and_then(|(d, _)| {
-                ask(&["nmcli", "-g", "IP4.ADDRESS", "device", "show", d])
-                    .and_then(|o| parse_ipv4(&o))
-            });
+            let ipv4 = match dev {
+                Some((d, _)) => {
+                    parse_ipv4(&ask(&["nmcli", "-g", "IP4.ADDRESS", "device", "show", d])?)
+                }
+                None => None,
+            };
             // The setup hotspot is not a connection.
             let dev = dev.filter(|_| ipv4.as_deref() != Some(HOTSPOT_IP));
             metrics.push(dev.and_then(|d| route_metric(&d.0)));
             let is_wifi = interface == NetInterface::Wifi;
-            let (ssid, signal_pct) = (is_wifi && dev.is_some())
-                .then(|| {
-                    ask(&[
-                        "nmcli",
-                        "-t",
-                        "-f",
-                        "ACTIVE,SSID,SIGNAL",
-                        "device",
-                        "wifi",
-                        "list",
-                        "--rescan",
-                        "no",
-                    ])
-                    .and_then(|o| parse_wifi(&o))
-                })
-                .flatten()
-                .unzip();
-            let saved_ssid = (is_wifi && can_choose)
-                .then(|| {
-                    let q = [
-                        "nmcli",
-                        "-g",
-                        "802-11-wireless.ssid",
-                        "connection",
-                        "show",
-                        "wifi",
-                    ];
-                    let o = ask(&q)?;
-                    Some(nm_split(o.lines().next()?).join(":")).filter(|s| !s.is_empty())
-                })
-                .flatten();
-            NetConnection {
+            let active = if is_wifi && dev.is_some() {
+                parse_wifi(&ask(&[
+                    "nmcli",
+                    "-t",
+                    "-f",
+                    "ACTIVE,SSID,SIGNAL",
+                    "device",
+                    "wifi",
+                    "list",
+                    "--rescan",
+                    "no",
+                ])?)
+            } else {
+                None
+            };
+            let (ssid, signal_pct) = active.unzip();
+            let mut saved_ssid = None;
+            if is_wifi && can_choose {
+                let q = [
+                    "nmcli",
+                    "-g",
+                    "802-11-wireless.ssid",
+                    "connection",
+                    "show",
+                    "wifi",
+                ];
+                match ask(&q) {
+                    Ok(o) => {
+                        saved_ssid = o
+                            .lines()
+                            .next()
+                            .map(|l| nm_split(l).join(":"))
+                            .filter(|s| !s.is_empty());
+                    }
+                    // nmcli's "no such connection": nothing is saved.
+                    Err(e) if e.ends_with("exit status: 10") => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(NetConnection {
                 interface,
                 connected: dev.is_some(),
                 in_use: false,
@@ -1020,9 +1036,9 @@ pub fn network_status(p: &OsPaths, ops: &dyn SystemOps) -> NetworkStatus {
                 ssid,
                 signal_pct,
                 saved_ssid,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     let used = (0..connections.len())
         .filter(|&i| metrics[i].is_some())
         .min_by_key(|&i| metrics[i]);
@@ -1048,7 +1064,7 @@ pub fn network_status(p: &OsPaths, ops: &dyn SystemOps) -> NetworkStatus {
             .ok()
             .map(|z| z.to_string_lossy().into_owned())
     });
-    NetworkStatus {
+    Ok(NetworkStatus {
         interface: shown.as_ref().map_or(NetInterface::None, |c| c.interface),
         ssid: shown.as_ref().and_then(|c| c.ssid.clone()),
         signal_pct: shown.as_ref().and_then(|c| c.signal_pct),
@@ -1058,5 +1074,5 @@ pub fn network_status(p: &OsPaths, ops: &dyn SystemOps) -> NetworkStatus {
         connections,
         primary,
         can_choose,
-    }
+    })
 }

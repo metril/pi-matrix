@@ -1319,3 +1319,103 @@ async fn network_status_is_pushed_and_follows_the_primary() {
     assert_eq!(r.status(), 204);
     until(pi_matrix::system::Primary::Wifi).await;
 }
+
+/// Answers like a unit with one wired connection; `down` makes every nmcli read fail.
+#[derive(Default)]
+struct Wired {
+    down: std::sync::atomic::AtomicBool,
+    ip: std::sync::atomic::AtomicU8,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+struct WiredOps(std::sync::Arc<Wired>);
+impl pi_matrix::system::SystemOps for WiredOps {
+    fn run(&self, _: &[&str]) -> Result<(), String> {
+        Ok(())
+    }
+    fn output(&self, a: &[&str]) -> Result<String, String> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if a.last() == Some(&"status") {
+            self.0.reads.fetch_add(1, SeqCst);
+        }
+        if self.0.down.load(SeqCst) {
+            return Err("nmcli: timed out".into());
+        }
+        Ok(if a.last() == Some(&"status") {
+            "eth0:ethernet:connected\n".into()
+        } else if a.contains(&"IP4.ADDRESS") {
+            format!("192.0.2.{}/24\n", self.0.ip.load(SeqCst))
+        } else {
+            String::new()
+        })
+    }
+}
+
+/// A bus whose signals the test sends.
+struct TestBus(std::sync::Mutex<Option<Signals>>);
+type Signals = tokio::sync::mpsc::UnboundedReceiver<pi_matrix::netwatch::Signal>;
+struct TestSession(Signals);
+impl pi_matrix::netwatch::Bus for TestBus {
+    type Session = TestSession;
+    async fn connect(&self) -> Option<TestSession> {
+        self.0.lock().unwrap().take().map(TestSession)
+    }
+}
+impl pi_matrix::netwatch::Session for TestSession {
+    async fn next(&mut self) -> Option<pi_matrix::netwatch::Signal> {
+        self.0.recv().await
+    }
+    async fn active_aps(&mut self) -> Option<pi_matrix::netwatch::ActiveAps> {
+        Some(Default::default())
+    }
+}
+
+#[tokio::test]
+async fn a_failed_read_keeps_the_status_and_nm_restarts_are_waited_out() {
+    use pi_matrix::netwatch::Signal;
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::time::Duration;
+    let w = std::sync::Arc::new(Wired::default());
+    w.ip.store(1, SeqCst);
+    let ops = w.clone();
+    let s = common::start_with(move |_| Arc::new(WiredOps(ops))).await;
+    let ip = || s.state.snapshot().network.and_then(|n| n.ipv4);
+    let until = |want: &'static str| async move {
+        let t = std::time::Instant::now();
+        while ip().as_deref() != Some(want) {
+            assert!(t.elapsed() < Duration::from_secs(8), "{want}: {:?}", ip());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    until("192.0.2.1").await;
+
+    w.down.store(true, SeqCst);
+    w.ip.store(2, SeqCst);
+    let before = w.reads.load(SeqCst);
+    s.net.changed();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(w.reads.load(SeqCst) > before);
+    assert_eq!(ip().as_deref(), Some("192.0.2.1"), "kept");
+    // No further change is signalled: the retry finds it.
+    w.down.store(false, SeqCst);
+    until("192.0.2.2").await;
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(pi_matrix::netwatch::listen(
+        TestBus(std::sync::Mutex::new(Some(rx))),
+        s.net.clone(),
+    ));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    tx.send(Signal::Owner { up: false }).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let gone = w.reads.load(SeqCst);
+    w.ip.store(3, SeqCst);
+    s.net.changed();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        (w.reads.load(SeqCst), ip().as_deref()),
+        (gone, Some("192.0.2.2"))
+    );
+    tx.send(Signal::Owner { up: true }).unwrap();
+    until("192.0.2.3").await;
+}

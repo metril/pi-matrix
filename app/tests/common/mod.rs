@@ -22,6 +22,7 @@ pub struct Srv {
     pub state: Arc<AppState>,
     pub http: reqwest::Client,
     pub ops: Arc<FakeOps>,
+    pub net: Arc<pi_matrix::netwatch::Handle>,
     pub updater: pi_matrix::update::UpdaterHandle,
     pub os: OsPaths,
     /// HTTPS listener serving the same router.
@@ -91,6 +92,7 @@ pub async fn start_full(
     let tls_addr = tl.local_addr().unwrap();
     let parts = router_parts(state.clone(), cfg, tls_addr.port());
     parts.watcher.spawn();
+    let net = parts.net;
     let (app, tls, redirect) = (parts.https, parts.tls, parts.http);
     {
         let cfg = pi_matrix::tls_listener::server_config(tls.clone()).unwrap();
@@ -121,6 +123,7 @@ pub async fn start_full(
         state,
         http: reqwest::Client::new(),
         ops,
+        net,
         updater,
         os,
         tls_addr,

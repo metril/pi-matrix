@@ -203,6 +203,8 @@ function Network({ unit }: { unit: string }) {
         if (full?.network) st.set({ full: { ...full, network: { ...full.network, ...v } } });
       },
       put: (body) => client.PUT('/system/network/primary', { body }).then((r) => r.response.status),
+      get: () => client.GET('/system/network').then((r) => r.data),
+      events: st.netSeq,
       toast: (toast) => st.set({ toast }),
     });
     setBusy(false);

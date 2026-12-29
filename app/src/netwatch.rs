@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -15,6 +15,11 @@ pub const DEBOUNCE: Duration = Duration::from_millis(300);
 pub const MAX_WAIT: Duration = Duration::from_secs(2);
 const RETRY_FIRST: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(60);
+/// Failed reads retried after a change, 1 s doubling.
+const RETRIES: u32 = 5;
+/// A D-Bus call (or all of one set-up step) not done by then drops the connection, which also
+/// frees a full signal queue that could be holding back the reply.
+const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 const NM: &str = "org.freedesktop.NetworkManager";
 const NM_PATH: &str = "/org/freedesktop/NetworkManager";
@@ -25,7 +30,11 @@ pub struct Handle {
     rx: Mutex<Option<mpsc::UnboundedReceiver<()>>>,
     live: AtomicBool,
     generation: AtomicU64,
+    nm_absent: AtomicBool,
+    strength: OnceLock<OnStrength>,
 }
+
+type OnStrength = Box<dyn Fn(u8) + Send + Sync>;
 
 impl Handle {
     pub fn new() -> Arc<Handle> {
@@ -35,6 +44,8 @@ impl Handle {
             rx: Mutex::new(Some(rx)),
             live: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            nm_absent: AtomicBool::new(false),
+            strength: OnceLock::new(),
         })
     }
 
@@ -42,6 +53,16 @@ impl Handle {
     pub fn changed(&self) {
         self.bump();
         let _ = self.tx.send(());
+    }
+
+    /// True while the bus says there is no NetworkManager to ask.
+    pub fn nm_absent(&self) -> bool {
+        self.nm_absent.load(SeqCst)
+    }
+
+    /// Takes the active access point's new strength; only the first call counts.
+    pub(crate) fn on_strength(&self, f: impl Fn(u8) + Send + Sync + 'static) {
+        let _ = self.strength.set(Box::new(f));
     }
 
     /// Makes cached network facts stale without asking for a read.
@@ -68,7 +89,8 @@ impl Handle {
     }
 }
 
-/// Runs `read` once at start, then once per burst of changes.
+/// Runs `read` once at start, then once per burst of changes. A read that returns false is
+/// repeated by itself a few times, further apart each time, until one succeeds.
 pub async fn debounce<F, Fut>(
     mut rx: mpsc::UnboundedReceiver<()>,
     quiet: Duration,
@@ -76,20 +98,31 @@ pub async fn debounce<F, Fut>(
     mut read: F,
 ) where
     F: FnMut() -> Fut,
-    Fut: Future<Output = ()>,
+    Fut: Future<Output = bool>,
 {
-    read().await;
-    while rx.recv().await.is_some() {
-        let hard = Instant::now() + max_wait;
-        loop {
-            let until = hard.min(Instant::now() + quiet);
-            match tokio::time::timeout_at(until, rx.recv()).await {
-                Ok(Some(())) if Instant::now() < hard => {}
-                _ => break,
+    let mut ok = read().await;
+    let mut retried = 0;
+    loop {
+        let retry = (!ok && retried < RETRIES).then(|| RETRY_FIRST * (1 << retried));
+        tokio::select! {
+            changed = rx.recv() => {
+                if changed.is_none() {
+                    return;
+                }
+                let hard = Instant::now() + max_wait;
+                loop {
+                    let until = hard.min(Instant::now() + quiet);
+                    match tokio::time::timeout_at(until, rx.recv()).await {
+                        Ok(Some(())) if Instant::now() < hard => {}
+                        _ => break,
+                    }
+                }
+                while rx.try_recv().is_ok() {}
+                retried = 0;
             }
+            () = tokio::time::sleep(retry.unwrap_or_default()), if retry.is_some() => retried += 1,
         }
-        while rx.try_recv().is_ok() {}
-        read().await;
+        ok = read().await;
     }
 }
 
@@ -97,12 +130,13 @@ pub async fn debounce<F, Fut>(
 #[derive(Clone, Debug, PartialEq)]
 pub enum Signal {
     /// `PropertiesChanged`: object, interface and the names of what changed. `ap` is the new
-    /// `ActiveAccessPoint` when that is among them.
+    /// `ActiveAccessPoint` and `strength` the new `Strength` when those are among them.
     Properties {
         path: String,
         interface: String,
         names: Vec<String>,
         ap: Option<String>,
+        strength: Option<u8>,
     },
     /// A device's `StateChanged`.
     DeviceState,
@@ -126,56 +160,60 @@ pub trait Session: Send {
     fn active_aps(&mut self) -> impl Future<Output = Option<ActiveAps>> + Send;
 }
 
+/// What a signal calls for.
+#[derive(Debug, PartialEq)]
+enum Effect {
+    Nothing,
+    Read,
+    /// The active access point's strength; it is used as it is.
+    Strength(u8),
+}
+
 /// Whether a signal can change what `network_status` or the own addresses say. Scans
 /// (other access points, `LastScan`) and traffic counters do not.
-fn relevant(aps: &mut ActiveAps, s: &Signal) -> bool {
+fn effect(aps: &mut ActiveAps, s: &Signal) -> Effect {
+    let read_if = |yes| if yes { Effect::Read } else { Effect::Nothing };
     let Signal::Properties {
         path,
         interface,
         names,
         ap,
+        strength,
     } = s
     else {
-        return true;
+        return Effect::Read;
     };
     if names.is_empty() || interface.ends_with(".Device.Statistics") {
-        return false;
+        return Effect::Nothing;
     }
     if path.starts_with(&format!("{NM_PATH}/AccessPoint/")) {
-        return aps.values().any(|a| a == path) && names.iter().any(|n| n == "Strength");
+        return match strength {
+            Some(p) if aps.values().any(|a| a == path) => Effect::Strength(*p),
+            _ => Effect::Nothing,
+        };
     }
     if interface.ends_with(".Device.Wireless") {
         if let Some(a) = ap {
             aps.insert(path.clone(), a.clone());
-            return true;
+            return Effect::Read;
         }
-        return names
-            .iter()
-            .any(|n| !matches!(n.as_str(), "AccessPoints" | "LastScan" | "Bitrate"));
+        return read_if(
+            names
+                .iter()
+                .any(|n| !matches!(n.as_str(), "AccessPoints" | "LastScan" | "Bitrate")),
+        );
     }
-    true
+    Effect::Read
 }
 
-/// Follows the bus for good: resubscribes after a lost connection, rereads after a
-/// NetworkManager restart.
+/// Follows the bus for good: resubscribes after a lost connection or a call that hangs,
+/// rereads after a NetworkManager restart.
 pub async fn listen<B: Bus>(bus: B, h: Arc<Handle>) {
     let mut delay = RETRY_FIRST;
     loop {
-        if let Some(mut s) = bus.connect().await {
-            delay = RETRY_FIRST;
-            let found = s.active_aps().await;
-            h.set_live(found.is_some());
-            let mut aps = found.unwrap_or_default();
-            h.changed();
-            while let Some(sig) = s.next().await {
-                if let Signal::Owner { up } = sig {
-                    let found = if up { s.active_aps().await } else { None };
-                    h.set_live(up);
-                    aps = found.unwrap_or_default();
-                    h.changed();
-                } else if relevant(&mut aps, &sig) {
-                    h.changed();
-                }
+        if let Ok(Some(s)) = tokio::time::timeout(CALL_TIMEOUT, bus.connect()).await {
+            if follow(s, &h).await {
+                delay = RETRY_FIRST;
             }
             h.set_live(false);
             h.changed();
@@ -184,6 +222,46 @@ pub async fn listen<B: Bus>(bus: B, h: Arc<Handle>) {
         tokio::time::sleep(delay).await;
         delay = (delay * 2).min(RETRY_MAX);
     }
+}
+
+/// One connection, until it is lost or a call hangs. True if it got as far as listening.
+async fn follow<S: Session>(mut s: S, h: &Handle) -> bool {
+    let Ok(found) = tokio::time::timeout(CALL_TIMEOUT, s.active_aps()).await else {
+        return false;
+    };
+    h.nm_absent.store(found.is_none(), SeqCst);
+    h.set_live(found.is_some());
+    let mut aps = found.unwrap_or_default();
+    h.changed();
+    while let Some(sig) = s.next().await {
+        if let Signal::Owner { up } = sig {
+            h.nm_absent.store(!up, SeqCst);
+            let found = if up {
+                let Ok(found) = tokio::time::timeout(CALL_TIMEOUT, s.active_aps()).await else {
+                    break;
+                };
+                found
+            } else {
+                None
+            };
+            h.set_live(up);
+            aps = found.unwrap_or_default();
+            h.changed();
+            continue;
+        }
+        // Anything from NetworkManager shows that it is there.
+        h.nm_absent.store(false, SeqCst);
+        match effect(&mut aps, &sig) {
+            Effect::Nothing => {}
+            Effect::Read => h.changed(),
+            Effect::Strength(p) => {
+                if let Some(f) = h.strength.get() {
+                    f(p);
+                }
+            }
+        }
+    }
+    true
 }
 
 /// The system bus.
@@ -248,7 +326,12 @@ fn decode(m: &zbus::Message) -> Option<Signal> {
             let ap = changed
                 .get("ActiveAccessPoint")
                 .and_then(|v| object_path(v));
+            let strength = match changed.get("Strength").map(|v| &**v) {
+                Some(zbus::Variant::U8(p)) => Some(*p),
+                _ => None,
+            };
             Some(Signal::Properties {
+                strength,
                 path: h.path()?.to_string(),
                 interface,
                 names: changed.into_keys().chain(invalid).collect(),
@@ -321,7 +404,7 @@ mod tests {
         let c = n.clone();
         let t = tokio::spawn(debounce(h.take().unwrap(), DEBOUNCE, MAX_WAIT, move || {
             c.fetch_add(1, SeqCst);
-            std::future::ready(())
+            std::future::ready(true)
         }));
         (n, t)
     }
@@ -351,8 +434,29 @@ mod tests {
         assert!((4..=7).contains(&n.load(SeqCst)), "{}", n.load(SeqCst));
     }
 
+    fn strength(path: &str, pct: u8) -> Signal {
+        let point = format!("{NM}.AccessPoint");
+        match props(path, &point, &["Strength"], None) {
+            Signal::Properties {
+                path,
+                interface,
+                names,
+                ap,
+                ..
+            } => Signal::Properties {
+                path,
+                interface,
+                names,
+                ap,
+                strength: Some(pct),
+            },
+            s => s,
+        }
+    }
+
     fn props(path: &str, interface: &str, names: &[&str], ap: Option<&str>) -> Signal {
         Signal::Properties {
+            strength: None,
             path: path.into(),
             interface: interface.into(),
             names: names.iter().map(|n| (*n).into()).collect(),
@@ -367,9 +471,16 @@ mod tests {
         let wifi = format!("{NM}.Device.Wireless");
         let point = format!("{NM}.AccessPoint");
         let mut aps = ActiveAps::from([(dev.clone(), ap(1))]);
-        let mut ask = |s: Signal| relevant(&mut aps, &s);
-        assert!(ask(props(&ap(1), &point, &["Strength"], None)));
-        assert!(!ask(props(&ap(2), &point, &["Strength"], None)));
+        let mut ask = |s: Signal| effect(&mut aps, &s) != Effect::Nothing;
+        {
+            let mut aps = ActiveAps::from([(dev.clone(), ap(1))]);
+            // The active access point's strength is used as it is: nothing is read.
+            assert_eq!(
+                effect(&mut aps, &strength(&ap(1), 40)),
+                Effect::Strength(40)
+            );
+            assert_eq!(effect(&mut aps, &strength(&ap(2), 40)), Effect::Nothing);
+        }
         assert!(!ask(props(&ap(1), &point, &["LastSeen"], None)));
         assert!(!ask(props(
             &dev,
@@ -390,8 +501,8 @@ mod tests {
             &["ActiveAccessPoint"],
             Some(&ap(2))
         )));
-        assert!(ask(props(&ap(2), &point, &["Strength"], None)));
-        assert!(!ask(props(&ap(1), &point, &["Strength"], None)));
+        assert!(ask(strength(&ap(2), 50)));
+        assert!(!ask(strength(&ap(1), 50)));
         assert!(ask(props(
             &format!("{NM_PATH}/IP4Config/3"),
             &format!("{NM}.IP4Config"),
@@ -399,6 +510,22 @@ mod tests {
             None
         )));
         assert!(ask(Signal::DeviceState));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_read_is_retried_with_backoff_a_few_times() {
+        for (failures, reads) in [(2, 3), (100, 1 + RETRIES as usize)] {
+            let h = Handle::new();
+            let n = Arc::new(AtomicUsize::new(0));
+            let c = n.clone();
+            tokio::spawn(debounce(h.take().unwrap(), DEBOUNCE, MAX_WAIT, move || {
+                std::future::ready(c.fetch_add(1, SeqCst) >= failures)
+            }));
+            tokio::time::sleep(500 * MS).await;
+            assert_eq!(n.load(SeqCst), 1, "not at once");
+            tokio::time::sleep(3600 * 1000 * MS).await;
+            assert_eq!(n.load(SeqCst), reads);
+        }
     }
 
     /// Each connection plays one script, then drops.
@@ -421,9 +548,60 @@ mod tests {
             self.0.recv().await
         }
         async fn active_aps(&mut self) -> Option<ActiveAps> {
-            self.1.fetch_add(1, SeqCst);
-            Some(ActiveAps::new())
+            // The first call of a "hung" script never answers.
+            if self.1.fetch_add(1, SeqCst) >= 100 && self.1.load(SeqCst) == 101 {
+                std::future::pending::<()>().await;
+            }
+            Some(ActiveAps::from([(
+                "d".into(),
+                format!("{NM_PATH}/AccessPoint/1"),
+            )]))
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_that_hangs_reconnects() {
+        let (_first, rx1) = mpsc::unbounded_channel();
+        let (_second, rx2) = mpsc::unbounded_channel();
+        let queries = Arc::new(AtomicUsize::new(100));
+        let h = Handle::new();
+        tokio::spawn(listen(
+            Fake(Mutex::new(vec![rx1, rx2]), queries.clone()),
+            h.clone(),
+        ));
+        tokio::time::sleep(CALL_TIMEOUT - 100 * MS).await;
+        assert_eq!((queries.load(SeqCst), h.generation()), (101, None));
+        tokio::time::sleep(RETRY_FIRST + 500 * MS).await;
+        assert_eq!(queries.load(SeqCst), 102);
+        assert!(h.generation().is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn strength_is_handed_on_without_a_read_and_nm_absence_is_known() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let h = Handle::new();
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let g = got.clone();
+        h.on_strength(move |p| g.lock().unwrap().push(p));
+        let (n, _t) = counter(&h);
+        tokio::spawn(listen(
+            Fake(Mutex::new(vec![rx]), Arc::default()),
+            h.clone(),
+        ));
+        tokio::time::sleep(500 * MS).await;
+        let before = (n.load(SeqCst), h.generation());
+        tx.send(strength(&format!("{NM_PATH}/AccessPoint/1"), 55))
+            .unwrap();
+        tokio::time::sleep(5000 * MS).await;
+        assert_eq!((n.load(SeqCst), h.generation()), before);
+        assert_eq!(*got.lock().unwrap(), [55]);
+        assert!(!h.nm_absent());
+        tx.send(Signal::Owner { up: false }).unwrap();
+        tokio::time::sleep(500 * MS).await;
+        assert!(h.nm_absent());
+        tx.send(Signal::Owner { up: true }).unwrap();
+        tokio::time::sleep(500 * MS).await;
+        assert!(!h.nm_absent());
     }
 
     #[tokio::test(start_paused = true)]
