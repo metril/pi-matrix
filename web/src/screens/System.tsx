@@ -274,7 +274,7 @@ function Remote({ unit }: { unit: string }) {
         <Textarea class="mono" label="Public keys" rows={6} placeholder="ssh-ed25519 AAAA... you@laptop" value={text} error={err} spellcheck={false} autocapitalize="none" autocorrect="off" onInput={(e) => setText(e.currentTarget.value)} helper={`Saving replaces all keys on ${unit}. Key login only, port 48448, user root.`} />
         <TextField label="Code on the panel" inputMode="numeric" value={code} onInput={(e) => setCode(e.currentTarget.value)} helper="Changing SSH keys needs the code shown on the panel." />
         <div class="acts mt12">
-          <Button onClick={() => void showCode()}>Show code</Button>
+          <Button kind={code.trim().length === 6 ? 'secondary' : 'primary'} onClick={() => void showCode()}>Show code</Button>
           <Button kind="primary" busy={busy} disabled={!text.trim() || code.trim().length !== 6} onClick={() => void save()}>Save keys</Button>
           {s?.enabled && <ConfirmInline label="Turn SSH off" question={`Turn SSH off on ${unit}?`} confirmLabel="Turn off" onConfirm={() => void off()} />}
         </div>
