@@ -1,9 +1,10 @@
 mod common;
 use common::*;
-use pi_matrix::pages::LocalTime;
 use pi_matrix::state::Event;
 use pi_matrix::system::{FakeOps, SystemOps};
+use pi_matrix::update::night_of;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,30 +20,41 @@ fn rauc(bad: bool) -> String {
     )
 }
 
-fn at(hour: u8) -> UpdaterOpts {
+/// A local time on the night of 2027-01-15 (or so): `hour:10`.
+fn clock(hour: i64) -> i64 {
+    night_of(1_800_000_000).next + (hour - 3) * 3600 + 600
+}
+
+/// Frozen, synchronised clock at `hour:10`.
+fn at(hour: i64) -> UpdaterOpts {
+    clock_opts(
+        &Arc::new(AtomicI64::new(clock(hour))),
+        &Arc::new(AtomicBool::new(true)),
+    )
+}
+
+fn clock_opts(now: &Arc<AtomicI64>, synced: &Arc<AtomicBool>) -> UpdaterOpts {
+    let (now, synced) = (now.clone(), synced.clone());
     UpdaterOpts {
-        tick: Duration::from_millis(20),
-        retry_base: Duration::from_millis(50),
-        every: Duration::from_secs(3600),
-        now: Arc::new(move || LocalTime {
-            year: 2026,
-            month: 12,
-            day: 15,
-            weekday: 2,
-            hour,
-            minute: 10,
-            second: 0,
-        }),
+        now: Arc::new(move || now.load(SeqCst)),
+        synced: Some(Arc::new(move || synced.load(SeqCst))),
     }
+}
+
+/// Waits for the updater thread to sleep again after `n` sleeps.
+fn parked(s: &Srv, n: u64) -> (u64, Option<i64>) {
+    s.updater
+        .wait_parked(n, Duration::from_secs(10))
+        .expect("updater asleep")
 }
 
 const PUB: &str = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAAHkktVH2P5RfgbUfsO1Su3FM7jNougSsbvtrg1lBumI=\n-----END PUBLIC KEY-----\n";
 
-async fn srv(release: bool, latest: &str, bad: bool, hour: u8) -> Srv {
+async fn srv(release: bool, latest: &str, bad: bool, hour: i64) -> Srv {
     srv_os(release, latest, bad, hour, "0.7.2").await
 }
 
-async fn srv_os(release: bool, latest: &str, bad: bool, hour: u8, installed: &str) -> Srv {
+async fn srv_os(release: bool, latest: &str, bad: bool, hour: i64, installed: &str) -> Srv {
     let latest = latest.to_string();
     let installed = format!("VERSION_ID=\"v{installed}\"\n");
     start_full(
@@ -73,15 +85,11 @@ async fn get(s: &Srv, t: &str) -> Value {
         .unwrap()
 }
 
+/// Check for releases (nothing is fetched by itself by day) and return the status.
 async fn until_latest(s: &Srv, t: &str) -> Value {
-    for _ in 0..200 {
-        let v = get(s, t).await;
-        if !v["os"]["latest"].is_null() {
-            return v;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("no latest");
+    let v: Value = check(s, t).await.json().await.unwrap();
+    assert!(!v["os"]["latest"].is_null(), "{v}");
+    v
 }
 
 fn installs(s: &Srv) -> usize {
@@ -265,7 +273,7 @@ async fn unconfirmed_slot_refuses_install() {
     assert_eq!(r.status(), 409);
     let body: Value = r.json().await.unwrap();
     assert_eq!(body["error"], "previous update not yet confirmed");
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    parked(&s, 0);
     assert_eq!(installs(&s), 0);
 }
 
@@ -315,22 +323,17 @@ async fn unsupported_without_os_release() {
 async fn rollback_is_reported_and_not_retried_nightly() {
     let s = srv(true, HDR, true, 3).await;
     let t = s.token().await;
-    let v = until_latest(&s, &t).await;
-    assert_eq!(v["os"]["failed"], "0.8.0");
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    parked(&s, 0);
+    assert_eq!(get(&s, &t).await["os"]["failed"], "0.8.0");
     assert_eq!(installs(&s), 0);
 }
 
 #[tokio::test]
 async fn nightly_installs_once() {
     let s = srv(true, HDR, false, 3).await;
-    for _ in 0..100 {
-        if installs(&s) > 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (n, _) = parked(&s, 0);
+    s.updater.wake();
+    parked(&s, n);
     assert_eq!(installs(&s), 1);
 }
 
@@ -386,7 +389,7 @@ async fn old_os_needs_a_manual_install_for_app_release_bundles() {
         post(&s, &t, Some(json!({"target": "os"}))).await.status(),
         409
     );
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    parked(&s, 0);
     assert_eq!(installs(&s), 0, "no nightly OS install either");
 }
 
@@ -515,27 +518,134 @@ fn curl_calls(s: &Srv) -> usize {
         .count()
 }
 
+/// An OS unit whose curl answers `curl`, with its clock and sync flag.
+async fn night_srv(curl: &str, now: i64) -> (Srv, Arc<AtomicI64>, Arc<AtomicBool>) {
+    let now = Arc::new(AtomicI64::new(now));
+    let synced = Arc::new(AtomicBool::new(true));
+    let curl = curl.to_string();
+    let s = start_full(
+        |f| f,
+        move |ops, os| {
+            std::fs::write(&os.os_release, "VERSION_ID=\"v0.7.2\"\n").unwrap();
+            std::fs::create_dir_all(&os.state).unwrap();
+            let mut o = ops.outputs.lock().unwrap();
+            o.push(("curl".into(), Ok(curl)));
+            o.push(("rauc".into(), Ok(rauc(false))));
+        },
+        clock_opts(&now, &synced),
+    )
+    .await;
+    (s, now, synced)
+}
+
+async fn set_auto(s: &Srv, t: &str, auto: bool) {
+    let r = s
+        .http
+        .put(s.url("/system/update"))
+        .bearer_auth(t)
+        .json(&json!({"auto": auto}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+}
+
 #[tokio::test]
-async fn failed_check_retries_then_waits() {
-    // The first checks fail (bad reply, as with TLS errors before the clock is set).
-    let s = srv(true, "nope", false, 12).await;
+async fn by_day_nothing_is_fetched_and_it_sleeps_until_03() {
+    let (s, _, _) = night_srv(HDR, clock(12)).await;
+    let (n, until) = parked(&s, 0);
+    assert_eq!(until, Some(night_of(clock(12)).next));
+    s.updater.wake();
+    parked(&s, n);
+    assert_eq!(curl_calls(&s), 0);
+}
+
+#[tokio::test]
+async fn rollback_is_known_at_start_without_a_check() {
+    let s = srv(true, HDR, true, 12).await;
     let t = s.token().await;
-    let set = |r: Result<String, String>| {
-        let mut o = s.ops.outputs.lock().unwrap();
-        o.iter_mut().find(|(c, _)| c == "curl").unwrap().1 = r;
-    };
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    // Retried with backoff instead of waiting an hour.
-    assert!(curl_calls(&s) >= 3, "{}", curl_calls(&s));
-    assert!(get(&s, &t).await["os"]["latest"].is_null());
-    set(Ok(HDR.into()));
-    let v = until_latest(&s, &t).await;
-    assert_eq!(v["os"]["latest"], "0.8.0");
-    // Success: back to the long cadence, no more checks.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let n = curl_calls(&s);
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    assert_eq!(curl_calls(&s), n);
+    parked(&s, 0);
+    assert_eq!(get(&s, &t).await["os"]["failed"], "0.8.0");
+    assert_eq!(curl_calls(&s), 0);
+}
+
+#[tokio::test]
+async fn auto_off_contacts_nothing_and_the_setting_wakes_it() {
+    let (s, now, _) = night_srv(HDR, clock(12)).await;
+    let t = s.token().await;
+    let (n, _) = parked(&s, 0);
+    set_auto(&s, &t, false).await;
+    let (n, until) = parked(&s, n);
+    assert_eq!(until, None);
+    now.store(clock(3), SeqCst);
+    s.updater.wake();
+    let (n, _) = parked(&s, n);
+    assert_eq!((curl_calls(&s), installs(&s)), (0, 0));
+    // Switched on inside the window: tonight's run happens now.
+    set_auto(&s, &t, true).await;
+    let (_, until) = parked(&s, n);
+    assert_eq!((curl_calls(&s), installs(&s)), (1, 1));
+    assert_eq!(until, Some(night_of(clock(3)).next));
+}
+
+#[tokio::test]
+async fn the_window_is_ignored_until_the_clock_is_synchronised() {
+    let (s, now, synced) = night_srv(HDR, clock(12)).await;
+    let (n, _) = parked(&s, 0);
+    synced.store(false, SeqCst);
+    now.store(clock(3), SeqCst);
+    s.updater.wake();
+    let (n, until) = parked(&s, n);
+    assert_eq!(curl_calls(&s), 0);
+    assert_eq!(until, Some(clock(3) + 300));
+    synced.store(true, SeqCst);
+    now.store(clock(3) + 300, SeqCst);
+    s.updater.wake();
+    parked(&s, n);
+    assert_eq!((curl_calls(&s), installs(&s)), (1, 1));
+}
+
+#[tokio::test]
+async fn failed_nightly_check_retries_then_waits_for_the_next_night() {
+    let (s, now, _) = night_srv("nope", clock(3)).await;
+    let night = night_of(clock(3));
+    let (mut n, mut until) = parked(&s, 0);
+    let mut times = 1;
+    while until.unwrap() < night.next {
+        assert_eq!(curl_calls(&s), times);
+        now.store(until.unwrap(), SeqCst);
+        s.updater.wake();
+        (n, until) = parked(&s, n);
+        times += 1;
+    }
+    assert_eq!((times, curl_calls(&s)), (4, 4));
+    assert_eq!(until, Some(night.next));
+    assert_eq!(installs(&s), 0);
+    // The next night it tries again.
+    s.ops.outputs.lock().unwrap()[0].1 = Ok(HDR.into());
+    now.store(night.next, SeqCst);
+    s.updater.wake();
+    parked(&s, n);
+    assert_eq!(installs(&s), 1);
+}
+
+#[tokio::test]
+async fn a_time_zone_change_wakes_it() {
+    let (s, _, _) = night_srv(HDR, clock(12)).await;
+    let (n, _) = parked(&s, 0);
+    std::os::unix::fs::symlink("x", s.os.state.join("localtime")).unwrap();
+    parked(&s, n);
+}
+
+#[tokio::test]
+async fn install_checks_first_and_reports_a_failed_check() {
+    let (s, _, _) = night_srv("nope", clock(12)).await;
+    let t = s.token().await;
+    let r = post(&s, &t, None).await;
+    assert_eq!(r.status(), 409);
+    assert!(r.text().await.unwrap().contains("couldn't check"));
+    s.ops.outputs.lock().unwrap()[0].1 = Ok(HDR.into());
+    assert_eq!(post(&s, &t, None).await.status(), 202);
 }
 
 #[tokio::test]
@@ -608,7 +718,7 @@ async fn check_failure_is_status_error_then_clears() {
 }
 
 #[tokio::test]
-async fn failed_check_error_clears_on_next_background_refresh() {
+async fn failed_check_error_clears_on_next_check() {
     let o = at(12);
     let s = start_full(
         |f| f,
@@ -625,7 +735,7 @@ async fn failed_check_error_clears_on_next_background_refresh() {
     let t = s.token().await;
     let v: Value = check(&s, &t).await.json().await.unwrap();
     assert_eq!(v["os"]["error"], "couldn't check for updates");
-    // The backoff retry (no manual check involved) now succeeds and clears it.
+    // The next good check clears it.
     s.ops.outputs.lock().unwrap()[0].1 = Ok(HDR.into());
     let v = until_latest(&s, &t).await;
     assert!(v["os"]["error"].is_null());

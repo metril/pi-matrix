@@ -540,7 +540,7 @@ impl Validate for PowerSettings {
     }
 }
 
-/// Nightly (03:xx) automatic OS update.
+/// Nightly (03:xx) update check and install. Off: releases are looked up only when asked for.
 #[derive(Serialize, Deserialize, ToSchema, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct UpdateSettings {

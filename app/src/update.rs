@@ -1,5 +1,9 @@
 //! App and OS update status, manual trigger and the nightly auto-update, all through `SystemOps`.
 //!
+//! GitHub is contacted only by the nightly run (03:xx, automatic updates on) and by a user's check or
+//! install. The updater thread does not tick: it sleeps on a wall-clock timer until the next window and
+//! is woken by a change of the auto setting or the time zone, a clock step, or the handle going away.
+//!
 //! Two channels: the app (signed bundle in `/data/app`, tags `vX.Y.Z`) and the OS (RAUC bundle).
 //! Both are discovered from the GitHub releases list. Separate streams: the OS bundle is an asset
 //! (`pi-matrix-rpi4.raucb`) of an `os-vX.Y.Z` release; the OS bundle of a `vX.Y.Z` app release
@@ -7,13 +11,13 @@
 
 use crate::appbundle;
 use crate::models::UpdateSettings;
-use crate::pages::LocalTime;
 use crate::settings::SettingsError;
 use crate::state::AppState;
 use crate::system::{OsPaths, SystemOps};
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
@@ -37,10 +41,13 @@ const OS_ASSET_SUFFIX: &str = ".raucb";
 const MAX_DOWNLOAD: &str = "134217728";
 /// Prefix of the error for an app bundle whose `min_os` is above the running OS.
 pub const OS_REQUIRED: &str = "OS update required";
-const CHECK_EVERY: Duration = Duration::from_secs(3600);
-/// First retry delay after a failed check (no clock or network yet at boot); doubles up to `CHECK_EVERY`.
-const RETRY_BASE: Duration = Duration::from_secs(60);
-const NIGHT_HOUR: u8 = 3;
+const NIGHT_HOUR: i32 = 3;
+/// Length of the nightly window (seconds).
+const NIGHT_LEN: i64 = 3600;
+/// Delay (seconds) before the first retry of a failed nightly check; doubles with each one.
+const RETRY_BASE: i64 = 300;
+/// Checks per night, the first included: 03:00, 03:05, 03:15 and 03:35.
+const NIGHT_TRIES: u32 = 4;
 /// Error shown on both channels when a manual check couldn't reach the releases.
 const CHECK_ERR: &str = "couldn't check for updates";
 const REUSE_CHECK: Duration = Duration::from_secs(300);
@@ -89,11 +96,12 @@ pub struct ChannelStatus {
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, PartialEq, Default)]
 pub struct UpdateStatus {
-    /// Install updates nightly (OS first, then app).
+    /// Check for and install updates nightly (OS first, then app).
     pub auto: bool,
     pub app: ChannelStatus,
     pub os: ChannelStatus,
-    /// Whether the last release check worked; absent before any check.
+    /// Whether the last release check worked; absent before any check. Checks run at night while `auto`
+    /// is on and when asked for, so the channels may hold nothing or old information.
     pub last_check_ok: Option<bool>,
 }
 
@@ -123,6 +131,8 @@ pub enum UpdateError {
     OsFirst,
     /// The unit's helper cannot install this OS; it needs a manual install once.
     ManualInstall,
+    /// No release information is held and the check for it failed.
+    CheckFailed,
 }
 
 fn version_id(os_release: &str) -> Option<String> {
@@ -347,32 +357,265 @@ pub fn is_newer(latest: &str, installed: &str) -> bool {
     }
 }
 
-fn day_key(t: &LocalTime) -> i32 {
-    t.year * 10_000 + i32::from(t.month) * 100 + i32::from(t.day)
+/// The local day holding an instant, with the start (unix seconds) of its nightly window and of the next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Night {
+    pub day: i32,
+    pub start: i64,
+    pub next: i64,
 }
 
-/// The nightly window (03:xx) is open and no attempt was made today.
-pub fn due(now: LocalTime, last_attempt_day: Option<i32>, today: i32) -> bool {
-    now.hour == NIGHT_HOUR && last_attempt_day != Some(today)
+/// `Night` of `now` in the current time zone. A 03:00 skipped by a DST change moves to the hour after it.
+pub fn night_of(now: i64) -> Night {
+    let t = now as libc::time_t;
+    // SAFETY: localtime_r and gmtime_r write only into our tm; mktime only reads and normalises its copy.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            libc::gmtime_r(&t, &mut tm);
+        }
+        let at = |days: i32| {
+            let mut x = tm;
+            x.tm_mday += days;
+            x.tm_hour = NIGHT_HOUR;
+            x.tm_min = 0;
+            x.tm_sec = 0;
+            x.tm_isdst = -1;
+            libc::mktime(&mut x)
+        };
+        Night {
+            day: (tm.tm_year + 1900) * 10_000 + (tm.tm_mon + 1) * 100 + tm.tm_mday,
+            start: at(0),
+            next: at(1),
+        }
+    }
+}
+
+/// What the nightly run has done, and so when it acts next.
+#[derive(Default, Debug)]
+struct Nightly {
+    /// Day whose one attempt was made.
+    done: Option<i32>,
+    /// (day, checks that did not happen or failed, earliest time of the next).
+    retry: Option<(i32, u32, i64)>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    Run,
+    /// Sleep until this time; `None`: until something changes.
+    Wait(Option<i64>),
+}
+
+impl Nightly {
+    fn next(&self, now: i64, auto: bool, n: Night) -> Next {
+        if !auto {
+            return Next::Wait(None);
+        }
+        if now < n.start {
+            return Next::Wait(Some(n.start));
+        }
+        let end = n.start + NIGHT_LEN;
+        if now < end && self.done != Some(n.day) {
+            match self.retry {
+                Some((day, tries, at)) if day == n.day => {
+                    if tries < NIGHT_TRIES && at < end {
+                        return if now >= at {
+                            Next::Run
+                        } else {
+                            Next::Wait(Some(at))
+                        };
+                    }
+                }
+                _ => return Next::Run,
+            }
+        }
+        Next::Wait(Some(n.next))
+    }
+
+    fn failed(&mut self, now: i64, day: i32) {
+        let tries = match self.retry {
+            Some((d, t, _)) if d == day => t.saturating_add(1),
+            _ => 1,
+        };
+        let wait = RETRY_BASE << (tries - 1).min(8);
+        self.retry = Some((day, tries, now + wait));
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Takes ownership of a new descriptor; `None` if the call that made it failed.
+fn owned(fd: libc::c_int) -> Option<OwnedFd> {
+    // SAFETY: a non-negative fd just returned by the kernel is ours alone.
+    (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Wakes the updater thread.
+struct Wake(OwnedFd);
+
+impl Wake {
+    fn new() -> Option<Self> {
+        // SAFETY: eventfd takes no pointers.
+        owned(unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) }).map(Self)
+    }
+
+    fn wake(&self) {
+        let one = 1u64.to_ne_bytes();
+        // SAFETY: writes the 8 bytes of a live buffer.
+        unsafe { libc::write(self.0.as_raw_fd(), one.as_ptr().cast(), one.len()) };
+    }
+}
+
+/// Reads and discards what is queued on a non-blocking descriptor.
+fn drain(fd: &OwnedFd, buf: &mut [u8]) -> isize {
+    // SAFETY: reads into a live buffer of the given length.
+    unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) }
+}
+
+#[derive(Default, Debug)]
+struct Woke {
+    clock_stepped: bool,
+    zone_changed: bool,
+}
+
+/// The updater thread's sleep: a `CLOCK_REALTIME` timer that reports clock steps, the wake event and
+/// a watch on the time zone link.
+struct Waiter {
+    timer: OwnedFd,
+    wake: Arc<Wake>,
+    zone: Option<OwnedFd>,
+}
+
+impl Waiter {
+    /// `dir` holds the `localtime` link the helper replaces on a time zone change.
+    fn new(wake: Arc<Wake>, dir: &std::path::Path) -> Option<Self> {
+        // SAFETY: timerfd_create takes no pointers.
+        let timer = owned(unsafe {
+            libc::timerfd_create(libc::CLOCK_REALTIME, libc::TFD_CLOEXEC | libc::TFD_NONBLOCK)
+        })?;
+        let zone = Self::watch(dir);
+        if zone.is_none() {
+            eprintln!(
+                "pi-matrix: cannot watch {} for time zone changes",
+                dir.display()
+            );
+        }
+        Some(Self { timer, wake, zone })
+    }
+
+    fn watch(dir: &std::path::Path) -> Option<OwnedFd> {
+        let path = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).ok()?;
+        // SAFETY: inotify_init1 takes no pointers; `path` is a live C string.
+        unsafe {
+            let fd = owned(libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK))?;
+            let mask = libc::IN_MOVED_TO | libc::IN_CREATE | libc::IN_DELETE;
+            (libc::inotify_add_watch(fd.as_raw_fd(), path.as_ptr(), mask) >= 0).then_some(fd)
+        }
+    }
+
+    /// Sets the timer `secs` from now (`None` disarms it).
+    fn arm(&self, secs: Option<i64>) {
+        // SAFETY: the structs are plain data, zero is valid, and both calls only use our own.
+        unsafe {
+            let mut it: libc::itimerspec = std::mem::zeroed();
+            if let Some(secs) = secs {
+                libc::clock_gettime(libc::CLOCK_REALTIME, &mut it.it_value);
+                it.it_value.tv_sec += secs.max(1) as libc::time_t;
+            }
+            let flags = libc::TFD_TIMER_ABSTIME | libc::TFD_TIMER_CANCEL_ON_SET;
+            let set =
+                || libc::timerfd_settime(self.timer.as_raw_fd(), flags, &it, std::ptr::null_mut());
+            // An unread clock step fails the first call with ECANCELED.
+            if set() < 0 && set() < 0 {
+                eprintln!(
+                    "pi-matrix: update timer: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
+        }
+    }
+
+    /// Sleeps for at most `secs` (`None`: until an event).
+    fn wait(&self, secs: Option<i64>) -> Woke {
+        self.arm(secs);
+        let mut fds = [
+            self.timer.as_raw_fd(),
+            self.wake.0.as_raw_fd(),
+            // poll ignores negative descriptors.
+            self.zone.as_ref().map_or(-1, |z| z.as_raw_fd()),
+        ]
+        .map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        loop {
+            // SAFETY: `fds` is a live array of the given length.
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+            let mut woke = Woke::default();
+            if n < 0 {
+                continue; // EINTR
+            }
+            let mut buf = [0u8; 4096];
+            if fds[0].revents != 0 && drain(&self.timer, &mut buf) < 0 {
+                woke.clock_stepped =
+                    std::io::Error::last_os_error().raw_os_error() == Some(libc::ECANCELED);
+            }
+            if fds[1].revents != 0 {
+                drain(&self.wake.0, &mut buf);
+            }
+            if let Some(z) = self.zone.as_ref().filter(|_| fds[2].revents != 0) {
+                loop {
+                    let len = drain(z, &mut buf);
+                    if len <= 0 {
+                        break;
+                    }
+                    woke.zone_changed |= names_localtime(&buf[..len as usize]);
+                }
+                // Other files of that directory are not our business.
+                if !woke.zone_changed && fds[0].revents == 0 && fds[1].revents == 0 {
+                    continue;
+                }
+            }
+            return woke;
+        }
+    }
+}
+
+/// Whether a buffer of inotify events has one for `localtime`.
+fn names_localtime(mut b: &[u8]) -> bool {
+    const HEAD: usize = std::mem::size_of::<libc::inotify_event>();
+    while b.len() >= HEAD {
+        let len = u32::from_ne_bytes([b[12], b[13], b[14], b[15]]) as usize;
+        let Some(name) = b.get(HEAD..HEAD + len) else {
+            break;
+        };
+        if name.split(|c| *c == 0).next() == Some(b"localtime") {
+            return true;
+        }
+        b = &b[HEAD + len..];
+    }
+    false
 }
 
 #[derive(Clone)]
 pub struct UpdaterOpts {
-    pub tick: Duration,
-    /// Delay after the first failed check, doubling up to `every`.
-    pub retry_base: Duration,
-    /// Delay after a successful check.
-    pub every: Duration,
-    pub now: Arc<dyn Fn() -> LocalTime + Send + Sync>,
+    /// Wall clock, unix seconds.
+    pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// Whether the clock is synchronised; `None` uses the unit's time status.
+    pub synced: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Default for UpdaterOpts {
     fn default() -> Self {
         Self {
-            tick: Duration::from_secs(60),
-            retry_base: RETRY_BASE,
-            every: CHECK_EVERY,
-            now: Arc::new(LocalTime::now),
+            now: Arc::new(unix_now),
+            synced: None,
         }
     }
 }
@@ -391,9 +634,12 @@ struct Inner {
     /// One install at a time, either channel.
     installing: AtomicBool,
     book: Mutex<Book>,
-    now: Arc<dyn Fn() -> LocalTime + Send + Sync>,
-    retry_base: Duration,
-    every: Duration,
+    now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    synced: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// `None` if the updater thread could not be set up (or is not needed).
+    wake: Option<Arc<Wake>>,
+    /// How often the updater thread has gone to sleep, and until when.
+    parked: (Mutex<(u64, Option<i64>)>, Condvar),
     /// Single-flight guard for `refresh`.
     flight: SingleFlight,
 }
@@ -454,21 +700,11 @@ impl SingleFlight {
 struct Book {
     /// Release-list pages by URL: the last 200's ETag and body, for conditional requests.
     etags: HashMap<String, (String, String)>,
+    /// When the last release check worked.
     last_check: Option<Instant>,
-    /// Consecutive failed release checks.
-    failures: u32,
-    last_attempt_day: Option<i32>,
+    nightly: Nightly,
     /// App release that needs a newer OS than the running one; skipped by the nightly run.
     app_needs_os: Option<String>,
-}
-
-/// How long to wait after the last check before the next one.
-fn check_wait(failures: u32, base: Duration, every: Duration) -> Duration {
-    if failures == 0 {
-        return every;
-    }
-    base.saturating_mul(1u32 << (failures - 1).min(16))
-        .min(every)
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -520,6 +756,15 @@ impl Updater {
             u.app.state = idle(app_supported);
             u.app.failed = appbundle::failed(&paths.app);
         });
+        let wanted = os_supported || app_supported;
+        let wake = wanted.then(Wake::new).flatten().map(Arc::new);
+        let waiter = wake.clone().and_then(|w| Waiter::new(w, &paths.state));
+        if wanted && waiter.is_none() {
+            eprintln!(
+                "pi-matrix: automatic updates unavailable: {}",
+                std::io::Error::last_os_error()
+            );
+        }
         let inner = Arc::new(Inner {
             state,
             ops,
@@ -531,25 +776,53 @@ impl Updater {
             installing: AtomicBool::new(false),
             book: Mutex::default(),
             now: opts.now,
-            retry_base: opts.retry_base,
+            synced: opts.synced,
+            wake,
+            parked: Default::default(),
             flight: SingleFlight::default(),
-            every: opts.every,
         });
-        if os_supported || app_supported {
+        if let Some(waiter) = waiter {
             let weak = Arc::downgrade(&inner);
-            let tick = opts.tick;
-            std::thread::spawn(move || run(weak, tick));
+            std::thread::spawn(move || run(weak, waiter));
         }
         UpdaterHandle(inner)
     }
 }
 
-fn run(weak: Weak<Inner>, tick: Duration) {
+fn run(weak: Weak<Inner>, waiter: Waiter) {
+    // Rollback state is local and only changes across boots: read it once, without a release check.
+    match weak.upgrade() {
+        Some(i) => i.read_local(),
+        None => return,
+    }
     loop {
         let Some(i) = weak.upgrade() else { return };
-        i.step();
+        let until = i.step();
+        let secs = until.map(|t| t - (i.now)());
+        {
+            let mut p = lock(&i.parked.0);
+            *p = (p.0 + 1, until);
+            i.parked.1.notify_all();
+        }
         drop(i);
-        std::thread::sleep(tick);
+        let woke = waiter.wait(secs);
+        if woke.zone_changed {
+            crate::pages::refresh_timezone();
+        }
+        if woke.clock_stepped {
+            // Retry times counted on the old clock mean nothing now.
+            if let Some(i) = weak.upgrade() {
+                lock(&i.book).nightly.retry = None;
+            }
+        }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if let Some(w) = &self.wake {
+            w.wake();
+        }
     }
 }
 
@@ -588,34 +861,78 @@ impl Inner {
                 && lock(&self.book).app_needs_os.as_deref() == c.latest.as_deref())
     }
 
-    fn step(&self) {
-        if self.installing.load(SeqCst) {
-            return;
+    fn clock_synced(&self) -> bool {
+        match &self.synced {
+            Some(f) => f(),
+            None => self.state.snapshot().time.synced,
         }
-        let now = (self.now)();
-        let today = day_key(&now);
-        let stale = {
-            let b = lock(&self.book);
-            b.last_check
-                .is_none_or(|t| t.elapsed() >= check_wait(b.failures, self.retry_base, self.every))
-        };
-        let due_now = {
-            let attempted = lock(&self.book).last_attempt_day;
-            self.state.update_status().auto && due(now, attempted, today)
-        };
-        if stale || due_now {
-            let fresh = self.refresh();
-            if !due_now || !fresh {
-                return;
+    }
+
+    /// Does the nightly work if it is due and returns when to wake next (`None`: on an event only).
+    fn step(&self) -> Option<i64> {
+        loop {
+            let now = (self.now)();
+            let night = night_of(now);
+            let auto = self.state.update_status().auto;
+            let next = lock(&self.book).nightly.next(now, auto, night);
+            match next {
+                Next::Wait(until) => return until,
+                Next::Run => {}
             }
-            lock(&self.book).last_attempt_day = Some(today);
+            // An unsynchronised clock may not show the real time; nor is a check of use during an install.
+            if !self.clock_synced() || self.installing.load(SeqCst) || !self.refresh() {
+                lock(&self.book).nightly.failed(now, night.day);
+                continue;
+            }
+            lock(&self.book).nightly.done = Some(night.day);
             // OS first: a newer app may need it (`min_os`), and the reboot ends the run anyway.
             for t in [UpdateTarget::Os, UpdateTarget::App] {
                 if self.wanted(t) && !self.installing.swap(true, SeqCst) && self.start_install(t) {
-                    return;
+                    break;
                 }
             }
         }
+    }
+
+    /// `latest` is `None` for a channel nothing is known about.
+    fn latest(&self, t: UpdateTarget) -> Option<String> {
+        self.state.update_status().chan(t).latest.clone()
+    }
+
+    /// Why a user's install of `t` cannot start, checking for releases first unless just done.
+    fn precheck(&self, t: UpdateTarget) -> Result<(), UpdateError> {
+        let fresh = lock(&self.book)
+            .last_check
+            .is_some_and(|c| c.elapsed() < REUSE_CHECK);
+        if !fresh && !self.refresh() && self.latest(t).is_none() {
+            return Err(UpdateError::CheckFailed);
+        }
+        if t == UpdateTarget::App && self.wanted(UpdateTarget::Os) {
+            return Err(UpdateError::OsFirst);
+        }
+        if t == UpdateTarget::Os && self.state.update_status().os.note.is_some() {
+            return Err(UpdateError::ManualInstall);
+        }
+        if !self.newer(t) {
+            return Err(UpdateError::NothingNewer);
+        }
+        Ok(())
+    }
+
+    fn rauc_status(&self) -> Option<String> {
+        self.ops
+            .output(&["rauc", "status", "--output-format=json"])
+            .ok()
+    }
+
+    /// Publish which versions were rolled back, from local state only.
+    fn read_local(&self) {
+        let rauc = self.rauc_status();
+        let app_failed = appbundle::failed(&self.app_dir);
+        self.state.modify_update(|u| {
+            set_os_failed(u, rauc);
+            u.app.failed = app_failed;
+        });
     }
 
     /// Re-read the releases and rollback state. Returns whether the release check worked. Only one
@@ -663,16 +980,9 @@ impl Inner {
 
     fn do_refresh(&self) -> bool {
         let releases = collect_releases(|page| self.fetch_page(page));
-        let rauc = self
-            .ops
-            .output(&["rauc", "status", "--output-format=json"])
-            .ok();
+        let rauc = self.rauc_status();
         let ok = releases.is_some();
-        {
-            let mut b = lock(&self.book);
-            b.last_check = Some(Instant::now());
-            b.failures = if ok { 0 } else { b.failures.saturating_add(1) };
-        }
+        lock(&self.book).last_check = ok.then(Instant::now);
         let app_failed = appbundle::failed(&self.app_dir);
         self.state.modify_update(|u| {
             if let Some(j) = &releases {
@@ -686,10 +996,7 @@ impl Inner {
                 });
                 u.os.release_tag = os.map(|o| o.tag);
             }
-            if let Some(r) = rauc {
-                u.os.failed = rolled_back(&r)
-                    .filter(|f| u.os.installed.as_deref().is_none_or(|i| is_newer(f, i)));
-            }
+            set_os_failed(u, rauc);
             u.app.failed = app_failed;
             u.last_check_ok = Some(ok);
             for c in [&mut u.app, &mut u.os] {
@@ -810,24 +1117,12 @@ impl UpdaterHandle {
         if i.unconfirmed(t) {
             return Err(UpdateError::Unconfirmed);
         }
-        if t == UpdateTarget::App && i.wanted(UpdateTarget::Os) {
-            return Err(UpdateError::OsFirst);
-        }
-        if t == UpdateTarget::Os && i.state.update_status().os.note.is_some() {
-            return Err(UpdateError::ManualInstall);
-        }
         if i.installing.swap(true, SeqCst) {
             return Err(UpdateError::Busy);
         }
-        let fresh = lock(&i.book)
-            .last_check
-            .is_some_and(|c| c.elapsed() < REUSE_CHECK);
-        if !fresh {
-            i.refresh();
-        }
-        if !i.newer(t) {
+        if let Err(e) = i.precheck(t) {
             i.installing.store(false, SeqCst);
-            return Err(UpdateError::NothingNewer);
+            return Err(e);
         }
         let inner = self.0.clone();
         std::thread::spawn(move || {
@@ -851,29 +1146,46 @@ impl UpdaterHandle {
     }
 
     pub fn patch_settings(&self, p: serde_json::Value) -> Result<UpdateStatus, SettingsError> {
-        self.0.state.patch_update_settings(p)
+        let r = self.0.state.patch_update_settings(p);
+        self.wake();
+        r
     }
 
     pub fn set_settings(&self, s: UpdateSettings) -> Result<UpdateStatus, SettingsError> {
-        self.0.state.set_update_settings(s)
+        let r = self.0.state.set_update_settings(s);
+        self.wake();
+        r
+    }
+
+    /// Make the updater thread look at the clock and settings again.
+    pub fn wake(&self) {
+        if let Some(w) = &self.0.wake {
+            w.wake();
+        }
+    }
+
+    /// Waits until the updater thread has gone to sleep more than `after` times; returns the count and
+    /// the wall-clock time it sleeps until. For tests; `None` on timeout.
+    pub fn wait_parked(&self, after: u64, timeout: Duration) -> Option<(u64, Option<i64>)> {
+        let (m, c) = &self.0.parked;
+        let (p, r) = c
+            .wait_timeout_while(lock(m), timeout, |p| p.0 <= after)
+            .unwrap_or_else(PoisonError::into_inner);
+        (!r.timed_out()).then_some(*p)
+    }
+}
+
+/// `os.failed` from `rauc status`, if newer than what runs.
+fn set_os_failed(u: &mut UpdateStatus, rauc: Option<String>) {
+    if let Some(r) = rauc {
+        u.os.failed =
+            rolled_back(&r).filter(|f| u.os.installed.as_deref().is_none_or(|i| is_newer(f, i)));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn t(hour: u8) -> LocalTime {
-        LocalTime {
-            year: 2026,
-            month: 12,
-            day: 15,
-            weekday: 2,
-            hour,
-            minute: if hour == 3 { 10 } else { 0 },
-            second: 0,
-        }
-    }
 
     const RELEASES: &str = r#"[
       {"tag_name":"os-v0.4.0","draft":false,"prerelease":false},
@@ -1192,23 +1504,115 @@ mod tests {
         assert!(sf.run(|| true));
     }
 
+    const NIGHT: Night = Night {
+        day: 2,
+        start: 100_000,
+        next: 186_400,
+    };
+
     #[test]
-    fn check_backoff() {
-        let s = Duration::from_secs;
-        let w = |f| check_wait(f, RETRY_BASE, CHECK_EVERY);
-        assert_eq!(w(0), CHECK_EVERY);
-        assert_eq!(w(1), s(60));
-        assert_eq!(w(2), s(120));
-        assert_eq!(w(3), s(240));
-        assert_eq!(w(7), CHECK_EVERY);
-        assert_eq!(w(u32::MAX), CHECK_EVERY);
+    fn auto_off_waits_for_an_event() {
+        let n = Nightly::default();
+        assert_eq!(n.next(100_000, false, NIGHT), Next::Wait(None));
     }
 
     #[test]
-    fn nightly_window() {
-        assert!(due(t(3), None, 1));
-        assert!(!due(t(3), Some(1), 1));
-        assert!(due(t(3), Some(0), 1));
-        assert!(!due(t(4), None, 1));
+    fn sleeps_until_the_window_and_runs_once_in_it() {
+        let mut n = Nightly::default();
+        assert_eq!(n.next(99_000, true, NIGHT), Next::Wait(Some(100_000)));
+        assert_eq!(n.next(100_000, true, NIGHT), Next::Run);
+        assert_eq!(n.next(103_599, true, NIGHT), Next::Run);
+        assert_eq!(n.next(103_600, true, NIGHT), Next::Wait(Some(186_400)));
+        n.done = Some(2);
+        assert_eq!(n.next(100_100, true, NIGHT), Next::Wait(Some(186_400)));
+    }
+
+    #[test]
+    fn retries_with_growing_spacing_then_waits_for_the_next_night() {
+        let mut n = Nightly::default();
+        let mut now = NIGHT.start;
+        let mut at = vec![now];
+        loop {
+            n.failed(now, NIGHT.day);
+            match n.next(now, true, NIGHT) {
+                Next::Wait(Some(t)) if t < NIGHT.next => {
+                    assert_eq!(n.next(t, true, NIGHT), Next::Run);
+                    now = t;
+                    at.push(t);
+                }
+                other => {
+                    assert_eq!(other, Next::Wait(Some(NIGHT.next)));
+                    break;
+                }
+            }
+        }
+        let m: Vec<i64> = at.iter().map(|t| (t - NIGHT.start) / 60).collect();
+        assert_eq!(m, [0, 5, 15, 35]);
+        // Another day starts over.
+        let next = Night { day: 3, ..NIGHT };
+        assert_eq!(n.next(NIGHT.start, true, next), Next::Run);
+        // A retry that would fall after the window is not made.
+        let mut n = Nightly::default();
+        n.failed(NIGHT.start + NIGHT_LEN - 60, NIGHT.day);
+        assert_eq!(
+            n.next(NIGHT.start + NIGHT_LEN - 60, true, NIGHT),
+            Next::Wait(Some(NIGHT.next))
+        );
+    }
+
+    /// Run in a child process with a DST zone in `TZ` (a POSIX rule, no tzdata needed).
+    #[test]
+    #[ignore = "helper of night_follows_dst"]
+    fn dst_child() {
+        let h = 3600;
+        // 2026-03-29 00:00 UTC. EET: 03:00 jumps to 04:00 local at 01:00 UTC.
+        let spring = 1_774_742_400;
+        let n = night_of(spring - h);
+        assert_eq!((n.day, n.start), (20260329, spring + h), "skipped 03:00");
+        assert_eq!(n.next, spring + 24 * h, "03:00 EEST the next day");
+        // The day before: the next window is 23 hours minus nothing away, not 24.
+        let n = night_of(spring - 12 * h);
+        assert_eq!(
+            (n.day, n.start, n.next),
+            (20260328, spring - 23 * h, spring + h)
+        );
+        // 2026-10-25: 04:00 EEST falls back to 03:00 EET at 01:00 UTC, so 03:xx happens twice.
+        let autumn = 1_792_886_400;
+        let n = night_of(autumn);
+        assert!(
+            n.start == autumn || n.start == autumn + h,
+            "{}",
+            n.start - autumn
+        );
+        assert_eq!(n.next, autumn + 25 * h);
+        assert_eq!(night_of(autumn + h).day, n.day);
+    }
+
+    #[test]
+    fn night_follows_dst() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("TZ", "EET-2EEST,M3.5.0/3,M10.5.0/4")
+            .args(["--exact", "update::tests::dst_child", "--ignored"])
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success() && log.contains("1 passed"), "{log}");
+    }
+
+    #[test]
+    fn inotify_events_name_localtime() {
+        let ev = |name: &str| {
+            let mut b = vec![0u8; 16];
+            b[12..16].copy_from_slice(&16u32.to_ne_bytes());
+            let mut n = name.as_bytes().to_vec();
+            n.resize(16, 0);
+            b.extend(n);
+            b
+        };
+        assert!(names_localtime(
+            &[ev("update-pending"), ev("localtime")].concat()
+        ));
+        assert!(!names_localtime(&ev("localtime.new")));
+        assert!(!names_localtime(&[1, 2, 3]));
     }
 }
