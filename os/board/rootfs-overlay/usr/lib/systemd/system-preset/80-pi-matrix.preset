@@ -6,6 +6,7 @@ enable NetworkManager.service
 enable systemd-resolved.service
 enable chrony.service
 enable pi-matrix-setup-ap.service
+enable pi-matrix-setup-ap.path
 enable rauc.service
 enable rauc-mark-good.service
 disable systemd-timesyncd.service

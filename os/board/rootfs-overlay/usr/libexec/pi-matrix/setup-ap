@@ -1,7 +1,20 @@
 #!/bin/sh
-# Setup hotspot supervisor. Brings the `setup-ap` Wi-Fi AP up when there has been no uplink for 60 s,
-# takes it down when an uplink appears. Writes {"ssid","psk"} to /run/pi-matrix-os/setup-ap.json for the panels.
-# PIM_ONCE=1 runs a single tick (tests); PIM_NOW overrides the clock.
+# Setup hotspot, one evaluation per event (no polling). Brings the `setup-ap` Wi-Fi AP up when there has
+# been no uplink for 60 s, takes it down when an uplink appears. Writes {"ssid","psk"} to
+# /run/pi-matrix-os/setup-ap.json for the app (root:pi-matrix 0640, replaced by rename).
+#
+# Events only create setup-ap.dirty; pi-matrix-setup-ap.path then starts this script. A marker created
+# while it runs survives, so the path unit starts it again. Event sources:
+#  - boot (the service itself);
+#  - NetworkManager dispatcher 30-pi-matrix-setup-ap: up, down, dhcp4-change, dhcp6-change, reapply;
+#  - net-events route: a DHCP lease or router advertisement that expires can remove the default route
+#    with no dispatcher action at all (the device stays up), and the kernel flushes IPv4 routes of a
+#    removed address silently, so route and address removals are watched as well;
+#  - net-events station: a station leaving the AP (a deferred Wi-Fi retry runs then);
+#  - udev: wlan0 appearing late;
+#  - the one-shot timers pi-matrix-setup-ap-{grace,retry}.timer.
+# Every decision compares deadlines, so an extra or early event does no harm.
+# PIM_NOW overrides the clock (tests).
 set -u
 # shellcheck source=lib.sh source-path=SCRIPTDIR
 . "$(dirname "$0")/lib.sh"
@@ -12,14 +25,24 @@ st=$run/setup-ap.state
 OFFLINE_GRACE=60
 RETRY_AFTER=600
 IFACE=wlan0
+GROUP=${PIM_GROUP:-pi-matrix}
 
 ap_active() { nmcli -t -f NAME connection show --active 2>/dev/null | grep -qx setup-ap; }
 has_saved_wifi() { nmcli -t -f NAME connection show 2>/dev/null | grep -Eqx 'wifi(-new2?)?'; }
 has_station() { [ -n "$(iw dev "$IFACE" station dump 2>/dev/null)" ]; }
 rd() { cat "$st/$1" 2>/dev/null || echo "$2"; }
 
-write_json() { # ssid psk, atomic, root-only
-  (umask 077; printf '{"ssid":"%s","psk":"%s"}\n' "$1" "$2" >"$json.tmp" && mv -f "$json.tmp" "$json")
+# restart = arm from now; start = arm only if not already waiting.
+grace() { systemctl --no-block "$1" pi-matrix-setup-ap-grace.timer; }
+retry() { systemctl --no-block "$1" pi-matrix-setup-ap-retry.timer; }
+
+write_json() { # ssid psk: atomic, never world-readable, group-readable for the app
+  (
+    umask 077
+    printf '{"ssid":"%s","psk":"%s"}\n' "$1" "$2" >"$json.tmp" || exit 1
+    chgrp "$GROUP" "$json.tmp" && chmod 0640 "$json.tmp" || echo "setup-ap: the app cannot read $json" >&2
+    mv -f "$json.tmp" "$json"
+  )
 }
 
 start_ap() { # $1 = now
@@ -63,43 +86,50 @@ KEYFILE
   echo 0/1 >"$st/key"; echo "$1" >"$st/since"
 }
 
-tick() {
+evaluate() {
   mkdir -p "$run" "$st"
+  rm -f "$run/setup-ap.dirty" # first: a later event marks it again
   t=$(now)
   ap=0; ap_active && ap=1
   up=0; has_uplink && up=1
   key=$up/$ap
+  changed=
   if [ "$(rd key none)" != "$key" ]; then
-    echo "$key" >"$st/key"; echo "$t" >"$st/since"
+    echo "$key" >"$st/key"; echo "$t" >"$st/since"; changed=1
   fi
   since=$(rd since "$t")
   if [ "$up" = 1 ]; then
     [ "$ap" = 1 ] && nmcli --wait 30 connection down setup-ap >/dev/null 2>&1
     rm -f "$json"
+    grace stop; retry stop
     return 0
   fi
   if [ "$ap" = 1 ]; then
+    if [ -n "$changed" ]; then grace stop; retry restart; fi
     # The app may bring the AP up itself after a failed Wi-Fi change: restore the json from the profile.
     if [ ! -s "$json" ]; then
       _psk=$(nmcli -s -g 802-11-wireless-security.psk connection show setup-ap 2>/dev/null)
       [ -n "$_psk" ] && write_json "$(default_hostname)" "$_psk"
     fi
     # Single radio: give a saved Wi-Fi a chance to reconnect, then the AP returns after the grace period.
+    # A connected station defers this until it leaves (net-events station).
     if [ $((t - since)) -ge "$RETRY_AFTER" ] && has_saved_wifi && ! has_station; then
       nmcli --wait 30 connection down setup-ap >/dev/null 2>&1
       nmcli --wait 30 connection up wifi >/dev/null 2>&1
       rm -f "$json"; echo 0/0 >"$st/key"; echo "$t" >"$st/since"
+      retry stop; grace restart
     fi
-  elif [ $((t - since)) -ge "$OFFLINE_GRACE" ] && [ -e "$PIM_ROOT/sys/class/net/$IFACE" ]; then
-    if ! start_ap "$t"; then
+  elif [ $((t - since)) -lt "$OFFLINE_GRACE" ]; then
+    if [ -n "$changed" ]; then retry stop; grace restart; else grace start; fi
+  elif [ -e "$PIM_ROOT/sys/class/net/$IFACE" ]; then # else: udev reports wlan0
+    if start_ap "$t"; then
+      grace stop; retry restart
+    else
       echo "setup-ap: start failed" >&2
-      echo "$t" >"$st/since"   # back off 60 s
+      echo "$t" >"$st/since" # back off 60 s
+      grace restart
     fi
   fi
 }
 
-if [ -z "${PIM_ONCE:-}" ]; then
-  rm -rf "$st"   # service start resets the offline timer
-  while :; do tick; sleep 5; done
-fi
-tick
+evaluate

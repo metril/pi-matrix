@@ -1,0 +1,8 @@
+[Unit]
+Description=Pi Matrix setup hotspot grace timer (armed by setup-ap, fires once)
+
+[Timer]
+OnActiveSec=60s
+AccuracySec=1s
+RemainAfterElapse=no
+Unit=pi-matrix-setup-ap-kick.service

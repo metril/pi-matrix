@@ -11,7 +11,7 @@ listed() { sed -n '/^CMDS="/,/"$/p' "$CHECK" | sed 's/^CMDS="//; s/"$//' | tr -s
 # Command words in the overlay scripts: first word of a command (line start or after ; && || | $( then do else !),
 # minus heredoc bodies, comments, keywords, builtins, functions defined in the scripts and variable assignments.
 used() {
-  files="$O/usr/libexec/pi-matrix/* $O/usr/bin/pi-matrix-update $O/etc/NetworkManager/dispatcher.d/20-chrony-dhcp"
+  files="$O/usr/libexec/pi-matrix/* $O/usr/bin/pi-matrix-update $O/etc/NetworkManager/dispatcher.d/*"
   # shellcheck disable=SC2086
   funcs=$(cat $files | sed -n 's/^[[:space:]]*\([a-zA-Z_][a-zA-Z0-9_]*\)()[[:space:]]*{.*/\1/p')
   # shellcheck disable=SC2086

@@ -1,0 +1,10 @@
+[Unit]
+Description=Pi Matrix setup hotspot events
+Wants=pi-matrix-net-events@route.service pi-matrix-net-events@station.service
+
+[Path]
+PathExists=/run/pi-matrix-os/setup-ap.dirty
+Unit=pi-matrix-setup-ap.service
+
+[Install]
+WantedBy=multi-user.target

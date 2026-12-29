@@ -4,9 +4,9 @@
 # tests/target_cmds.bats fails when a script starts using a command that is not listed here.
 set -eu
 target=${1:?usage: $0 <target-dir>}
-CMDS="awk basename cat chmod chown chronyc cmp cp curl cut date dd dirname dropbear dropbearkey dumpe2fs
+CMDS="awk basename cat chgrp chmod chown chronyc cmp cp curl cut date dd dirname dropbear dropbearkey dumpe2fs
 e2fsck grep head hostname ip iw jq ln mkdir mkfs.ext4 mount mountpoint mv nft nmcli partx ptp4l rauc readlink
-resize2fs rm sed sfdisk sleep sort stat sync systemctl systemd-run tail tee timeout tr udevadm umount"
+resize2fs rm sed sfdisk sleep sort stat sync systemctl systemd-run tail tee timeout touch tr udevadm umount"
 missing=
 for c in $CMDS; do
   found=0
