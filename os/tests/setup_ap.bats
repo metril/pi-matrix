@@ -226,3 +226,39 @@ uplink() { echo 'default via 192.0.2.1 dev eth0' >"$BATS_TEST_TMPDIR/ip4"; expor
   tick 1000
   [ -e "$DIRTY" ]
 }
+
+@test "failed_ap_down_keeps_json_and_is_retried" {
+  tick 1000; tick 1060
+  uplink
+  cp "$B/nmcli" "$B/nmcli.ok"
+  sed -i 's|\*"connection down setup-ap"\*) rm -f "\$S/ap" ;;|*"connection down setup-ap"*) exit 1 ;;|' "$B/nmcli"
+  tick 1070
+  [ -s "$J" ]
+  armed "$GRACE"
+  stopped "$RETRY"
+  cp "$B/nmcli.ok" "$B/nmcli"
+  tick 1130 # the grace timer fired, uplink still there
+  [ ! -e "$S/ap" ]
+  [ ! -e "$J" ]
+}
+
+@test "nmcli_error_is_not_read_as_ap_inactive" {
+  tick 1000; tick 1060
+  cp "$B/nmcli" "$B/nmcli.ok"
+  printf '#!/bin/sh\necho "nmcli $*" >>"$STUB_LOG"\nexit 8\n' >"$B/nmcli"
+  loads=$(grep -c "connection load" "$STUB_LOG")
+  uplink
+  tick 1070
+  [ -s "$J" ]
+  armed "$GRACE"
+  unset STUB_IP4
+  tick 2000 # offline: no second start, no state change
+  [ "$(grep -c 'connection load' "$STUB_LOG")" = "$loads" ]
+  [ -s "$J" ]
+  armed "$GRACE"
+  cp "$B/nmcli.ok" "$B/nmcli"
+  uplink
+  tick 2060
+  [ ! -e "$S/ap" ]
+  [ ! -e "$J" ]
+}

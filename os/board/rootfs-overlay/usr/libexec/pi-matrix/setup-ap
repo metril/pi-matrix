@@ -27,7 +27,11 @@ RETRY_AFTER=600
 IFACE=wlan0
 GROUP=${PIM_GROUP:-pi-matrix}
 
-ap_active() { nmcli -t -f NAME connection show --active 2>/dev/null | grep -qx setup-ap; }
+# 0 active, 1 not, 2 unknown (nmcli failed)
+ap_active() {
+  _c=$(nmcli -t -f NAME connection show --active 2>/dev/null) || return 2
+  printf '%s\n' "$_c" | grep -qx setup-ap
+}
 has_saved_wifi() { nmcli -t -f NAME connection show 2>/dev/null | grep -Eqx 'wifi(-new2?)?'; }
 has_station() { [ -n "$(iw dev "$IFACE" station dump 2>/dev/null)" ]; }
 rd() { cat "$st/$1" 2>/dev/null || echo "$2"; }
@@ -86,11 +90,16 @@ KEYFILE
   echo 0/1 >"$st/key"; echo "$1" >"$st/since"
 }
 
+again() { retry stop; grace restart; } # nmcli failed: evaluate again in 60 s
+
 evaluate() {
   mkdir -p "$run" "$st"
   rm -f "$run/setup-ap.dirty" # first: a later event marks it again
   t=$(now)
-  ap=0; ap_active && ap=1
+  ap=1; ap_active || case $? in
+    1) ap=0 ;;
+    *) echo "setup-ap: nmcli failed" >&2; again; return 0 ;;
+  esac
   up=0; has_uplink && up=1
   key=$up/$ap
   changed=
@@ -99,7 +108,10 @@ evaluate() {
   fi
   since=$(rd since "$t")
   if [ "$up" = 1 ]; then
-    [ "$ap" = 1 ] && nmcli --wait 30 connection down setup-ap >/dev/null 2>&1
+    if [ "$ap" = 1 ] && ! nmcli --wait 30 connection down setup-ap >/dev/null 2>&1; then
+      echo "setup-ap: stopping the hotspot failed" >&2
+      again; return 0
+    fi
     rm -f "$json"
     grace stop; retry stop
     return 0

@@ -71,7 +71,10 @@ ev() { rm -f "$DIRTY"; printf '%s\n' "$2" >"$OUT"; run "$EV" "$1"; [ "$status" -
   grep -qx 'StartLimitIntervalSec=0' "$U/pi-matrix-setup-ap.service"
   grep -qx 'OnActiveSec=60s' "$U/pi-matrix-setup-ap-grace.timer"
   grep -qx 'OnActiveSec=600s' "$U/pi-matrix-setup-ap-retry.timer"
-  for t in grace retry; do grep -qx 'RemainAfterElapse=no' "$U/pi-matrix-setup-ap-$t.timer"; done
+  for t in grace retry; do
+    grep -qx 'RemainAfterElapse=no' "$U/pi-matrix-setup-ap-$t.timer"
+    sed -n '/^\[Unit\]/,/^\[Timer\]/p' "$U/pi-matrix-setup-ap-$t.timer" | grep -qx 'StartLimitIntervalSec=0'
+  done
   run ! grep -rqE '^On(Unit|Calendar)' "$U"
   grep -qx 'enable pi-matrix-setup-ap.path' "$O/usr/lib/systemd/system-preset/"*
   grep -q 'KERNEL=="wlan0".*setup-ap.dirty' "$O/usr/lib/udev/rules.d/61-pi-matrix-wlan.rules"
