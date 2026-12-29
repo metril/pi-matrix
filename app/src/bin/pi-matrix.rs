@@ -288,7 +288,12 @@ fn main() {
             if let Some(mut e) = e {
                 st.shutdown();
                 e.stop();
-                panels_off();
+                // The engine blanked the panel. Only root can open the GPIO chip to hold the
+                // lines: after the drop that is left to ExecStopPost (`--panels-off`).
+                // SAFETY: geteuid has no preconditions.
+                if unsafe { libc::geteuid() } == 0 {
+                    panels_off();
+                }
             }
         })
     };
