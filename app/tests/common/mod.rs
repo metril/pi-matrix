@@ -22,6 +22,7 @@ pub struct Srv {
     pub state: Arc<AppState>,
     pub http: reqwest::Client,
     pub ops: Arc<FakeOps>,
+    pub updater: pi_matrix::update::UpdaterHandle,
     pub os: OsPaths,
     /// HTTPS listener serving the same router.
     pub tls_addr: std::net::SocketAddr,
@@ -84,7 +85,7 @@ pub async fn start_full(
         shutdown: Arc::new(|| {}),
         os: os.clone(),
         ops: wrapped,
-        updater,
+        updater: updater.clone(),
     };
     let tl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let tls_addr = tl.local_addr().unwrap();
@@ -120,6 +121,7 @@ pub async fn start_full(
         state,
         http: reqwest::Client::new(),
         ops,
+        updater,
         os,
         tls_addr,
         tls,

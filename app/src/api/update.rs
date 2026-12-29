@@ -29,7 +29,7 @@ pub async fn post_update_check(State(c): State<Shared>) -> Result<Json<UpdateSta
     request_body(content = Option<InstallRequest>, description = "Which channel to install; defaults to the OS"),
     responses((status = 202, description = "Installing; the app restarts or the Pi reboots when done"),
         (status = 401, body = ErrorBody),
-        (status = 409, body = ErrorBody, description = "Already installing, previous update not yet confirmed, or nothing newer"),
+        (status = 409, body = ErrorBody, description = "Already installing, previous update not yet confirmed, nothing newer, or the check before the install failed"),
         (status = 503, body = ErrorBody, description = "Not a real OS image")))]
 pub async fn post_update(
     State(c): State<Shared>,
@@ -58,6 +58,9 @@ pub async fn post_update(
             "this unit needs a manual OS install once (see the update note)",
         )),
         Err(UpdateError::NothingNewer) => Err(err(StatusCode::CONFLICT, "nothing newer")),
+        Err(UpdateError::CheckFailed) => {
+            Err(err(StatusCode::CONFLICT, "couldn't check for updates"))
+        }
         Err(UpdateError::Unsupported) => {
             Err(err(StatusCode::SERVICE_UNAVAILABLE, "updates unsupported"))
         }

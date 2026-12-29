@@ -3669,7 +3669,7 @@ export interface components {
              */
             count: number;
         };
-        /** @description Nightly (03:xx) automatic OS update. */
+        /** @description Nightly (03:xx) update check and install. Off: releases are looked up only when asked for. */
         UpdateSettings: {
             /** @default true */
             auto: boolean;
@@ -3678,9 +3678,12 @@ export interface components {
         UpdateState: "idle" | "installing" | "unsupported";
         UpdateStatus: {
             app: components["schemas"]["ChannelStatus"];
-            /** @description Install updates nightly (OS first, then app). */
+            /** @description Check for and install updates nightly (OS first, then app). */
             auto: boolean;
-            /** @description Whether the last release check worked; absent before any check. */
+            /**
+             * @description Whether the last release check worked; absent before any check. Checks run at night while `auto`
+             *     is on and when asked for, so the channels may hold nothing or old information.
+             */
             last_check_ok?: boolean | null;
             os: components["schemas"]["ChannelStatus"];
         };
@@ -6478,7 +6481,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Already installing, previous update not yet confirmed, or nothing newer */
+            /** @description Already installing, previous update not yet confirmed, nothing newer, or the check before the install failed */
             409: {
                 headers: {
                     [name: string]: unknown;

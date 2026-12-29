@@ -81,6 +81,14 @@ test('ptpText covers every state', () => {
   expect(ptpText(p('ptp', { gm_identity: 'aa.bb', offset_ns: -40 }))).toBe('Locked to aa.bb, offset -40 ns');
 });
 
+test('updates group says when it looks for updates', () => {
+  const off = { auto: false, app: { state: 'idle', installed: '1.4.0' }, os: { state: 'idle', installed: '0.2.0' } };
+  expect(html(50, off)).toContain('Only checks when you press Check for updates');
+  expect(html(50, off)).toContain('Not checked yet');
+  expect(html(50, off)).not.toContain('Up to date');
+  expect(html(50, { ...off, auto: true })).toContain('Checks and installs around 03:00');
+});
+
 test('updates group has a check button and summarises results', () => {
   expect(html()).toContain('Check for updates');
   const u = (a: string, o: string, extra = {}) => ({ auto: true, app: { state: 'idle', installed: '1.4.0', latest: a }, os: { state: 'idle', installed: '0.2.0', latest: o }, ...extra }) as never;

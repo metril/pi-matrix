@@ -29,3 +29,4 @@ test('newer and backup name', () => {
   expect(backupName('unit', new Date(2026, 11, 16, 23, 30))).toBe('unit-backup-2026-12-16.tar');
 });
 test('cap1', () => { expect(cap1('this unit')).toBe('This unit'); expect(cap1('')).toBe(''); });
+test('before any check', () => expect(updateView({ ...base, latest: null }, '1.4.0', 'unit', false)).toEqual({ kind: 'unknown', text: 'Not checked yet' }));

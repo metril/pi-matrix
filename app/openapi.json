@@ -6,7 +6,7 @@
     "license": {
       "name": "Proprietary"
     },
-    "version": "0.1.81"
+    "version": "0.1.82"
   },
   "servers": [
     {
@@ -3530,7 +3530,7 @@
             }
           },
           "409": {
-            "description": "Already installing, previous update not yet confirmed, or nothing newer",
+            "description": "Already installing, previous update not yet confirmed, nothing newer, or the check before the install failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -9648,7 +9648,7 @@
       },
       "UpdateSettings": {
         "type": "object",
-        "description": "Nightly (03:xx) automatic OS update.",
+        "description": "Nightly (03:xx) update check and install. Off: releases are looked up only when asked for.",
         "properties": {
           "auto": {
             "type": "boolean",
@@ -9677,14 +9677,14 @@
           },
           "auto": {
             "type": "boolean",
-            "description": "Install updates nightly (OS first, then app)."
+            "description": "Check for and install updates nightly (OS first, then app)."
           },
           "last_check_ok": {
             "type": [
               "boolean",
               "null"
             ],
-            "description": "Whether the last release check worked; absent before any check."
+            "description": "Whether the last release check worked; absent before any check. Checks run at night while `auto`\nis on and when asked for, so the channels may hold nothing or old information."
           },
           "os": {
             "$ref": "#/components/schemas/ChannelStatus"

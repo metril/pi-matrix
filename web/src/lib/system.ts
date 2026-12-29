@@ -18,12 +18,12 @@ export function newer(a: string, b: string): boolean {
 
 export const cap1 = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
-export function updateView(u: ChannelStatus, installed: string, unit = 'this unit'): { kind: UpdateKind; text: string; cmd?: string } {
+export function updateView(u: ChannelStatus, installed: string, unit = 'this unit', checked = true): { kind: UpdateKind; text: string; cmd?: string } {
   const inst = u.installed || installed;
   if (u.state === 'unsupported') return { kind: 'unsupported', text: "Updates aren't available on this system (development image)." };
   if (u.state === 'installing') return { kind: 'installing', text: `Installing ${u.latest ?? 'the update'}. ${cap1(unit)} will restart.` };
   if (u.failed && (!u.latest || !newer(u.latest, u.failed))) return { kind: 'failed', text: rollbackText(unit, u.failed, inst) };
-  if (!u.latest) return { kind: 'unknown', text: "Couldn't check for updates." };
+  if (!u.latest) return { kind: 'unknown', text: checked ? "Couldn't check for updates." : 'Not checked yet' };
   if (newer(u.latest, inst)) {
     if (!u.note) return { kind: 'available', text: `${u.latest} is available.` };
     const m = /rauc install (\S+?),? then reboot/.exec(u.note);

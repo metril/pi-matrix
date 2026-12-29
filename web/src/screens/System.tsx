@@ -44,12 +44,12 @@ export function ptpText(p: Ptp): string {
 
 type Target = 'app' | 'os';
 
-function Channel({ title, target, c, unit, fallback, onInstalling }: { title: string; target: Target; c: ChannelStatus; unit: string; fallback: string; onInstalling: () => void }) {
+function Channel({ title, target, c, unit, fallback, checked, onInstalling }: { title: string; target: Target; c: ChannelStatus; unit: string; fallback: string; checked: boolean; onInstalling: () => void }) {
   const [ask, setAsk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const st = useContext(AppCtx);
-  const v = updateView(c, fallback, unit);
+  const v = updateView(c, fallback, unit, checked);
   const inst = c.installed || fallback;
   const install = async () => {
     setBusy(true);
@@ -129,12 +129,13 @@ function Updates({ unit, installed }: { unit: string; installed: string }) {
     setChecking(false);
   };
   const busy = (t: Target) => () => setU({ ...u, [t]: { ...u[t], state: 'installing' } });
+  const checked = u.last_check_ok != null;
   return (
     <Group title="Updates">
-      <Channel title="App" target="app" c={u.app} unit={unit} fallback={installed} onInstalling={busy('app')} />
-      <Channel title="OS" target="os" c={u.os} unit={unit} fallback="" onInstalling={busy('os')} />
+      <Channel title="App" target="app" c={u.app} unit={unit} fallback={installed} checked={checked} onInstalling={busy('app')} />
+      <Channel title="OS" target="os" c={u.os} unit={unit} fallback="" checked={checked} onInstalling={busy('os')} />
       <div class="pad acts"><Button busy={checking} onClick={() => void check()}>Check for updates</Button>{result && <span class="muted" role="status">{result}</span>}</div>
-      <Row label="Install updates nightly"><Toggle label="Install updates nightly" checked={u.auto} disabled={u.app.state === 'unsupported' && u.os.state === 'unsupported'} reason="Not available on this system" onChange={(a) => void auto(a)} /></Row>
+      <Row label="Install updates nightly" secondary={u.auto ? 'Checks and installs around 03:00' : 'Only checks when you press Check for updates'}><Toggle label="Install updates nightly" checked={u.auto} disabled={u.app.state === 'unsupported' && u.os.state === 'unsupported'} reason="Not available on this system" onChange={(a) => void auto(a)} /></Row>
     </Group>
   );
 }
